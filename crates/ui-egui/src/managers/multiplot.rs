@@ -67,10 +67,10 @@ struct MultiPlotState {
     aspect_tolerance: f64,
     min_size_mm: f64,
     max_size_mm: f64,
-    /// The sheet row under the pointer in the dialog, highlighted on the canvas.
+    /// The sheet row under the pointer in the dialog, highlighted on the canvas while hovered.
     hovered_sheet: Option<usize>,
-    /// The sheet row last clicked in the dialog, highlighted on the canvas.
-    selected_sheet: Option<usize>,
+    /// The help panel below the toolbar is open.
+    show_help: bool,
     show_preview_modal: bool,
     preview_modal_sheet: Option<usize>,
 }
@@ -92,6 +92,14 @@ struct MultiPlotFlags {
     close: bool,
     save_each: bool,
     save_merged: bool,
+}
+
+/// Serializes tests that open or draw the Multi-Plot dialog, because the dialog's generation
+/// counter is process-wide; a concurrent `open` would reset another test's dialog state.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Open the Multi-Plot dialog from the command line, a menu or the Plot dialog.
@@ -164,7 +172,7 @@ fn default_state(generation: u32, uid: Option<u64>) -> MultiPlotState {
         min_size_mm: 50.0,
         max_size_mm: 2000.0,
         hovered_sheet: None,
-        selected_sheet: None,
+        show_help: false,
         show_preview_modal: false,
         preview_modal_sheet: None,
     }
@@ -296,7 +304,7 @@ pub(crate) struct SheetOverlay {
     pub(crate) bounds: Bounds2,
     /// Whether the sheet is checked for plotting.
     pub(crate) checked: bool,
-    /// Whether the sheet's dialog row is hovered or was clicked.
+    /// Whether the sheet's dialog row is hovered.
     pub(crate) highlighted: bool,
 }
 
@@ -310,13 +318,7 @@ pub(crate) fn canvas_overlays(ctx: &egui::Context) -> Vec<SheetOverlay> {
             SheetSource::Layout(_) => continue,
             SheetSource::ModelWindow(b) | SheetSource::ModelFrame(b) => *b,
         };
-        out.push(SheetOverlay {
-            index,
-            number: out.len() + 1,
-            bounds,
-            checked: s.enabled,
-            highlighted: st.hovered_sheet == Some(index) || st.selected_sheet == Some(index),
-        });
+        out.push(SheetOverlay { index, number: out.len() + 1, bounds, checked: s.enabled, highlighted: st.hovered_sheet == Some(index) });
     }
     out
 }
@@ -329,6 +331,9 @@ pub(crate) fn toggle_sheet(ctx: &egui::Context, index: usize) -> Option<bool> {
     sheet.enabled = !sheet.enabled;
     let enabled = sheet.enabled;
     set_temp(ctx, MULTIPLOT_STATE_KEY, st);
+    // The canvas is painted before the dialog in a frame; ask for the next frame at once so the
+    // badge and the row checkbox show the new state without waiting for another input event.
+    ctx.request_repaint();
     Some(enabled)
 }
 
@@ -621,14 +626,38 @@ fn draw_toolbar(ui: &mut egui::Ui, st: &mut MultiPlotState, layouts: &[(String, 
         {
             let fixed_paper = st.fixed_paper.clone();
             apply_paper_to_sheets(&mut st.sheets, fixed_paper.as_deref());
+            ui.ctx().request_repaint();
         }
         if ui.button(crate::tl!("Clear All")).clicked() {
             st.sheets.clear();
+            ui.ctx().request_repaint();
         }
         ui.separator();
         draw_fixed_paper_combo(ui, st, choices);
         ui.separator();
         flags.preview_all = ui.button(crate::tl!("Preview All")).on_hover_text(crate::tl!("Generate previews for each sheet")).clicked();
+        ui.separator();
+        ui.toggle_value(&mut st.show_help, crate::tl!("? Help")).on_hover_text(crate::tl!("Show or hide the Multi-Plot help panel"));
+    });
+}
+
+/// A short framed guide shown below the toolbar so a first-time user can follow the four steps.
+fn draw_help_panel(ui: &mut egui::Ui) {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(egui::RichText::new(crate::tl!("How to use Multi-Plot")).strong());
+        for step in [
+            crate::tl!("1. Draw rectangular frames on the paper layer (or enter another layer name; leave Layer empty to search all layers)."),
+            crate::tl!("2. Choose Paper for all (Auto matches each frame's size, or pick a fixed paper such as ISO A3/ISO A4) and click Find Frames."),
+            crate::tl!("3. Check the highlighted frames on the canvas: click a number badge on the canvas, or the row checkbox, to select or deselect a frame."),
+            crate::tl!("4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layout sheets into one PDF)."),
+        ] {
+            ui.label(step);
+        }
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new(crate::tl!("Exact size only: checked matches exact standard paper dimensions; unchecked allows flexible rectangle sizes.")).weak(),
+        );
     });
 }
 
@@ -718,7 +747,7 @@ fn draw_orientation(ui: &mut egui::Ui, sheet: &mut MultiPlotSheet) {
 
 /// One row of the sheet list: check box, source, paper, orientation, device and the preview and
 /// remove buttons. Returns the sheet to preview, the sheet to remove, and whether the row is
-/// under the pointer or was clicked this frame (to highlight its sheet on the canvas).
+/// under the pointer this frame (to highlight its sheet on the canvas).
 fn draw_sheet_row(
     ui: &mut egui::Ui,
     app: &mut CadApp,
@@ -726,9 +755,12 @@ fn draw_sheet_row(
     index: usize,
     sheet: &mut MultiPlotSheet,
     choices: &PageChoices,
-) -> (Option<usize>, Option<usize>, bool, bool) {
+) -> (Option<usize>, Option<usize>, bool) {
     let name = sheet_source_label(&sheet.source);
     let check = ui.checkbox(&mut sheet.enabled, "");
+    if check.changed() {
+        ctx.request_repaint();
+    }
     let (enabled, checked) = (check.enabled(), sheet.enabled);
     check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, crate::tf!("Plot {name}", name = &name)));
     ui.label(&name);
@@ -752,16 +784,16 @@ fn draw_sheet_row(
     let row_rect = check.rect.union(remove_button.rect);
     // A plain rectangle hit test: no widget over the row's controls, so none of them lose a click.
     let hovered = ui.rect_contains_pointer(row_rect);
-    let clicked = hovered && ui.input(|i| i.pointer.primary_clicked());
     ui.end_row();
-    (preview, remove, hovered, clicked)
+    (preview, remove, hovered)
 }
 
 fn draw_sheet_grid(ui: &mut egui::Ui, app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlotState, choices: &PageChoices) {
     egui::ScrollArea::vertical().id_salt("multiplot_sheets_scroll").max_height(300.0).show(ui, |ui| {
         if st.sheets.is_empty() {
-            st.hovered_sheet = None;
-            st.selected_sheet = None;
+            if st.hovered_sheet.take().is_some() {
+                ui.ctx().request_repaint();
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space(24.0);
                 ui.label(egui::RichText::new(crate::tl!("No sheets yet. Click Find Frames to load sheets.")).weak());
@@ -769,6 +801,7 @@ fn draw_sheet_grid(ui: &mut egui::Ui, app: &mut CadApp, ctx: &egui::Context, st:
             });
             return;
         }
+        let previous_hovered = st.hovered_sheet;
         egui::Grid::new("multiplot_sheets").num_columns(6).spacing([10.0, 4.0]).striped(true).min_row_height(50.0).show(ui, |ui| {
             for heading in [
                 crate::tl!("Plot"),
@@ -782,36 +815,32 @@ fn draw_sheet_grid(ui: &mut egui::Ui, app: &mut CadApp, ctx: &egui::Context, st:
             }
             ui.end_row();
             let (mut to_remove, mut to_preview) = (None, None);
-            let (mut hovered_row, mut clicked_row) = (None, None);
+            let mut hovered_row = None;
             for (i, sheet) in st.sheets.iter_mut().enumerate() {
-                let (preview, remove, hovered, clicked) = draw_sheet_row(ui, app, ctx, i, sheet, choices);
+                let (preview, remove, hovered) = draw_sheet_row(ui, app, ctx, i, sheet, choices);
                 to_preview = to_preview.or(preview);
                 to_remove = to_remove.or(remove);
                 if hovered {
                     hovered_row = Some(i);
                 }
-                if clicked {
-                    clicked_row = Some(i);
-                }
             }
-            if let Some(i) = clicked_row {
-                st.selected_sheet = Some(i);
-            }
+            let mut removed = false;
             if let Some(i) = to_remove {
                 st.sheets.remove(i);
-                st.selected_sheet = match st.selected_sheet {
-                    Some(s) if s == i => None,
-                    Some(s) if s > i => Some(s - 1),
-                    other => other,
-                };
+                removed = true;
                 hovered_row = match hovered_row {
                     Some(h) if h == i => None,
                     Some(h) if h > i => Some(h - 1),
                     other => other,
                 };
             }
-            st.hovered_sheet = hovered_row.filter(|&h| h < st.sheets.len());
-            st.selected_sheet = st.selected_sheet.filter(|&s| s < st.sheets.len());
+            let hovered = hovered_row.filter(|&h| h < st.sheets.len());
+            // The canvas is painted before the dialog in a frame: when hover or the list changed,
+            // ask for the next frame at once so the highlight updates (or clears) without lag.
+            if removed || hovered != previous_hovered {
+                ctx.request_repaint();
+            }
+            st.hovered_sheet = hovered;
             if let Some(i) = to_preview {
                 st.show_preview_modal = true;
                 st.preview_modal_sheet = Some(i);
@@ -895,6 +924,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         .default_width(760.0)
         .show(ctx, |ui| {
             draw_toolbar(ui, &mut st, &layouts, &choices, &mut flags);
+            if st.show_help {
+                draw_help_panel(ui);
+            }
             ui.separator();
             draw_frame_options(ui, &mut st);
             ui.separator();
@@ -922,6 +954,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     }
     if flags.find_frames {
         handle_find_frames(app, &mut st);
+        ctx.request_repaint();
     }
     if flags.preview_all {
         for (i, sheet) in st.sheets.iter_mut().enumerate() {
@@ -1009,6 +1042,7 @@ mod tests {
 
     #[test]
     fn the_dialog_opens_empty_with_exact_size_unchecked_and_find_frames_populates_it() {
+        let _guard = super::test_lock();
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
@@ -1171,11 +1205,10 @@ mod tests {
         assert!(params.get("window").is_none() && params.get("plotArea").is_none());
     }
 
-    fn overlay_state(sheets: Vec<MultiPlotSheet>, hovered: Option<usize>, selected: Option<usize>) -> MultiPlotState {
+    fn overlay_state(sheets: Vec<MultiPlotSheet>, hovered: Option<usize>) -> MultiPlotState {
         let mut st = default_state(1, None);
         st.sheets = sheets;
         st.hovered_sheet = hovered;
-        st.selected_sheet = selected;
         st
     }
 
@@ -1190,22 +1223,18 @@ mod tests {
             sheet(false, SheetSource::ModelFrame(bounds(200.0, 0.0, 410.0, 297.0))),
             sheet(true, SheetSource::ModelFrame(bounds(500.0, 0.0, 710.0, 297.0))),
         ];
-        set_temp(&ctx, MULTIPLOT_STATE_KEY, overlay_state(sheets, Some(1), Some(2)));
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, overlay_state(sheets, Some(2)));
         let ov = canvas_overlays(&ctx);
         // Layouts have no rectangle in model space: only the three model sheets are drawn.
         assert_eq!(
             ov.iter().map(|o| (o.index, o.number, o.checked, o.highlighted)).collect::<Vec<_>>(),
-            vec![(1, 1, true, true), (2, 2, false, true), (3, 3, true, false),]
+            vec![(1, 1, true, false), (2, 2, false, true), (3, 3, true, false),]
         );
         assert_eq!(ov[0].bounds, bounds(0.0, 0.0, 100.0, 100.0));
-        // A row clicked in the dialog is highlighted until another row is clicked.
-        set_temp(
-            &ctx,
-            MULTIPLOT_STATE_KEY,
-            overlay_state(vec![sheet(false, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))], None, Some(0)),
-        );
+        // With the pointer off the list no row is highlighted.
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, overlay_state(vec![sheet(false, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))], None));
         let ov = canvas_overlays(&ctx);
-        assert_eq!((ov[0].number, ov[0].checked, ov[0].highlighted), (1, false, true));
+        assert_eq!((ov[0].number, ov[0].checked, ov[0].highlighted), (1, false, false));
     }
 
     #[test]
@@ -1217,7 +1246,7 @@ mod tests {
             sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))),
             sheet(true, SheetSource::ModelFrame(bounds(300.0, 0.0, 510.0, 297.0))),
         ];
-        set_temp(&ctx, MULTIPLOT_STATE_KEY, overlay_state(sheets, None, None));
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, overlay_state(sheets, None));
         let canvas = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
         let xf = crate::canvas::Xf { rect: canvas, center: cadcraft_geom::Vec2::new(255.0, 148.5), scale: 1.0, twist: 0.0 };
         let ov = canvas_overlays(&ctx);
@@ -1239,6 +1268,13 @@ mod tests {
         assert_eq!(toggle_sheet(&ctx, ov[0].index), Some(true));
         assert!(canvas_overlays(&ctx)[0].checked);
         assert_eq!(toggle_sheet(&ctx, 99), None);
+        // A badge toggle asks for the next frame at once so the canvas and dialog stay in step.
+        let mut out = ctx.run_ui(Default::default(), |_| {
+            assert_eq!(toggle_sheet(&ctx, ov[0].index), Some(false));
+        });
+        out.textures_delta.clear();
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+        assert!(delay.is_zero(), "a badge toggle requests an immediate repaint ({delay:?})");
     }
 
     #[test]
@@ -1264,5 +1300,109 @@ mod tests {
         st.layer_filter = "  ".into();
         handle_find_frames(&mut app, &mut st);
         assert_eq!(st.sheets.len(), 2);
+    }
+
+    fn text_rect(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Rect>) {
+        match shape {
+            egui::Shape::Text(t) if out.is_none() && t.galley.text().contains(needle) => *out = Some(t.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| text_rect(s, needle, out)),
+            _ => {}
+        }
+    }
+
+    fn find_text_rect(out: &egui::FullOutput, needle: &str) -> Option<egui::Rect> {
+        let mut rect = None;
+        out.shapes.iter().for_each(|s| text_rect(&s.shape, needle, &mut rect));
+        rect
+    }
+
+    #[test]
+    fn show_help_starts_hidden_and_the_toolbar_toggle_opens_and_closes_the_help_panel() {
+        let _guard = super::test_lock();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        assert!(!default_state(1, None).show_help, "the help panel starts hidden");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let mut open = true;
+        let mut frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                dialog(&mut app, ui.ctx(), &mut open);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let toggle_label = crate::tl!("? Help");
+        let help_title = crate::tl!("How to use Multi-Plot");
+        // An egui window settles its size on the second frame of a fresh context.
+        let _ = frame(Vec::new());
+        let out = frame(Vec::new());
+        assert!(!temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().show_help);
+        assert!(find_text_rect(&out, help_title).is_none(), "no help panel before pressing ? Help");
+        let toggle = find_text_rect(&out, toggle_label).expect("the toolbar has a ? Help toggle");
+        let at = toggle.center();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(at, true)]);
+        let out = frame(vec![button(at, false)]);
+        assert!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().show_help, "clicking ? Help opens the panel");
+        assert!(find_text_rect(&out, help_title).is_some(), "the open panel shows its how-to title");
+        let step1 =
+            crate::tl!("1. Draw rectangular frames on the paper layer (or enter another layer name; leave Layer empty to search all layers).");
+        assert!(find_text_rect(&out, step1).is_some(), "the open panel shows step 1");
+        // Clicking the toggle again hides the panel.
+        let toggle = find_text_rect(&out, toggle_label).expect("the toggle stays in the toolbar");
+        let at = toggle.center();
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(at, true)]);
+        let out = frame(vec![button(at, false)]);
+        assert!(!temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().show_help, "a second click hides the help panel");
+        assert!(find_text_rect(&out, help_title).is_none());
+        assert!(open, "toggling the help panel leaves the dialog open");
+    }
+
+    #[test]
+    fn hovering_a_sheet_row_highlights_it_and_leaving_the_list_clears_the_highlight() {
+        let _guard = super::test_lock();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let draw = |app: &mut CadApp, open: &mut bool, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                dialog(app, ui.ctx(), open);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let mut open = true;
+        draw(&mut app, &mut open, Vec::new());
+        find_frames_on_stored_state(&mut app, &ctx);
+        let out = draw(&mut app, &mut open, Vec::new());
+        let st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
+        assert_eq!(st.sheets.len(), 1);
+        assert_eq!(st.hovered_sheet, None);
+        let label = sheet_source_label(&st.sheets[0].source);
+        let row = find_text_rect(&out, &label).expect("the sheet row is drawn in the list");
+        // Hovering the row highlights its sheet on the canvas.
+        draw(&mut app, &mut open, vec![egui::Event::PointerMoved(row.center())]);
+        assert_eq!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().hovered_sheet, Some(0));
+        assert!(canvas_overlays(&ctx)[0].highlighted);
+        // Moving the pointer off the sheet list clears the highlight at once and asks for a repaint.
+        let out = draw(&mut app, &mut open, vec![egui::Event::PointerMoved(egui::pos2(4.0, 4.0))]);
+        assert_eq!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().hovered_sheet, None);
+        assert!(!canvas_overlays(&ctx)[0].highlighted, "no row is hovered: the orange highlight is gone");
+        let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
+        assert!(delay.is_zero(), "clearing the hover requests an immediate repaint ({delay:?})");
     }
 }

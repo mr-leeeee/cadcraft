@@ -824,8 +824,9 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
 /// reaching the drawing: nothing is picked, no command starts and the drawing is unchanged.
 #[test]
 fn clicking_a_multiplot_number_badge_toggles_the_sheet_on_the_canvas() {
-    use crate::managers::multiplot::{canvas_overlays, sheet_overlay_rects};
+    use crate::managers::multiplot::{canvas_overlays, sheet_overlay_rects, test_lock};
     use serde_json::json;
+    let _guard = test_lock();
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
     app.session.execute("rectang", &json!({ "p1": [0, 0], "p2": [210, 297] })).unwrap();
