@@ -19,6 +19,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
+mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
 /// The Text Style dialog (STYLE).
@@ -45,6 +47,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             PLOT_GEN.fetch_add(1, Ordering::Relaxed);
             "plot"
         }
+        "multiplot" | "mp" => {
+            multiplot::open(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());
@@ -65,6 +71,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "csettings" => constraint_settings(app, ctx, open),
         "namedvports" => named_vports::dialog(app, ctx, open),
         "plot" => plot(app, ctx, open),
+        "multiplot" => multiplot::dialog(app, ctx, open),
         _ => {
             *open = false;
             None
@@ -1132,25 +1139,16 @@ struct PlotState {
     offset_mm: [f64; 2],
 }
 
-/// The page setup a plot of `target` starts from: the layout's, or model-space defaults (fitted
-/// extents on A4 in metric drawings, ANSI A otherwise).
+/// The page setup a plot of `target` starts from: the layout's, or Model's saved page setup
+/// (Apply to Model, or a file's Model layout), else model-space defaults (fitted extents on A4 in
+/// metric drawings, ANSI A otherwise).
 fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup {
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
         let mut page = l.page.clone();
         page.plot_area = "layout".into();
         return page;
     }
-    // Model remembers only its plot style table.
-    let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
-    let mut page = cadcraft_doc::PageSetup { plot_area: "extents".into(), scale_to_fit: true, plot_style_table, ..Default::default() };
-    if cadcraft_render::paper::metric_length_unit(d)
-        && let Some(a4) = cadcraft_render::paper_size("A4")
-    {
-        page.paper = a4.name.into();
-        page.width_mm = a4.width_mm;
-        page.height_mm = a4.height_mm;
-    }
-    page
+    cadcraft_render::paper::model_page(d)
 }
 
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
@@ -1242,6 +1240,41 @@ fn apply_params(st: &PlotState) -> Value {
     params
 }
 
+/// The `modelpagesetup` parameters of the Plot dialog's Apply to Model: the page the dialog shows
+/// for Model, with its placement, plot area and window.
+fn model_apply_params(st: &PlotState) -> Value {
+    let page = &st.page;
+    let mut params = json!({
+        "landscape": page.landscape,
+        "scaleToFit": page.scale_to_fit,
+        "lineweights": page.lineweights,
+        "plotTransparency": page.plot_transparency,
+        "plotStyleTable": style_label(page),
+        "center": st.center,
+        "plotArea": page.plot_area,
+        "displayPlotStyles": page.show_plot_styles,
+    });
+    if let Some(o) = params.as_object_mut() {
+        o.insert("device".into(), json!(device_label(page)));
+        if custom_sheet(page) {
+            // Its device, size and margins: no paper has its name.
+            o.insert("width".into(), json!(page.width_mm));
+            o.insert("height".into(), json!(page.height_mm));
+        } else {
+            o.insert("paper".into(), json!(page.paper));
+        }
+        o.insert("margins".into(), json!(page.margins_mm));
+        if !page.scale_to_fit {
+            o.insert("scale".into(), json!(page.scale));
+        }
+        if page.plot_area == "window" {
+            let [x1, y1, x2, y2] = st.window;
+            o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+        }
+    }
+    params
+}
+
 /// Whether the dialog's page is a sheet of the user's own size: no paper of its device (no
 /// standard size without one), so a plot or a page setup gets its size, not its name.
 fn custom_sheet(page: &cadcraft_doc::PageSetup) -> bool {
@@ -1282,20 +1315,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
+        let page = plot_page(d, &target);
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
             ext = cadcraft_geom::Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
         }
-        PlotState {
-            generation,
-            uid,
-            page: plot_page(d, &target),
-            target,
-            window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
-            center: true,
-            offset_mm: [0.0, 0.0],
-            copies: 1,
-        }
+        // A saved Model window (Apply to Model) comes back with its corners.
+        let [x1, y1, x2, y2] = page.plot_window;
+        let saved_window = target == "Model" && page.plot_area == "window" && [x1, y1, x2, y2].iter().all(|v| v.is_finite()) && x1 != x2 && y1 != y2;
+        let window = if saved_window { [x1, y1, x2, y2] } else { [ext.min.x, ext.min.y, ext.max.x, ext.max.y] };
+        PlotState { generation, uid, page, target, window, center: true, offset_mm: [0.0, 0.0], copies: 1 }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1320,6 +1349,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     set_temp(ctx, PLOT_NOW, ok && unresolved);
     ok &= !unresolved;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
+    let mut open_multiplot = false;
     let mut menu = None;
     let center = ctx.content_rect().center();
     egui::Window::new("Plot").open(open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(center).show(ctx, |ui| {
@@ -1389,10 +1419,18 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             ok = false;
         }
         ui.horizontal(|ui| {
-            let hover = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
-            if ui.add_enabled(sized, egui::Button::new("Apply to Layout")).on_hover_text(hover).clicked() {
-                action = Some(("pagesetup", apply_params(&st)));
+            let (label, hover) = if model {
+                (crate::tl!("Apply to Model"), crate::tl!("Save these settings for Model space"))
+            } else {
+                ("Apply to Layout", "Save these settings in the layout's page setup")
+            };
+            if ui.add_enabled(sized, egui::Button::new(label)).on_hover_text(hover).clicked() {
+                action = Some(if model { ("modelpagesetup", model_apply_params(&st)) } else { ("pagesetup", apply_params(&st)) });
             }
+            open_multiplot = ui
+                .add_enabled(sized, egui::Button::new(crate::tl!("Multi-Plot")))
+                .on_hover_text(crate::tl!("Open the batch plot dialog for multiple sheets"))
+                .clicked();
             preview = ui.add_enabled(sized, egui::Button::new("Preview")).on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
@@ -1408,6 +1446,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
     });
     set_temp(ctx, "plot_state", st.clone());
+    if open_multiplot {
+        multiplot::open(app);
+        *open = false;
+        return action;
+    }
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
         && plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::PlotDialog, "plot")
@@ -1709,6 +1752,31 @@ mod plot_dialog_tests {
         st.page = plot_page(&cadcraft_doc::Drawing::new_metric(), "Layout1");
         let params = plot_params(&st, None);
         assert!(params.get("center").is_none() && params.get("offset").is_none(), "layout plots retain their page setup mapping");
+    }
+
+    /// Apply to Model sends the whole model-space page setup, and the next Plot dialog starts
+    /// from what it saved.
+    #[test]
+    fn apply_to_model_saves_the_whole_model_page_setup() {
+        let mut st = state("Model");
+        apply_page_change(&mut st.page, "paper", &json!("A3"));
+        apply_page_change(&mut st.page, "landscape", &json!(true));
+        apply_page_change(&mut st.page, "scaleToFit", &json!(false));
+        apply_page_change(&mut st.page, "scale", &json!(0.5));
+        apply_page_change(&mut st.page, "plotArea", &json!("window"));
+        st.window = [1.0, 2.0, 300.0, 200.0];
+        let p = model_apply_params(&st);
+        assert_eq!(p["paper"], json!(cadcraft_render::paper_size("A3").unwrap().name));
+        assert_eq!((p["landscape"].as_bool(), p["scaleToFit"].as_bool(), p["scale"].as_f64()), (Some(true), Some(false), Some(0.5)));
+        assert_eq!(p["plotArea"], json!("window"));
+        assert_eq!(p["window"], json!([[1.0, 2.0], [300.0, 200.0]]));
+        assert_eq!(p["center"], json!(true));
+        let mut s = Session::new();
+        s.execute("modelpagesetup", &p).unwrap();
+        let page = plot_page(s.doc().unwrap(), "Model");
+        assert_eq!(page.paper, st.page.paper);
+        assert_eq!((page.landscape, page.scale_to_fit, page.scale), (true, false, 0.5));
+        assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [1.0, 2.0, 300.0, 200.0]));
     }
 
     #[test]

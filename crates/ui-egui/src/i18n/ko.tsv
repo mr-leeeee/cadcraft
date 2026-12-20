@@ -1292,3 +1292,51 @@ menu	Modify	수정
 
 # ArtCraft feature naming
 	Additional Tools	추가 도구
+
+# Multi-Plot dialog and model-space page setup
+	Multi-Plot...	다중 플롯...
+	Multi-Plot	다중 플롯
+	Apply to Model	모델에 적용
+	Save these settings for Model space	이 설정을 모델 공간에 저장
+	Open the batch plot dialog for multiple sheets	여러 시트를 한 번에 플롯하는 다이얼로그 열기
+	Find Frames	도곽 찾기
+	Add sheet frames (closed polylines) found in model space	모델 공간에서 찾은 닫힌 폴리선(도곽)을 시트로 추가
+	Add Layouts	레이아웃 추가
+	Add layouts not already in the list as sheets	목록에 없는 레이아웃을 시트로 추가
+	Clear All	모두 지우기
+	Preview All	전체 미리보기
+	Generate previews for each sheet	각 시트의 미리보기 생성
+	Frame height (mm):	도곽 높이(mm):
+	Unit (mm/unit):	단위(mm/unit):
+	Exact size only	정확한 크기만
+	Aspect tolerance:	비율 허용도:
+	Min (mm):	최소(mm):
+	Max (mm):	최대(mm):
+	Name / Source	이름/종류
+	Paper	용지
+	Orientation	방향
+	Device	장치
+	Preview	미리보기
+	Landscape	가로
+	Portrait	세로
+	Open a large preview (ESC closes)	큰 미리보기 열기 (ESC로 닫기)
+	Output file:	출력 파일:
+	Leave empty to choose when saving	비워 두면 저장할 때 선택
+	Save Individual PDFs	개별 PDF 저장
+	Save each checked sheet as a separate PDF file	각 시트를 별도 PDF 파일로 저장
+	Save Merged PDF	PDF 저장 (병합)
+	Save the checked layouts as one multi-page PDF	체크한 레이아웃을 한 PDF로 병합 저장
+	No preview yet. Press Preview to generate one.	미리보기가 없습니다. 미리보기 버튼을 눌러 생성하세요.
+	A file dialog is not available in this build; type an output file path.	이 빌드에는 파일 선택 창이 없습니다. 출력 파일 경로를 입력하세요.
+	Skipped {n} frames (size/aspect mismatch)	크기/비율 불일치로 {n}개 도곽을 건너뜀
+	Added {n} sheet(s)	{n}개 시트 추가됨
+	No sheets to plot (none checked)	출력할 시트가 없습니다 (체크된 시트 없음)
+	Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included.	병합 PDF는 레이아웃만 가능합니다. 도곽/모델 윈도우 시트가 포함된 경우 '개별 PDF 저장'을 사용하세요.
+	Saved individual PDFs: {saved} succeeded, {failed} failed	개별 PDF 저장 완료: {saved}개 성공, {failed}개 실패
+	Failed to save {name}: {error}	{name} 저장 실패: {error}
+	Saved multi-page PDF: {path}	다중 페이지 PDF 저장됨: {path}
+	PDF save failed: {error}	PDF 저장 실패: {error}
+	Preview failed: {error}	미리보기 실패: {error}
+	🖼 Model: Window ({x0},{y0})-({x1},{y1})	🖼 모델: 창 ({x0},{y0})-({x1},{y1})
+	📐 Model: Frame ({x0},{y0})-({x1},{y1})	📐 모델: 도곽 ({x0},{y0})-({x1},{y1})
+	Model Page Setup	모델 페이지 설정
