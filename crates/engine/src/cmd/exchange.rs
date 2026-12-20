@@ -683,6 +683,9 @@ pub struct FrameFindOptions {
     pub aspect_tolerance: f64,
     /// Millimetres per drawing unit.
     pub unit: f64,
+    /// Only closed polylines on this layer count as frames (matched without case; `None` or an
+    /// empty or blank string matches every layer).
+    pub layer_filter: Option<String>,
 }
 
 impl FrameFindOptions {
@@ -703,6 +706,7 @@ impl FrameFindOptions {
             find_all_rectangles: true,
             aspect_tolerance: 0.3,
             unit,
+            layer_filter: None,
         }
     }
 }
@@ -772,9 +776,16 @@ pub fn frame_books_with_options(d: &Drawing, opts: FrameFindOptionsInternal) -> 
     let mut found: Vec<(i64, f64, Frame)> = Vec::new();
     let mut skipped = 0;
     let count_skips = opts.find_all_rectangles;
+    let layer_filter = opts.layer_filter.as_deref().map(str::trim).filter(|l| !l.is_empty());
     for e in d.model.iter().take(MAX_FRAMES) {
         let EntityKind::LwPolyline(pl) = &e.kind else { continue };
         if !pl.closed {
+            continue;
+        }
+        // A frame on another layer is not looked at (and is not counted as skipped).
+        if let Some(layer) = layer_filter
+            && !e.common.layer.eq_ignore_ascii_case(layer)
+        {
             continue;
         }
         let b = cadcraft_doc::entity_bounds(d, e, 0);
@@ -1723,6 +1734,35 @@ mod tests {
         let r = s.execute("pdfbook", &json!({ "findAll": true })).unwrap();
         assert_eq!(r["books"].as_array().unwrap().len(), 1);
         assert_eq!(r["books"][0]["pages"], 1);
+    }
+
+    #[test]
+    fn layer_filter_keeps_only_frames_on_that_layer_case_insensitively() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        frame(&mut s, 0.0, 0.0, 210.0, 297.0);
+        s.execute("layer.new", &json!({ "name": "WALLS", "current": true })).unwrap();
+        frame(&mut s, 420.0, 0.0, 630.0, 297.0);
+        let base = FrameFindOptions::exact(297.0, 1.0);
+        // "paper" and "PAPER" find the sheet frame on layer `paper` only.
+        for filter in ["paper", "PAPER", "  PaPeR  "] {
+            let opts = FrameFindOptions { layer_filter: Some(filter.into()), ..base.clone() };
+            let (books, skipped) = frame_books_with_options(s.doc().unwrap(), opts);
+            let frames: Vec<&Frame> = books.iter().flatten().collect();
+            assert_eq!(frames.len(), 1, "{filter:?}");
+            assert_eq!((frames[0].window.min.x, frames[0].window.max.x), (0.0, 210.0), "{filter:?}");
+            assert_eq!(skipped, 0, "frames on other layers are not size/aspect mismatches");
+        }
+        // No filter, an empty string or blanks search every layer.
+        for filter in [None, Some(String::new()), Some("   ".into())] {
+            let opts = FrameFindOptions { layer_filter: filter.clone(), ..base.clone() };
+            let (books, _) = frame_books_with_options(s.doc().unwrap(), opts);
+            assert_eq!(books.iter().flatten().count(), 2, "{filter:?}");
+        }
+        // A layer with no frames finds nothing and reports nothing skipped.
+        let opts = FrameFindOptions { layer_filter: Some("NOTHERE".into()), ..base };
+        let (books, skipped) = frame_books_with_options(s.doc().unwrap(), opts);
+        assert!(books.is_empty() && skipped == 0);
     }
 
     #[test]

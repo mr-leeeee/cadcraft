@@ -818,3 +818,64 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
 }
+
+/// While the Multi-Plot dialog is open, its model-space sheets are outlined over the Model tab
+/// with a numbered corner badge, and a click on a badge toggles that sheet's check box without
+/// reaching the drawing: nothing is picked, no command starts and the drawing is unchanged.
+#[test]
+fn clicking_a_multiplot_number_badge_toggles_the_sheet_on_the_canvas() {
+    use crate::managers::multiplot::{canvas_overlays, sheet_overlay_rects};
+    use serde_json::json;
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("rectang", &json!({ "p1": [0, 0], "p2": [210, 297] })).unwrap();
+    let revision = app.session.state().unwrap().revision;
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0));
+    // The frame 0..210 x 0..297 at 2 points per unit: x 290..710, y 103..697.
+    app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(105.0, 148.5), height: 400.0, twist: 0.0 });
+    assert!(crate::managers::route(&mut app, "multiplot", &serde_json::Value::Null).is_some());
+    // Draw the dialog once to lay out its sheets (Model and the layouts).
+    let mut open = true;
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        crate::managers::dialog(&mut app, ui.ctx(), "multiplot", &mut open);
+    });
+    out.textures_delta.clear();
+    assert!(open, "the dialog stays open");
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+        let input = egui::RawInput { screen_rect: Some(screen), events, time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| super::show(app, ui));
+        out.textures_delta.clear();
+    };
+    frame(&mut app, Vec::new(), 0.1);
+    let xf = app.canvas.xf.expect("the canvas was drawn");
+    let canvas = app.canvas.rect.expect("the canvas rect");
+    let overlays = canvas_overlays(&ctx);
+    assert!(!overlays.is_empty(), "the Model window sheet is overlaid on the Model tab");
+    assert!(overlays[0].checked);
+    let (_, badge) = sheet_overlay_rects(&xf, canvas, overlays[0].bounds).expect("the sheet is in view");
+    let at = badge.center();
+    assert!(canvas.contains(at) && rect_in_view(&xf, &overlays[0].bounds, at));
+    let button =
+        |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.2);
+    frame(&mut app, vec![button(true), button(false)], 0.3);
+    frame(&mut app, Vec::new(), 0.4);
+    assert!(!canvas_overlays(&ctx)[0].checked, "the badge click unchecked the sheet");
+    assert!(app.session.selection().is_empty(), "the click did not pick the frame under the badge");
+    assert!(app.session.running.is_none(), "the click did not start a command");
+    assert_eq!(app.session.state().unwrap().revision, revision, "the drawing did not change");
+    // A second click checks the sheet again.
+    frame(&mut app, vec![button(true), button(false)], 0.5);
+    frame(&mut app, Vec::new(), 0.6);
+    assert!(canvas_overlays(&ctx)[0].checked, "a second badge click checked it again");
+    // The badge is the hit area: the middle of the sheet is not a badge.
+    let middle = xf.to_screen(Vec2::new(105.0, 148.5));
+    assert!(!badge.contains(middle));
+}
+
+/// Whether `at` lies over the model-space rectangle `bounds` on screen.
+fn rect_in_view(xf: &Xf, bounds: &cadcraft_geom::Bounds2, at: Pos2) -> bool {
+    let r = Rect::from_two_pos(xf.to_screen(Vec2::new(bounds.min.x, bounds.max.y)), xf.to_screen(Vec2::new(bounds.max.x, bounds.min.y)));
+    r.contains(at)
+}

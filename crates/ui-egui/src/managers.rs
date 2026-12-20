@@ -20,7 +20,7 @@ mod battman;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
-mod multiplot;
+pub(crate) mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
 /// The Text Style dialog (STYLE).

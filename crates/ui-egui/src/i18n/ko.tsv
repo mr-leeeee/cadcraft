@@ -1308,6 +1308,9 @@ menu	Modify	수정
 	Generate previews for each sheet	각 시트의 미리보기 생성
 	Frame height (mm):	도곽 높이(mm):
 	Unit (mm/unit):	단위(mm/unit):
+	Layer:	레이어:
+	All layers	전체 레이어
+	Only frames on this layer are found; leave empty for all layers	이 레이어의 도곽만 찾습니다. 비워 두면 모든 레이어에서 찾습니다
 	Exact size only	정확한 크기만
 	Aspect tolerance:	비율 허용도:
 	Min (mm):	최소(mm):

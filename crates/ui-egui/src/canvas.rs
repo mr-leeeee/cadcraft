@@ -20,6 +20,7 @@ mod dyn_boxes;
 mod grid;
 mod grips;
 mod list;
+mod multiplot_overlay;
 mod pick;
 mod press;
 mod viewport;
@@ -934,6 +935,12 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
+                // A click on a Multi-Plot sheet's number badge toggles that sheet and is used up
+                // here: it never reaches a pick, a drag or a running command.
+                if multiplot_overlay::click_badge(app, ui.ctx(), &xf, rect, pos) {
+                    app.canvas.press = Some(press::Press::new(pos, false));
+                    continue;
+                }
                 // A press on the Dynamic Input options menu is the menu's (picked on release);
                 // elsewhere it closes the menu and counts as usual.
                 if app.cmd.options.is_some() {
@@ -1097,10 +1104,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     // A clipped active viewport's outline (picks and its heavy border follow it).
     let active_clip = app.session.state().ok().and_then(|st| st.active_viewport().and_then(|(h, v)| cadcraft_render::viewport_clip(&st.doc, h, &v)));
+    // A double-click on a Multi-Plot number badge is only a second toggle there, never an edit
+    // of the object under it.
+    let badge_double = dbl_primary && hover_pos.is_some_and(|hp| multiplot_overlay::over_badge(app, ui.ctx(), &xf, rect, hp));
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
-            inside,
+            inside: inside && !badge_double,
             double: dbl_primary,
             hover: hover_pos,
             xf,
@@ -1464,6 +1474,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     compare::paint(app, ui.ctx(), painter, &xf_paper, rect);
     blockedit::paint(app, ui.ctx(), painter, &xf_paper, rect);
     refedit::paint(app, ui.ctx(), rect);
+    // Multi-Plot sheet boxes and number badges (a screen overlay while the dialog is open).
+    multiplot_overlay::paint(app, ui.ctx(), painter, &xf, rect);
     // Constraint bars and dynamic dimensional constraints (model space, or inside a viewport).
     let clip = match &active_vp {
         Some(vp) => Rect::from_two_pos(
