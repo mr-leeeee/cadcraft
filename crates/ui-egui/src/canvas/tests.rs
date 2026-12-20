@@ -827,6 +827,7 @@ fn clicking_a_multiplot_number_badge_toggles_the_sheet_on_the_canvas() {
     use crate::managers::multiplot::{canvas_overlays, sheet_overlay_rects};
     use serde_json::json;
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
     app.session.execute("rectang", &json!({ "p1": [0, 0], "p2": [210, 297] })).unwrap();
     let revision = app.session.state().unwrap().revision;
     let ctx = egui::Context::default();
@@ -835,13 +836,20 @@ fn clicking_a_multiplot_number_badge_toggles_the_sheet_on_the_canvas() {
     // The frame 0..210 x 0..297 at 2 points per unit: x 290..710, y 103..697.
     app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(105.0, 148.5), height: 400.0, twist: 0.0 });
     assert!(crate::managers::route(&mut app, "multiplot", &serde_json::Value::Null).is_some());
-    // Draw the dialog once to lay out its sheets (Model and the layouts).
+    // Draw the dialog once: it starts with an empty sheet list.
     let mut open = true;
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
         crate::managers::dialog(&mut app, ui.ctx(), "multiplot", &mut open);
     });
     out.textures_delta.clear();
     assert!(open, "the dialog stays open");
+    assert!(canvas_overlays(&ctx).is_empty(), "no sheets before Find Frames");
+    // Find Frames lists the frame on the paper layer, as pressing the button does.
+    crate::managers::multiplot::find_frames_on_stored_state(&mut app, &ctx);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        crate::managers::dialog(&mut app, ui.ctx(), "multiplot", &mut open);
+    });
+    out.textures_delta.clear();
     let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
         let input = egui::RawInput { screen_rect: Some(screen), events, time: Some(time), ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| super::show(app, ui));
@@ -851,7 +859,7 @@ fn clicking_a_multiplot_number_badge_toggles_the_sheet_on_the_canvas() {
     let xf = app.canvas.xf.expect("the canvas was drawn");
     let canvas = app.canvas.rect.expect("the canvas rect");
     let overlays = canvas_overlays(&ctx);
-    assert!(!overlays.is_empty(), "the Model window sheet is overlaid on the Model tab");
+    assert_eq!(overlays.len(), 1, "the found frame sheet is overlaid on the Model tab");
     assert!(overlays[0].checked);
     let (_, badge) = sheet_overlay_rects(&xf, canvas, overlays[0].bounds).expect("the sheet is in view");
     let at = badge.center();

@@ -9,16 +9,16 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cadcraft_doc::{Drawing, PageSetup, PlotterConfig, Space};
+use cadcraft_doc::{PageSetup, PlotterConfig};
 use cadcraft_engine::cmd::{Frame, FrameFindOptions, frame_books_with_options, publish_file_parts};
 use cadcraft_geom::Bounds2;
 use egui::TextureHandle;
 use serde_json::{Value, json};
 
-use super::{Action, CadApp, PageChoices, apply_page_change, device_label, no_drawing, plot_page, set_temp, style_label, temp};
+use super::{Action, CadApp, PageChoices, apply_page_change, device_label, no_drawing, set_temp, style_label, temp};
 use crate::Pick;
 
-/// Bumped each time MULTIPLOT opens its dialog, so it starts again from the drawing's sheets.
+/// Bumped each time MULTIPLOT opens its dialog, so it starts again with an empty sheet list.
 static MULTIPLOT_GEN: AtomicU32 = AtomicU32::new(0);
 
 const MULTIPLOT_STATE_KEY: &str = "multiplot_state";
@@ -58,6 +58,9 @@ struct MultiPlotState {
     unit: f64,
     /// Only frames on this layer are found; empty searches every layer.
     layer_filter: String,
+    /// One paper size for every sheet ("Paper for all"), applied to existing sheets and to
+    /// frames found later; `None` ("Auto") matches each frame's own size.
+    fixed_paper: Option<String>,
     output_path: String,
     /// Match only frames of exactly `frame_height` mm on a standard paper.
     exact_match: bool,
@@ -144,29 +147,19 @@ fn model_sheet(page: PageSetup, bounds: Bounds2, frame: bool) -> MultiPlotSheet 
     MultiPlotSheet { enabled: true, source, page, preview_texture: None }
 }
 
-/// The sheets a new dialog lists: Model (its extents) and every layout in tab order.
-fn default_state(d: &Drawing, generation: u32, uid: Option<u64>) -> MultiPlotState {
-    let mut ext = d.extents(&Space::Model);
-    if ext.is_empty() {
-        ext = Bounds2::new(cadcraft_geom::Vec2::ZERO, cadcraft_geom::Vec2::new(12.0, 9.0));
-    }
-    let mut model_page = plot_page(d, "Model");
-    model_page.plot_area = "window".into();
-    model_page.plot_window = [ext.min.x, ext.min.y, ext.max.x, ext.max.y];
-    model_page.center = true;
-    let mut sheets = vec![model_sheet(model_page, ext, false)];
-    let mut layouts: Vec<&cadcraft_doc::Layout> = d.layouts.iter().collect();
-    layouts.sort_by_key(|l| l.tab_order);
-    sheets.extend(layouts.into_iter().map(|l| layout_sheet(&l.name, &l.page)));
+/// The state a new dialog starts with: no sheets yet. Find Frames lists the sheet frames found
+/// in model space and Add Layouts lists the drawing's layouts.
+fn default_state(generation: u32, uid: Option<u64>) -> MultiPlotState {
     MultiPlotState {
         generation,
         uid,
-        sheets,
+        sheets: Vec::new(),
         frame_height: 297.0,
         unit: 1.0,
         layer_filter: "paper".into(),
+        fixed_paper: None,
         output_path: String::new(),
-        exact_match: true,
+        exact_match: false,
         aspect_tolerance: 0.3,
         min_size_mm: 50.0,
         max_size_mm: 2000.0,
@@ -174,6 +167,18 @@ fn default_state(d: &Drawing, generation: u32, uid: Option<u64>) -> MultiPlotSta
         selected_sheet: None,
         show_preview_modal: false,
         preview_modal_sheet: None,
+    }
+}
+
+/// Set `paper` on every sheet in the list (the "Paper for all" choice) and drop previews drawn
+/// on the old paper. `None` ("Auto") leaves the sheets as they are.
+fn apply_paper_to_sheets(sheets: &mut [MultiPlotSheet], paper: Option<&str>) {
+    let Some(paper) = paper else { return };
+    for sheet in sheets.iter_mut() {
+        if sheet.page.paper != paper {
+            apply_page_change(&mut sheet.page, "paper", &json!(paper));
+            sheet.preview_texture = None;
+        }
     }
 }
 
@@ -197,9 +202,10 @@ fn add_layout_sheets(sheets: &mut Vec<MultiPlotSheet>, layouts: &[(String, PageS
 }
 
 /// Replace the frames of the last search with the found ones (so pressing Find Frames again
-/// does not list every frame twice) and cap the list at [`MAX_FRAME_SHEETS`]. Returns how many
+/// does not list every frame twice) and cap the list at [`MAX_FRAME_SHEETS`]. With a fixed paper
+/// the found frames get that paper instead of the one matched to each frame. Returns how many
 /// were added and whether the cap cut the search short.
-fn add_frame_sheets(sheets: &mut Vec<MultiPlotSheet>, books: &[Vec<Frame>], unit: f64) -> (usize, bool) {
+fn add_frame_sheets(sheets: &mut Vec<MultiPlotSheet>, books: &[Vec<Frame>], unit: f64, fixed_paper: Option<&str>) -> (usize, bool) {
     sheets.retain(|s| !matches!(s.source, SheetSource::ModelFrame(_)));
     let mut added = 0;
     let mut capped = false;
@@ -208,7 +214,12 @@ fn add_frame_sheets(sheets: &mut Vec<MultiPlotSheet>, books: &[Vec<Frame>], unit
             capped = true;
             break;
         }
-        sheets.push(model_sheet(frame_page(f, unit), f.window, true));
+        let mut page = frame_page(f, unit);
+        // A fixed "Paper for all" sets the paper; the frame keeps its window and orientation.
+        if let Some(paper) = fixed_paper {
+            apply_page_change(&mut page, "paper", &json!(paper));
+        }
+        sheets.push(model_sheet(page, f.window, true));
         added += 1;
     }
     (added, capped)
@@ -237,7 +248,8 @@ fn handle_find_frames(app: &mut CadApp, st: &mut MultiPlotState) {
         }
     };
     let (books, skipped) = found;
-    let (added, capped) = add_frame_sheets(&mut st.sheets, &books, unit);
+    let fixed_paper = st.fixed_paper.clone();
+    let (added, capped) = add_frame_sheets(&mut st.sheets, &books, unit, fixed_paper.as_deref());
     if skipped > 0 {
         app.session.echo(crate::tf!("Skipped {n} frames (size/aspect mismatch)", n = skipped));
     }
@@ -318,6 +330,15 @@ pub(crate) fn toggle_sheet(ctx: &egui::Context, index: usize) -> Option<bool> {
     let enabled = sheet.enabled;
     set_temp(ctx, MULTIPLOT_STATE_KEY, st);
     Some(enabled)
+}
+
+/// Run the dialog's "Find Frames" search on its stored state, as pressing the button does.
+/// Used by the canvas test to list sheets without a pointer click on the dialog.
+#[cfg(test)]
+pub(crate) fn find_frames_on_stored_state(app: &mut CadApp, ctx: &egui::Context) {
+    let Some(mut st) = temp::<MultiPlotState>(ctx, MULTIPLOT_STATE_KEY) else { return };
+    handle_find_frames(app, &mut st);
+    set_temp(ctx, MULTIPLOT_STATE_KEY, st);
 }
 
 /// A model-space sheet's rectangle on screen and the number badge at the top-left of the part
@@ -591,19 +612,49 @@ fn sheet_device_names(choices: &PageChoices) -> Vec<String> {
     std::iter::once("None".to_string()).chain(choices.devices.iter().map(|d: &PlotterConfig| d.name.clone())).collect()
 }
 
-fn draw_toolbar(ui: &mut egui::Ui, st: &mut MultiPlotState, layouts: &[(String, PageSetup)], flags: &mut MultiPlotFlags) {
+fn draw_toolbar(ui: &mut egui::Ui, st: &mut MultiPlotState, layouts: &[(String, PageSetup)], choices: &PageChoices, flags: &mut MultiPlotFlags) {
     ui.horizontal(|ui| {
         flags.find_frames =
             ui.button(crate::tl!("Find Frames")).on_hover_text(crate::tl!("Add sheet frames (closed polylines) found in model space")).clicked();
-        if ui.button(crate::tl!("Add Layouts")).on_hover_text(crate::tl!("Add layouts not already in the list as sheets")).clicked() {
-            add_layout_sheets(&mut st.sheets, layouts);
+        if ui.button(crate::tl!("Add Layouts")).on_hover_text(crate::tl!("Add layouts not already in the list as sheets")).clicked()
+            && add_layout_sheets(&mut st.sheets, layouts) > 0
+        {
+            let fixed_paper = st.fixed_paper.clone();
+            apply_paper_to_sheets(&mut st.sheets, fixed_paper.as_deref());
         }
         if ui.button(crate::tl!("Clear All")).clicked() {
             st.sheets.clear();
         }
         ui.separator();
+        draw_fixed_paper_combo(ui, st, choices);
+        ui.separator();
         flags.preview_all = ui.button(crate::tl!("Preview All")).on_hover_text(crate::tl!("Generate previews for each sheet")).clicked();
     });
+}
+
+/// The "Paper for all" combo: one paper size set on every sheet in the list and on every frame
+/// found later, or "Auto" to match each frame's own paper size. Picking a paper updates the
+/// existing sheets at once.
+fn draw_fixed_paper_combo(ui: &mut egui::Ui, st: &mut MultiPlotState, choices: &PageChoices) {
+    ui.label(crate::tl!("Paper for all:"));
+    let auto = crate::tl!("Auto");
+    let shown = st.fixed_paper.as_deref().unwrap_or(auto);
+    let mut picked = st.fixed_paper.clone();
+    let names = sheet_paper_names(choices, "None");
+    let combo = egui::ComboBox::from_id_salt("mp_paper_for_all").selected_text(shown).width(140.0).show_ui(ui, |ui| {
+        ui.selectable_value(&mut picked, None, auto);
+        for name in &names {
+            ui.selectable_value(&mut picked, Some(name.clone()), name);
+        }
+    });
+    combo.response.on_hover_text(crate::tl!("All sheets and frames found later use this paper; Auto matches each frame's size"));
+    if picked == st.fixed_paper {
+        return;
+    }
+    // Back on "Auto", existing sheets keep their paper; frames found from now on are matched to
+    // their own size again.
+    apply_paper_to_sheets(&mut st.sheets, picked.as_deref());
+    st.fixed_paper = picked;
 }
 
 fn draw_frame_options(ui: &mut egui::Ui, st: &mut MultiPlotState) {
@@ -708,6 +759,16 @@ fn draw_sheet_row(
 
 fn draw_sheet_grid(ui: &mut egui::Ui, app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlotState, choices: &PageChoices) {
     egui::ScrollArea::vertical().id_salt("multiplot_sheets_scroll").max_height(300.0).show(ui, |ui| {
+        if st.sheets.is_empty() {
+            st.hovered_sheet = None;
+            st.selected_sheet = None;
+            ui.vertical_centered(|ui| {
+                ui.add_space(24.0);
+                ui.label(egui::RichText::new(crate::tl!("No sheets yet. Click Find Frames to load sheets.")).weak());
+                ui.add_space(24.0);
+            });
+            return;
+        }
         egui::Grid::new("multiplot_sheets").num_columns(6).spacing([10.0, 4.0]).striped(true).min_row_height(50.0).show(ui, |ui| {
             for heading in [
                 crate::tl!("Plot"),
@@ -824,7 +885,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let choices = PageChoices::new(ctx, d);
     let mut st = temp::<MultiPlotState>(ctx, MULTIPLOT_STATE_KEY)
         .filter(|s| s.generation == generation && s.uid == uid)
-        .unwrap_or_else(|| default_state(d, generation, uid));
+        .unwrap_or_else(|| default_state(generation, uid));
     let mut flags = MultiPlotFlags::default();
     egui::Window::new(crate::tl!("Multi-Plot"))
         .id(egui::Id::unique("multiplot_window"))
@@ -833,7 +894,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         .resizable(true)
         .default_width(760.0)
         .show(ctx, |ui| {
-            draw_toolbar(ui, &mut st, &layouts, &mut flags);
+            draw_toolbar(ui, &mut st, &layouts, &choices, &mut flags);
             ui.separator();
             draw_frame_options(ui, &mut st);
             ui.separator();
@@ -947,10 +1008,13 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_draws_the_model_and_layouts_and_the_command_opens_it() {
+    fn the_dialog_opens_empty_with_exact_size_unchecked_and_find_frames_populates_it() {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [420.0, 0.0], "p2": [630.0, 297.0] })).unwrap();
         assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
         assert_eq!(app.ui.dialog.as_deref(), Some("multiplot"));
         let mut open = true;
@@ -959,13 +1023,52 @@ mod tests {
         });
         out.textures_delta.clear();
         assert!(open, "the dialog stays open while drawing");
-        let st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
-        assert!(st.sheets.iter().any(|s| matches!(s.source, SheetSource::ModelWindow(_))), "Model is listed first");
-        assert!(st.sheets.iter().filter(|s| matches!(s.source, SheetSource::Layout(_))).count() >= 1, "layouts are listed");
+        let mut st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
+        assert!(st.sheets.is_empty(), "the dialog opens with an empty sheet list");
+        assert!(!st.exact_match, "Exact size only starts unchecked");
+        assert_eq!(st.fixed_paper, None, "Paper for all starts on Auto");
+        assert_eq!(st.layer_filter, "paper");
+        // Find Frames is what lists the sheets.
+        handle_find_frames(&mut app, &mut st);
+        assert_eq!(st.sheets.len(), 2);
+        assert!(st.sheets.iter().all(|s| matches!(s.source, SheetSource::ModelFrame(_))));
         // The command's JSON form returns the frames the dialog's search finds for scripts.
         let r = app.session.execute("multiplot", &json!({})).unwrap();
         assert!(r["frames"].is_array() && r["skipped"].is_number());
         assert!(r["message"].as_str().is_some_and(|m| m.contains("Multi-Plot")));
+    }
+
+    #[test]
+    fn a_fixed_paper_updates_existing_and_newly_found_sheets() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [420.0, 0.0], "p2": [630.0, 297.0] })).unwrap();
+        let a4 = "ISO A4 (210.00 x 297.00 MM)";
+        let a3 = "ISO A3 (297.00 x 420.00 MM)";
+        let mut st = default_state(1, None);
+        // A sheet already in the list takes the fixed paper at once.
+        st.sheets.push(layout_sheet("Layout1", &PageSetup { paper: a4.into(), width_mm: 210.0, height_mm: 297.0, ..PageSetup::default() }));
+        apply_paper_to_sheets(&mut st.sheets, Some(a3));
+        assert_eq!((st.sheets[0].page.paper.as_str(), st.sheets[0].page.width_mm, st.sheets[0].page.height_mm), (a3, 297.0, 420.0));
+        // With a fixed paper, frames found by Find Frames get that paper, not their matched size.
+        st.fixed_paper = Some(a3.into());
+        handle_find_frames(&mut app, &mut st);
+        assert_eq!(st.sheets.iter().filter(|s| matches!(s.source, SheetSource::ModelFrame(_))).count(), 2);
+        for s in &st.sheets {
+            assert_eq!(s.page.paper, a3);
+            assert_eq!((s.page.width_mm, s.page.height_mm), (297.0, 420.0));
+        }
+        // The frame's window and orientation stay as found (here portrait on A3).
+        assert!(matches!(st.sheets[1].source, SheetSource::ModelFrame(b) if b.min.x == 0.0 && b.max.y == 297.0));
+        assert!(!st.sheets[1].page.landscape);
+        // Back on Auto, newly found frames match their own size again.
+        st.fixed_paper = None;
+        st.sheets.clear();
+        st.layer_filter.clear();
+        handle_find_frames(&mut app, &mut st);
+        assert_eq!(st.sheets.len(), 2);
+        assert!(st.sheets.iter().all(|s| s.page.paper == a4), "an Auto search matches each frame's own paper");
     }
 
     #[test]
@@ -993,10 +1096,10 @@ mod tests {
             Frame { window: bounds(0.0, 0.0, 210.0, 297.0), paper: "ISO A4 (210.00 x 297.00 MM)", landscape: false },
             Frame { window: bounds(300.0, 0.0, 510.0, 297.0), paper: "ISO A4 (210.00 x 297.00 MM)", landscape: false },
         ]];
-        let (added, capped) = add_frame_sheets(&mut sheets, &found, 1.0);
+        let (added, capped) = add_frame_sheets(&mut sheets, &found, 1.0, None);
         assert_eq!((added, capped), (2, false));
         // Pressing Find Frames again replaces the two frames rather than adding them twice.
-        let (added, _) = add_frame_sheets(&mut sheets, &found, 1.0);
+        let (added, _) = add_frame_sheets(&mut sheets, &found, 1.0, None);
         assert_eq!(added, 2);
         assert_eq!(sheets.iter().filter(|s| matches!(s.source, SheetSource::ModelFrame(_))).count(), 2);
         assert_eq!(sheets.iter().filter(|s| matches!(s.source, SheetSource::ModelWindow(_))).count(), 1, "other sheets stay");
@@ -1010,7 +1113,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>(),
         ];
-        let (added, capped) = add_frame_sheets(&mut sheets, &many, 1.0);
+        let (added, capped) = add_frame_sheets(&mut sheets, &many, 1.0, None);
         assert_eq!((added, capped), (MAX_FRAME_SHEETS, true));
     }
 
@@ -1069,8 +1172,7 @@ mod tests {
     }
 
     fn overlay_state(sheets: Vec<MultiPlotSheet>, hovered: Option<usize>, selected: Option<usize>) -> MultiPlotState {
-        let d = Drawing::new_metric();
-        let mut st = default_state(&d, 1, None);
+        let mut st = default_state(1, None);
         st.sheets = sheets;
         st.hovered_sheet = hovered;
         st.selected_sheet = selected;
@@ -1146,17 +1248,17 @@ mod tests {
         app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
         app.session.execute("layer.new", &json!({ "name": "WALLS", "current": true })).unwrap();
         app.session.execute("rectang", &json!({ "p1": [420.0, 0.0], "p2": [630.0, 297.0] })).unwrap();
-        let mut st = default_state(app.session.doc().unwrap(), 7, drawing_uid(&app));
+        let mut st = default_state(7, drawing_uid(&app));
         st.sheets.clear();
         assert_eq!(st.layer_filter, "paper", "the dialog starts on the paper layer");
         handle_find_frames(&mut app, &mut st);
         assert_eq!(st.sheets.len(), 1, "only the frame on layer paper is found");
         assert!(matches!(&st.sheets[0].source, SheetSource::ModelFrame(b) if b.min.x == 0.0));
-        // Case and surrounding blanks are ignored.
+        // Case and surrounding blanks are ignored; a new search replaces the old frames.
         st.layer_filter = " WALLS ".into();
         handle_find_frames(&mut app, &mut st);
-        assert_eq!(st.sheets.len(), 2);
-        assert!(matches!(&st.sheets[1].source, SheetSource::ModelFrame(b) if b.min.x == 420.0));
+        assert_eq!(st.sheets.len(), 1);
+        assert!(matches!(&st.sheets[0].source, SheetSource::ModelFrame(b) if b.min.x == 420.0));
         // An empty filter searches every layer.
         st.sheets.clear();
         st.layer_filter = "  ".into();

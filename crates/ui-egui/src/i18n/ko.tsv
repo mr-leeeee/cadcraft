@@ -1306,6 +1306,10 @@ menu	Modify	수정
 	Clear All	모두 지우기
 	Preview All	전체 미리보기
 	Generate previews for each sheet	각 시트의 미리보기 생성
+	Paper for all:	일괄 용지 고정:
+	Auto	자동
+	All sheets and frames found later use this paper; Auto matches each frame's size	모든 시트와 나중에 찾는 도곽에 이 용지를 적용합니다. 자동은 도곽 크기에 맞춥니다
+	No sheets yet. Click Find Frames to load sheets.	아직 시트가 없습니다. 도곽 찾기를 누르면 시트를 불러옵니다.
 	Frame height (mm):	도곽 높이(mm):
 	Unit (mm/unit):	단위(mm/unit):
 	Layer:	레이어:
