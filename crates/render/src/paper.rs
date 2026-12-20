@@ -145,20 +145,29 @@ pub fn model_unit_mm(page: &PageSetup) -> f64 {
     }
 }
 
+/// The model-space plot areas a Model plot accepts (Model has no `layout` area, and a file's
+/// `view` means nothing to PLOT).
+const MODEL_PLOT_AREAS: [&str; 4] = ["extents", "display", "limits", "window"];
+
 /// The page a model-space plot starts from: the saved Model page setup (Apply to Model, or a
 /// file's Model layout) when there is one, else ISO A4 in a drawing whose length unit is metric,
-/// ANSI A otherwise. Its paper units follow its paper.
+/// ANSI A otherwise. An imported Model area PLOT cannot use (`view`, `layout`) becomes the
+/// extents, so the Plot dialog never starts on an area a plot refuses; paper units follow the
+/// paper.
 pub fn model_page(d: &Drawing) -> PageSetup {
     let mut page = d.model_page.clone().unwrap_or_else(|| default_model_page(d));
+    if !MODEL_PLOT_AREAS.iter().any(|a| page.plot_area.eq_ignore_ascii_case(a)) {
+        page.plot_area = "extents".into();
+    }
     apply_model_paper_units(&mut page);
     page
 }
 
 /// The page a model-space plot uses when the drawing has no saved Model page setup: ISO A4 in a
 /// drawing whose length unit is metric, ANSI A otherwise, plotting the extents fitted to the
-/// paper (with no plot style table).
+/// paper and centred (with no plot style table).
 pub fn default_model_page(d: &Drawing) -> PageSetup {
-    let mut page = PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..PageSetup::default() };
+    let mut page = PageSetup { plot_area: "extents".into(), scale_to_fit: true, center: true, ..PageSetup::default() };
     if let Some(p) = paper_size(if metric_length_unit(d) { "A4" } else { "ANSI A" }) {
         page.paper = p.name.into();
         page.width_mm = p.width_mm;

@@ -820,3 +820,21 @@ fn modelpagesetup_saves_model_plot_settings_and_model_page_reads_them() {
     s.undo().unwrap();
     assert!(s.doc().unwrap().model_page.is_none());
 }
+
+#[test]
+fn modelpagesetup_rejects_malformed_margins_arrays() {
+    let mut s = Session::new();
+    for bad in [
+        json!([10, "x", 10, 10, 10]),
+        json!([10, "x", 10, 10]),
+        json!([10, 10, 10, 10, 10]),
+        json!([10, 10, 10]),
+        json!("10,10,10,10"),
+        json!([10, 10, 10, 1001]),
+    ] {
+        assert!(s.execute("modelpagesetup", &json!({ "margins": bad.clone() })).is_err(), "margins {bad} must be refused");
+    }
+    assert!(s.doc().unwrap().model_page.is_none(), "a refused setup saves nothing");
+    s.execute("modelpagesetup", &json!({ "margins": [1, 2, 3, 4] })).unwrap();
+    assert_eq!(s.doc().unwrap().model_page.as_ref().unwrap().margins_mm, [1.0, 2.0, 3.0, 4.0]);
+}

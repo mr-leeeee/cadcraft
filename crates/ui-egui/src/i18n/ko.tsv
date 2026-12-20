@@ -1340,3 +1340,8 @@ menu	Modify	수정
 	🖼 Model: Window ({x0},{y0})-({x1},{y1})	🖼 모델: 창 ({x0},{y0})-({x1},{y1})
 	📐 Model: Frame ({x0},{y0})-({x1},{y1})	📐 모델: 도곽 ({x0},{y0})-({x1},{y1})
 	Model Page Setup	모델 페이지 설정
+	Plot {name}	플롯 {name}
+	✕ Remove {name}	✕ {name} 제거
+	Merged PDF uses each layout's own saved page setup.	병합 PDF는 각 레이아웃에 저장된 페이지 설정을 사용합니다.
+	Multi-Plot saves PDF files only: choose a .pdf output file.	다중 플롯은 PDF 파일만 저장합니다. .pdf 출력 파일을 선택하세요.
+	Only the first {n} frames are listed	처음 {n}개 도곽만 표시합니다

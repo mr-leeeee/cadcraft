@@ -58,12 +58,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
             .alias(&["printpdf", "pdfb"])
-            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed polylines of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (any standard size — ISO, JIS, ANSI — either orientation) they match")
+            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1), findAll?: bool (any closed rectangle, not only one of the frame height), minSize?: mm (default 50, findAll), maxSize?: mm (default 2000, findAll), aspectTolerance?: 0..1 (default 0.3, findAll; 0 gives a non-paper rectangle the paper `Custom`)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed rectangles of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (any standard size — ISO, JIS, ANSI — either orientation) they match; skipped counts frames on no standard paper (the exact search) or closed polylines passed over (findAll)")
             .noundo(),
         CommandSpec::new("multiplot", "Multi-Plot...", run_multiplot)
             .menu(&["File", "Multi-Plot..."])
             .alias(&["mp"])
-            .params("{frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → opens the Multi-Plot dialog for batch plotting multiple sheets")
+            .params("{frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1), findAll?: bool, minSize?: mm, maxSize?: mm, aspectTolerance?: 0..1} → (from the menu, toolbar or command line) opens the Multi-Plot dialog; the JSON form runs the dialog's frame search and returns {frames: [{window, paper, landscape}], skipped}")
             .noundo(),
         CommandSpec::new("attach", "Attach", |s, p| match str_param(p, "path").map(extension) {
             Some(e) if super::image::is_image_ext(&e) => super::image::run_imageattach(s, p),
@@ -550,13 +550,13 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------- PUBLISH ----------
 
 /// A layout name made safe for a file name.
-fn file_part(name: &str) -> String {
+pub fn file_part(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect()
 }
 
 /// Give each sheet its own output name. Reserve the original names so a suffix cannot take
 /// the name of a later sheet, and compare without case for case-insensitive filesystems.
-fn publish_file_parts(sheets: &[String]) -> Vec<String> {
+pub fn publish_file_parts(sheets: &[String]) -> Vec<String> {
     let parts: Vec<_> = sheets.iter().map(|name| file_part(name)).collect();
     let reserved: BTreeSet<_> = parts.iter().map(|part| part.to_lowercase()).collect();
     let mut used = BTreeSet::new();
@@ -731,12 +731,47 @@ pub fn frame_books(d: &Drawing, frame_height: f64, unit: f64) -> (Vec<Vec<Frame>
     frame_books_with_options(d, FrameFindOptions { frame_height: Some(frame_height), height_tolerance: 0.0005, unit, ..FrameFindOptions::default() })
 }
 
+/// Whether a closed lightweight polyline is an axis-aligned rectangle: four corners, straight
+/// edges (no bulges) and every edge running along X or Y.
+fn is_axis_aligned_rectangle(pl: &cadcraft_doc::LwPolyline, b: &Bounds2) -> bool {
+    if pl.vertices.len() != 4 || pl.vertices.iter().any(|v| v.bulge.abs() > 1e-9) {
+        return false;
+    }
+    // Tolerance for an edge lying along an axis, relative to the frame's own size.
+    let tol = 1e-6 * b.width().max(b.height()).max(f64::MIN_POSITIVE);
+    (0..4).all(|i| {
+        let (a, b) = (pl.vertices[i].p, pl.vertices[(i + 1) % 4].p);
+        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+        (dy <= tol && dx > tol) || (dx <= tol && dy > tol)
+    })
+}
+
+/// The standard paper whose aspect ratio is closest to the `w` x `h` frame, within `tolerance`
+/// of the frame's own aspect ratio (so both orientations are measured from the frame's side),
+/// and whether the paper is landscape. `None` when no standard paper is that close.
+fn closest_paper_by_aspect(w: f64, h: f64, tolerance: f64) -> Option<(&'static str, bool)> {
+    let target = w / h;
+    let mut best: Option<(f64, &'static str, bool)> = None;
+    for p in cadcraft_render::PAPER_SIZES {
+        let candidates = [(p.width_mm / p.height_mm, false), (p.height_mm / p.width_mm, true)];
+        for (aspect, landscape) in candidates {
+            let err = (aspect - target).abs() / target;
+            if err <= tolerance && best.is_none_or(|(e, _, _)| err < e) {
+                best = Some((err, p.name, landscape));
+            }
+        }
+    }
+    best.map(|(_, name, landscape)| (name, landscape))
+}
+
 /// Sheet frames grouped into books as [`frame_books`], with the frame height, size and paper
-/// matching chosen by `opts`. Closed polylines whose size or aspect does not fit are counted in
-/// the returned `skipped` total.
+/// matching chosen by `opts`. The exact-height search counts only a frame of the frame height
+/// on no standard paper in `skipped`, as PDFBOOK always has; the flexible search counts every
+/// closed polyline it passes over.
 pub fn frame_books_with_options(d: &Drawing, opts: FrameFindOptionsInternal) -> (Vec<Vec<Frame>>, usize) {
     let mut found: Vec<(i64, f64, Frame)> = Vec::new();
     let mut skipped = 0;
+    let count_skips = opts.find_all_rectangles;
     for e in d.model.iter().take(MAX_FRAMES) {
         let EntityKind::LwPolyline(pl) = &e.kind else { continue };
         if !pl.closed {
@@ -746,43 +781,37 @@ pub fn frame_books_with_options(d: &Drawing, opts: FrameFindOptionsInternal) -> 
         if b.is_empty() || !b.width().is_finite() || !b.height().is_finite() {
             continue;
         }
-        let (w, h) = (b.width() * opts.unit, b.height() * opts.unit);
-        // Size filtering. 0 is "no bound": an exact frame-height search sets no size limits.
-        let too_small = w < opts.min_size_mm || h < opts.min_size_mm;
-        let too_big = opts.max_size_mm > 0.0 && (w > opts.max_size_mm || h > opts.max_size_mm);
-        if too_small || too_big {
+        // A flexible search takes only real rectangles: not triangles, hexagons, polylines with
+        // arc segments or rotated four-corner shapes.
+        if opts.find_all_rectangles && !is_axis_aligned_rectangle(pl, &b) {
             skipped += 1;
             continue;
         }
+        let (w, h) = (b.width() * opts.unit, b.height() * opts.unit);
         // Height matching (if frame_height specified); either orientation counts.
         if let Some(fh) = opts.frame_height
             && (h - fh).abs() > opts.height_tolerance
             && (w - fh).abs() > opts.height_tolerance
         {
-            skipped += 1;
+            if count_skips {
+                skipped += 1;
+            }
+            continue;
+        }
+        // Size filtering. 0 is "no bound": an exact frame-height search sets no size limits.
+        let too_small = w < opts.min_size_mm || h < opts.min_size_mm;
+        let too_big = opts.max_size_mm > 0.0 && (w > opts.max_size_mm || h > opts.max_size_mm);
+        if too_small || too_big {
+            if count_skips {
+                skipped += 1;
+            }
             continue;
         }
         // Paper matching (unless find_all_rectangles).
         let (paper, landscape) = if opts.find_all_rectangles {
             match paper_for(w, h) {
                 Some(p) => p,
-                None if opts.aspect_tolerance > 0.0 => {
-                    // Find a paper with a similar aspect ratio.
-                    let target_aspect = w / h;
-                    cadcraft_render::PAPER_SIZES
-                        .iter()
-                        .find_map(|p| {
-                            let pa = p.width_mm / p.height_mm;
-                            if (pa - target_aspect).abs() <= opts.aspect_tolerance * target_aspect {
-                                Some((p.name, false))
-                            } else if (1.0 / pa - target_aspect).abs() <= opts.aspect_tolerance * target_aspect {
-                                Some((p.name, true))
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(("Unknown", false))
-                }
+                None if opts.aspect_tolerance > 0.0 => closest_paper_by_aspect(w, h, opts.aspect_tolerance).unwrap_or(("Unknown", false)),
                 None => ("Custom", false),
             }
         } else {
@@ -846,15 +875,34 @@ fn book_work_fits(frames: usize, entities: usize) -> bool {
     (frames as u64).saturating_mul(entities as u64) <= MAX_BOOK_WORK
 }
 
+/// The frame search options of a PDFBOOK or MULTIPLOT call: `frameHeight` (default 297) and
+/// `unit` (default 1) for the exact-height search; `findAll` switches to the flexible search,
+/// where `minSize` (default 50), `maxSize` (default 2000) and `aspectTolerance` (default 0.3)
+/// apply instead.
+fn frame_options(p: &Value) -> FrameFindOptions {
+    let num = |k: &str, default: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default);
+    let unit = num("unit", 1.0);
+    if p.get("findAll").and_then(Value::as_bool).unwrap_or(false) {
+        let mut opts = FrameFindOptions::flexible(unit);
+        opts.min_size_mm = num("minSize", opts.min_size_mm);
+        opts.max_size_mm = num("maxSize", opts.max_size_mm);
+        if let Some(t) = p.get("aspectTolerance").and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 0.0) {
+            opts.aspect_tolerance = t;
+        }
+        opts
+    } else {
+        FrameFindOptions::exact(num("frameHeight", 297.0), unit)
+    }
+}
+
 fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     if io().and_then(|h| h.plot).is_none() {
         return Err(bad("pdfbook", "plotting is not available in this build"));
     }
-    let num = |k: &str, default: f64| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(default);
-    let (frame_height, unit) = (num("frameHeight", 297.0), num("unit", 1.0));
-    let (books, skipped) = frame_books(s.doc()?, frame_height, unit);
+    let opts = frame_options(p);
+    let (books, skipped) = frame_books_with_options(s.doc()?, opts);
     if books.is_empty() {
-        return Err(bad("pdfbook", format!("no closed polylines {frame_height} mm high (sheet frames) in model space")));
+        return Err(bad("pdfbook", "no sheet frames (closed rectangles) in model space".to_string()));
     }
     let sheets: usize = books.iter().map(Vec::len).sum();
     if !book_work_fits(sheets, model_visits(s.doc()?)) {
@@ -899,9 +947,24 @@ fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "books": out, "skipped": skipped, "message": message }))
 }
 
-/// MULTIPLOT command: opens the multi-plot dialog (UI only; the JSON form just says how).
-fn run_multiplot(_s: &mut Session, _p: &Value) -> Result<Value> {
-    Ok(json!({ "message": "Use the Multi-Plot dialog (File > Multi-Plot... or type MULTIPLOT)" }))
+/// MULTIPLOT command: the UI opens the Multi-Plot dialog; the JSON form (CLI, automation) runs
+/// the same frame search the dialog's Find Frames does and returns the frames it found.
+fn run_multiplot(s: &mut Session, p: &Value) -> Result<Value> {
+    let (books, skipped) = frame_books_with_options(s.doc()?, frame_options(p));
+    let frames: Vec<Value> = books
+        .iter()
+        .flatten()
+        .map(|f| {
+            json!({
+                "window": [[f.window.min.x, f.window.min.y], [f.window.max.x, f.window.max.y]],
+                "paper": f.paper,
+                "landscape": f.landscape,
+            })
+        })
+        .collect();
+    let message =
+        format!("Found {} frame(s) in model space; the Multi-Plot dialog opens from File > Multi-Plot... or the MULTIPLOT command", frames.len());
+    Ok(json!({ "frames": frames, "skipped": skipped, "message": message }))
 }
 
 #[cfg(test)]
@@ -1537,15 +1600,17 @@ mod tests {
     fn exact_frame_search_matches_either_orientation_on_a_standard_paper() {
         let mut s = Session::new();
         // Portrait A4, landscape A3 (drawn 420 x 297) and portrait A3 (297 x 420), then a
-        // 500 x 400 sheet that is no standard paper.
+        // 500 x 400 rectangle (not the frame height) and a 500 x 297 rectangle of the frame
+        // height on no standard paper.
         frame(&mut s, 0.0, 0.0, 210.0, 297.0);
         frame(&mut s, 420.0, 0.0, 840.0, 297.0);
         frame(&mut s, 0.0, 400.0, 297.0, 820.0);
         frame(&mut s, 0.0, 900.0, 500.0, 1300.0);
+        frame(&mut s, 0.0, 1400.0, 500.0, 1697.0);
         let (books, skipped) = frame_books(s.doc().unwrap(), 297.0, 1.0);
         let frames: Vec<&Frame> = books.iter().flatten().collect();
-        assert_eq!(frames.len(), 3, "the 500 x 400 rectangle is not a frame");
-        assert_eq!(skipped, 1, "only the 500 x 400 rectangle is skipped");
+        assert_eq!(frames.len(), 3, "the 500 x 400 and 500 x 297 rectangles are not frames");
+        assert_eq!(skipped, 1, "the exact search counts only a frame of the frame height on no paper");
         let papers: Vec<(&str, bool)> = frames.iter().map(|f| (f.paper, f.landscape)).collect();
         assert_eq!(papers[0], ("ISO A4 (210.00 x 297.00 MM)", false));
         assert_eq!(papers[1], ("ISO A3 (297.00 x 420.00 MM)", true));
@@ -1578,11 +1643,45 @@ mod tests {
     }
 
     #[test]
+    fn flexible_frame_search_rejects_non_rectangles() {
+        let mut s = Session::new();
+        // A closed triangle and a rotated square (four vertices, but its edges are not along the
+        // axes) are no sheet frames; the axis-aligned rectangle beside them is.
+        s.cmdline("pline 0,0 200,0 0,200 c").unwrap();
+        s.cmdline("").unwrap();
+        s.cmdline("pline 300,0 400,100 300,200 200,100 c").unwrap();
+        s.cmdline("").unwrap();
+        frame(&mut s, 500.0, 0.0, 710.0, 297.0);
+        let (books, skipped) = frame_books_with_options(s.doc().unwrap(), FrameFindOptions::flexible(1.0));
+        let frames: Vec<&Frame> = books.iter().flatten().collect();
+        assert_eq!(frames.len(), 1, "only the rectangle is a frame");
+        assert_eq!(skipped, 2, "the triangle and the rotated square are skipped");
+    }
+
+    #[test]
+    fn flexible_frame_search_takes_the_closest_paper_aspect() {
+        // 220 x 280 mm: A0's aspect is within 30 % (the old first match took A0), but ANSI A is
+        // much closer. The same frame turned landscape takes ANSI A landscape.
+        let mut s = Session::new();
+        frame(&mut s, 0.0, 0.0, 220.0, 280.0);
+        let (books, _) = frame_books_with_options(s.doc().unwrap(), FrameFindOptions::flexible(1.0));
+        let f = books.iter().flatten().next().unwrap();
+        assert!(f.paper.starts_with("ANSI A"), "closest aspect, got {}", f.paper);
+        assert!(!f.landscape);
+        let mut s = Session::new();
+        frame(&mut s, 0.0, 0.0, 280.0, 220.0);
+        let (books, _) = frame_books_with_options(s.doc().unwrap(), FrameFindOptions::flexible(1.0));
+        let f = books.iter().flatten().next().unwrap();
+        assert!(f.paper.starts_with("ANSI A"), "closest aspect, got {}", f.paper);
+        assert!(f.landscape);
+    }
+
+    #[test]
     fn frame_size_limits_bound_what_counts_as_a_frame() {
         let mut s = Session::new();
         frame(&mut s, 0.0, 0.0, 210.0, 297.0);
         frame(&mut s, 420.0, 0.0, 840.0, 297.0);
-        let base = FrameFindOptions { frame_height: Some(297.0), height_tolerance: 0.0005, unit: 1.0, ..FrameFindOptions::default() };
+        let base = FrameFindOptions::flexible(1.0);
         let (books, _) = frame_books_with_options(s.doc().unwrap(), FrameFindOptions { max_size_mm: 300.0, ..base.clone() });
         assert_eq!(books.iter().flatten().count(), 1, "the 420 mm wide A3 is over the maximum");
         assert_eq!(books[0][0].paper, "ISO A4 (210.00 x 297.00 MM)");
@@ -1590,6 +1689,40 @@ mod tests {
         assert_eq!(books.iter().flatten().count(), 1, "the 210 mm wide A4 is under the minimum");
         assert_eq!(books[0][0].paper, "ISO A3 (297.00 x 420.00 MM)");
         assert_eq!(skipped, 1);
+        // The exact search keeps its old count: a size limit rejects without counting skipped.
+        let exact = FrameFindOptions { min_size_mm: 250.0, ..FrameFindOptions::exact(297.0, 1.0) };
+        let (books, skipped) = frame_books_with_options(s.doc().unwrap(), exact);
+        assert_eq!(books.iter().flatten().count(), 1);
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn multiplot_reports_the_frames_its_search_finds() {
+        let mut s = Session::new();
+        frame(&mut s, 0.0, 0.0, 500.0, 400.0);
+        let r = s.execute("multiplot", &json!({})).unwrap();
+        assert_eq!(r["frames"].as_array().unwrap().len(), 0, "500 x 400 is no standard frame at 297 mm");
+        let r = s.execute("multiplot", &json!({ "findAll": true })).unwrap();
+        let frames = r["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["window"], json!([[0.0, 0.0], [500.0, 400.0]]));
+        assert!(frames[0]["paper"].as_str().is_some_and(|p| p != "Unknown" && p != "Custom"));
+        assert_eq!(r["skipped"], 0);
+        assert!(r["message"].as_str().is_some_and(|m| m.contains("Multi-Plot")));
+    }
+
+    #[test]
+    fn pdfbook_can_find_any_rectangle() {
+        our_hooks();
+        if io().and_then(|h| h.plot).is_none() {
+            return;
+        }
+        let mut s = Session::new();
+        frame(&mut s, 0.0, 0.0, 500.0, 400.0);
+        assert!(s.execute("pdfbook", &json!({})).is_err(), "no standard-paper frame at 297 mm");
+        let r = s.execute("pdfbook", &json!({ "findAll": true })).unwrap();
+        assert_eq!(r["books"].as_array().unwrap().len(), 1);
+        assert_eq!(r["books"][0]["pages"], 1);
     }
 
     #[test]

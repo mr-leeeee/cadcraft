@@ -171,6 +171,24 @@ fn model_page_setup_survives_a_dxf_round_trip() {
 }
 
 #[test]
+fn imported_model_page_maps_unsupported_plot_areas_to_extents() {
+    let mut drawing = Drawing::new_metric();
+    // A DXF Model layout's plot type 3 ("view") or 5 ("layout"/missing) is no model-space plot
+    // area; the page keeps the file's value, while the Model page a plot starts from is extents.
+    for area in ["view", "layout"] {
+        drawing.model_page = Some(PageSetup { plot_area: area.into(), ..PageSetup::default() });
+        let reopened = read(write_dxf(&drawing).as_bytes(), "model-area.dxf").unwrap();
+        assert_eq!(reopened.model_page.as_ref().unwrap().plot_area, area, "the file keeps its own value");
+        assert_eq!(cadcraft_render::paper::model_page(&reopened).plot_area, "extents", "Model starts from the extents: {area}");
+    }
+    // A supported area is kept.
+    drawing.model_page = Some(PageSetup { plot_area: "window".into(), plot_window: [1.0, 2.0, 300.0, 200.0], ..PageSetup::default() });
+    let reopened = read(write_dxf(&drawing).as_bytes(), "model-area.dxf").unwrap();
+    let page = cadcraft_render::paper::model_page(&reopened);
+    assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [1.0, 2.0, 300.0, 200.0]));
+}
+
+#[test]
 fn changed_page_fields_override_only_their_saved_groups() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = source(3, 11952).replace("72\n0\n", "72\n2\n");

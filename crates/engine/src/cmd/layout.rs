@@ -1009,10 +1009,7 @@ fn run_modelpagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         "plotTransparency",
     ];
     let changes = keys.iter().any(|k| p.get(k).is_some());
-    let mut page = {
-        let d = s.doc()?;
-        d.model_page.clone().unwrap_or_else(|| cadcraft_render::paper::default_model_page(d))
-    };
+    let mut page = cadcraft_render::paper::model_page(s.doc()?);
     if !changes {
         return Ok(json!({ "layout": "Model", "page": serde_json::to_value(&page).unwrap_or(Value::Null) }));
     }
@@ -1043,9 +1040,18 @@ fn run_modelpagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
     }
     if let Some(m) = p.get("margins") {
-        let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-        match a[..] {
-            [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) => page.margins_mm = [l, b, r, t],
+        // Exactly four numbers: a non-numeric or extra entry is refused, not filtered out.
+        let nums: Option<Vec<f64>> = m.as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(Value::as_f64).collect());
+        match nums.as_deref() {
+            Some([l, b, r, t])
+                if l.is_finite()
+                    && b.is_finite()
+                    && r.is_finite()
+                    && t.is_finite()
+                    && [*l, *b, *r, *t].iter().all(|v| (0.0..=1000.0).contains(v)) =>
+            {
+                page.margins_mm = [*l, *b, *r, *t];
+            }
             _ => return Err(bad(cmd, "`margins` must be [left, bottom, right, top] in mm")),
         }
     }

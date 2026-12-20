@@ -535,15 +535,20 @@ pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
 }
 
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
-/// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
-/// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
-/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Plots
-/// without a device are unchanged.
+/// resolved: `device` (else the sheet's saved page setup device: the layout's, or Model's) picks
+/// the output (`output`: pdf, png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper
+/// of the device becomes `width`/`height`/`margins` (mm) and, when not given, the device's
+/// orientation. Plots without a device are unchanged.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
     let only = p.get("layouts").and_then(Value::as_array).filter(|a| a.len() == 1).and_then(|a| a.first()?.as_str());
-    let layout = match str_param(p, "layout").or(only) {
+    let target = str_param(p, "layout").or(only);
+    let is_model = match target {
+        Some(n) => n.eq_ignore_ascii_case("model"),
+        None => s.space().layout().is_none(),
+    };
+    let layout = match target {
         Some(n) if n.eq_ignore_ascii_case("model") => None,
         Some(n) => s.doc()?.layout(n).map(|l| l.page.clone()),
         None => match s.space().layout() {
@@ -551,10 +556,15 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             None => None,
         },
     };
+    // A saved Model page setup (Apply to Model, or a file's Model layout) names the device and
+    // sheet a Model plot uses when the plot doesn't, as a layout's page setup does for a layout.
+    let model_page = if is_model { s.doc().ok().and_then(|d| d.model_page.clone()) } else { None };
     let dev = match given {
         Some(n) if n.is_empty() || n.eq_ignore_ascii_case(NO_DEVICE) => None,
         Some(n) => Some(named_device(n).ok_or_else(|| unknown_device(cmd, n))?),
-        None => layout.as_ref().and_then(|pg| named_device(&pg.device)),
+        None => {
+            layout.as_ref().map(|pg| pg.device.clone()).or_else(|| model_page.as_ref().map(|pg| pg.device.clone())).and_then(|n| named_device(&n))
+        }
     };
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     // Only a system printer chosen as the device prints (below): a `printer` passed with the
@@ -570,7 +580,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
         && by_path.is_none()
-        && !p.get("output").and_then(Value::as_str).is_some_and(|o| PlotOutput::parse(o).is_some())
+        && p.get("output").and_then(Value::as_str).is_none_or(|o| PlotOutput::parse(o).is_none())
         && !(dev.is_some() && given.is_some_and(|n| !n.is_empty()))
         && let Some(path) = str_param(p, "path")
     {
@@ -615,8 +625,8 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             }
         },
         // A layout keeps its page setup's paper; model space takes the device's default, unless
-        // the plot gives its own sheet size.
-        None if layout.is_none() && sized.is_none() => dev.default_paper(),
+        // the plot gives its own sheet size or Model has a saved page setup.
+        None if layout.is_none() && sized.is_none() && model_page.is_none() => dev.default_paper(),
         None => None,
     };
     // A system printer named for this plot, with no file asked for, gets the plotter's PDF, on
@@ -632,7 +642,7 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         let on = match (paper, sized) {
             (Some(pp), _) => Some(pp),
             (None, Some((w, h))) => printer_paper(&dev, "", w, h),
-            (None, None) => layout.as_ref().and_then(|pg| printer_paper(&dev, &pg.paper, pg.width_mm, pg.height_mm)),
+            (None, None) => layout.as_ref().or(model_page.as_ref()).and_then(|pg| printer_paper(&dev, &pg.paper, pg.width_mm, pg.height_mm)),
         };
         let Some(on) = on else {
             return Err(bad(cmd, format!("printer `{}` has no paper of the size asked for", dev.name)));
@@ -647,11 +657,14 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         // the orientation it names, so they turn to it (#1266).
         let landscape = p.get("landscape").and_then(Value::as_bool).unwrap_or_else(|| match &layout {
             Some(pg) => pg.landscape,
-            None => dev.orientation == Orientation::Landscape,
+            None => match &model_page {
+                Some(pg) => pg.landscape,
+                None => dev.orientation == Orientation::Landscape,
+            },
         });
         let [l, b, r, t] = pp.margins;
         o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
-        if p.get("landscape").is_none() && layout.is_none() {
+        if p.get("landscape").is_none() && layout.is_none() && model_page.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
     }
@@ -1119,5 +1132,44 @@ impl Interactive for PlotterManagerM {
                 Ok(Step::Done)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A Model plot without a device uses the device saved in Model's page setup, and keeps
+    /// Model's saved sheet instead of the device's default paper; an explicit device wins.
+    #[test]
+    fn a_model_plot_uses_the_saved_model_device_and_sheet() {
+        let mut s = Session::new();
+        let a3 = cadcraft_render::paper_size("A3").unwrap();
+        let saved = PageSetup {
+            device: "CADCraft PNG".into(),
+            paper: a3.name.into(),
+            width_mm: a3.width_mm,
+            height_mm: a3.height_mm,
+            landscape: true,
+            scale_to_fit: false,
+            scale: 0.5,
+            ..PageSetup::default()
+        };
+        s.doc_mut().unwrap().model_page = Some(saved.clone());
+        let o = plot_options(&s, &json!({ "layout": "Model" }), "plot").unwrap();
+        assert_eq!(o["output"], "png", "the saved Model device picks the output");
+        assert_eq!(o["resolution"], 300);
+        assert!(o.get("width").is_none() && o.get("paper").is_none(), "the saved sheet is kept: {o}");
+        assert!(o.get("landscape").is_none(), "the saved orientation is kept: {o}");
+        // An explicit device overrides the saved one, and names its own paper.
+        let o = plot_options(&s, &json!({ "layout": "Model", "device": "CADCraft PDF", "paper": "A4" }), "plot").unwrap();
+        assert_eq!(o["output"], "pdf");
+        assert_eq!(o["width"], 210.0);
+        // No saved Model setup: model space still takes the given device's default paper.
+        let s = Session::new();
+        let o = plot_options(&s, &json!({ "layout": "Model", "device": "CADCraft SVG" }), "plot").unwrap();
+        assert_eq!(o["output"], "svg");
+        assert!(o.get("width").is_some(), "device default paper: {o}");
     }
 }

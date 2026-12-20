@@ -77,7 +77,7 @@ pub struct PdfOptions {
     pub center: Option<bool>,
     /// Model-space X/Y plot offset in millimetres from the printable area's lower-left corner.
     pub offset: Option<[f64; 2]>,
-    /// Plot object lineweights. Default: the layout's setting; on for model space.
+    /// Plot object lineweights. Default: the sheet's page setup (a layout's, or Model's saved setup).
     pub lineweights: Option<bool>,
     /// Flate-compress the content stream.
     pub compress: bool,
@@ -256,6 +256,8 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
+                // Each page of a book is its frame centred on its paper, whatever Model's saved setup.
+                po.center = Some(true);
                 po.compress = o.compress;
                 Ok((Space::Model, po))
             })
@@ -551,28 +553,49 @@ struct SheetPage {
     label: String,
 }
 
-/// `o` with a layout's saved page setup filled in where the options don't say: its plot window,
-/// scale to fit or saved scale, and centring (#2493). Explicit options win; model space has no
-/// saved setup.
+/// `o` with the sheet's saved page setup filled in where the options don't say: a layout's
+/// plot window, scale to fit or saved scale, and centring (#2493), and the saved Model page
+/// setup (Apply to Model, or a file's Model layout) for model space. Explicit options win.
 pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
     let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
+    let page = match space.layout() {
+        Some(n) => d.layout(n).map(|l| &l.page),
+        None => d.model_page.as_ref(),
+    };
+    let Some(page) = page else { return o };
     // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot of the sheet.
     if o.fit == Some(false) && o.scale.is_none() {
         o.window = None;
         return o;
     }
     let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
-    o.window = saved.window;
-    // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
-    if o.fit.is_none() && o.scale.is_none() && saved.fit {
-        o.fit = Some(true);
+    if space.is_paper() {
+        // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
+        o.window = saved.window;
+        // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
+        if o.fit.is_none() && o.scale.is_none() && saved.fit {
+            o.fit = Some(true);
+        }
+        if o.scale.is_none() {
+            o.scale = saved.scale;
+        }
+        if o.center.is_none() && saved.window.is_some() {
+            o.center = Some(saved.center);
+        }
+        return o;
+    }
+    // Model space: the saved Model page setup fills what the options don't say. Its
+    // scale-to-fit / fixed scale decides the fit, since model space otherwise always fits.
+    if o.window.is_none() {
+        o.window = saved.window;
+    }
+    if o.fit.is_none() && o.scale.is_none() {
+        o.fit = Some(page.scale_to_fit);
     }
     if o.scale.is_none() {
         o.scale = saved.scale;
     }
-    if o.center.is_none() && saved.window.is_some() {
+    if o.center.is_none() {
         o.center = Some(saved.center);
     }
     o
@@ -585,7 +608,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let page = page_for(d, space, o)?;
     let unit_mm = paper::page_unit_mm(d, &page);
     let sheet = Sheet::from_page(&page, unit_mm);
-    let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
+    let lineweights = o.lineweights.unwrap_or(page.lineweights);
     let plot_style_table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(std::sync::Arc::new);
     let ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
@@ -1330,6 +1353,44 @@ mod saved_setup_tests {
             sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]})), &[]).unwrap();
         let want = Bounds2::new(Vec2::new(mm(10.0), mm(10.0)), Vec2::new(mm(287.0), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
+    }
+
+    /// A Model plot with no options starts from Model's saved page setup: its window, fixed
+    /// scale and centring, and its lineweights (off when saved off).
+    #[test]
+    fn a_model_plot_uses_its_saved_page_setup_by_default() {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        d.model_page = Some(PageSetup {
+            paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+            width_mm: 297.0,
+            height_mm: 420.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 100.0, 50.0],
+            scale_to_fit: false,
+            scale: 0.25,
+            center: true,
+            lineweights: false,
+            ..PageSetup::default()
+        });
+        let sheet_of = |d: &Drawing, opts: serde_json::Value| sheet(d, &Space::Model, &PdfOptions::from_json(&opts), &[]).unwrap();
+        let saved = sheet_of(&d, json!({}));
+        assert!((saved.map.s - 0.25).abs() < 1e-12, "the saved fixed scale: {}", saved.map.s);
+        assert!(saved.map.from.dist(Vec2::new(50.0, 25.0)) < 1e-9, "the saved window centred: {:?}", saved.map.from);
+        // Explicit options override the saved setup.
+        let explicit = sheet_of(&d, json!({"scale": 0.5, "window": [[0.0, 0.0], [100.0, 50.0]], "fit": false}));
+        assert!((explicit.map.s - 0.5).abs() < 1e-12, "an explicit scale wins: {}", explicit.map.s);
+        // Saved lineweights off reach the plot, as asking for lineweights off explicitly does.
+        let mut thick = d.clone();
+        let wide = Common { lineweight: cadcraft_doc::Lineweight::Mm100(100), ..Common::default() };
+        thick.add(&Space::Model, wide, EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(90.0, 40.0, 0.0) })).unwrap();
+        let with_saved = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({}))).unwrap();
+        let off = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({"lineweights": false}))).unwrap();
+        let on = pdf(&thick, &Space::Model, &PdfOptions::from_json(&json!({"lineweights": true}))).unwrap();
+        assert_eq!(with_saved, off, "the saved lineweights: false applies");
+        assert_ne!(on, off, "lineweights on draws the wide line differently");
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.

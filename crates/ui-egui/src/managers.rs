@@ -1324,7 +1324,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let [x1, y1, x2, y2] = page.plot_window;
         let saved_window = target == "Model" && page.plot_area == "window" && [x1, y1, x2, y2].iter().all(|v| v.is_finite()) && x1 != x2 && y1 != y2;
         let window = if saved_window { [x1, y1, x2, y2] } else { [ext.min.x, ext.min.y, ext.max.x, ext.max.y] };
-        PlotState { generation, uid, page, target, window, center: true, offset_mm: [0.0, 0.0], copies: 1 }
+        // Model starts from the centring its saved page setup chose (centred by default).
+        let center = if target == "Model" { page.center } else { true };
+        PlotState { generation, uid, page, target, window, center, offset_mm: [0.0, 0.0], copies: 1 }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);

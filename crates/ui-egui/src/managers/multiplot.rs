@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use cadcraft_doc::{Drawing, PageSetup, PlotterConfig, Space};
-use cadcraft_engine::cmd::{Frame, FrameFindOptions, frame_books_with_options};
+use cadcraft_engine::cmd::{Frame, FrameFindOptions, frame_books_with_options, publish_file_parts};
 use cadcraft_geom::Bounds2;
 use egui::TextureHandle;
 use serde_json::{Value, json};
@@ -22,6 +22,9 @@ use crate::Pick;
 static MULTIPLOT_GEN: AtomicU32 = AtomicU32::new(0);
 
 const MULTIPLOT_STATE_KEY: &str = "multiplot_state";
+
+/// Most sheet frames one "Find Frames" search lists.
+const MAX_FRAME_SHEETS: usize = 200;
 
 /// Where a sheet comes from.
 #[derive(Clone)]
@@ -112,6 +115,9 @@ fn frame_page(frame: &Frame, unit: f64) -> PageSetup {
     } else {
         let (w, h) = ((frame.window.width() * unit).abs(), (frame.window.height() * unit).abs());
         if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            // The sheet is kept portrait with an orientation flag: a wide frame (500 x 100 mm)
+            // keeps its landscape orientation instead of printing on portrait paper.
+            page.landscape = w > h;
             let (w, h) = (w.min(h), w.max(h));
             page.paper = format!("User ({w:.2} x {h:.2} MM)");
             page.width_mm = w;
@@ -181,14 +187,22 @@ fn add_layout_sheets(sheets: &mut Vec<MultiPlotSheet>, layouts: &[(String, PageS
     added
 }
 
-/// Add each found frame as a sheet; returns how many were added.
-fn add_frame_sheets(sheets: &mut Vec<MultiPlotSheet>, books: &[Vec<Frame>], unit: f64) -> usize {
+/// Replace the frames of the last search with the found ones (so pressing Find Frames again
+/// does not list every frame twice) and cap the list at [`MAX_FRAME_SHEETS`]. Returns how many
+/// were added and whether the cap cut the search short.
+fn add_frame_sheets(sheets: &mut Vec<MultiPlotSheet>, books: &[Vec<Frame>], unit: f64) -> (usize, bool) {
+    sheets.retain(|s| !matches!(s.source, SheetSource::ModelFrame(_)));
     let mut added = 0;
+    let mut capped = false;
     for f in books.iter().flatten() {
+        if added >= MAX_FRAME_SHEETS {
+            capped = true;
+            break;
+        }
         sheets.push(model_sheet(frame_page(f, unit), f.window, true));
         added += 1;
     }
-    added
+    (added, capped)
 }
 
 /// Handle "Find Frames": search model space with the dialog's frame options and add what it finds.
@@ -196,8 +210,9 @@ fn handle_find_frames(app: &mut CadApp, st: &mut MultiPlotState) {
     let opts = FrameFindOptions {
         frame_height: st.exact_match.then_some(st.frame_height),
         height_tolerance: if st.exact_match { 0.0005 } else { 10.0 },
-        min_size_mm: st.min_size_mm,
-        max_size_mm: st.max_size_mm,
+        // Exact size only ignores the flexible size range (the controls are hidden too).
+        min_size_mm: if st.exact_match { 0.0 } else { st.min_size_mm },
+        max_size_mm: if st.exact_match { 0.0 } else { st.max_size_mm },
         find_all_rectangles: !st.exact_match,
         aspect_tolerance: st.aspect_tolerance,
         unit: st.unit,
@@ -211,9 +226,12 @@ fn handle_find_frames(app: &mut CadApp, st: &mut MultiPlotState) {
         }
     };
     let (books, skipped) = found;
-    let added = add_frame_sheets(&mut st.sheets, &books, unit);
+    let (added, capped) = add_frame_sheets(&mut st.sheets, &books, unit);
     if skipped > 0 {
         app.session.echo(crate::tf!("Skipped {n} frames (size/aspect mismatch)", n = skipped));
+    }
+    if capped {
+        app.session.echo(crate::tf!("Only the first {n} frames are listed", n = MAX_FRAME_SHEETS));
     }
     app.session.echo(crate::tf!("Added {n} sheet(s)", n = added));
 }
@@ -264,6 +282,10 @@ fn multiplot_sheet_params(sheet: &MultiPlotSheet) -> Option<Value> {
             if style_label(page) != "None" {
                 o.insert("plotStyleTable".into(), json!(style_label(page)));
             }
+            // The layout's saved fixed scale (fit: false only means 1:1 when no scale is given).
+            if !page.scale_to_fit {
+                o.insert("scale".into(), json!(page.scale));
+            }
         }
         SheetSource::ModelWindow(b) | SheetSource::ModelFrame(b) => {
             o.insert("layout".into(), json!("Model"));
@@ -279,16 +301,33 @@ fn multiplot_sheet_params(sheet: &MultiPlotSheet) -> Option<Value> {
     Some(p)
 }
 
+/// The preview resolution of `page`: `max_px` across the sheet's long side, within the PNG
+/// plotter's 50–300 dpi range.
+fn preview_dpi(page: &PageSetup, max_px: f64) -> f64 {
+    let long_mm = if page.width_mm.is_finite() && page.height_mm.is_finite() && page.width_mm > 0.0 && page.height_mm > 0.0 {
+        page.width_mm.max(page.height_mm)
+    } else {
+        297.0
+    };
+    (max_px / (long_mm / 25.4)).clamp(50.0, 300.0)
+}
+
 /// A preview image of one sheet (a PNG plotted through the engine), at most about `max_px` pixels
 /// on its long side.
-fn generate_preview(app: &mut CadApp, params: &Value, max_px: f64) -> Result<egui::ColorImage, String> {
-    let dpi = (max_px / 8.27 * 25.4).clamp(50.0, 300.0);
+fn generate_preview(app: &mut CadApp, params: &Value, page: &PageSetup, max_px: f64) -> Result<egui::ColorImage, String> {
+    let dpi = preview_dpi(page, max_px);
     let mut p = params.clone();
     if let Some(o) = p.as_object_mut() {
         o.remove("path");
+        // The device is off for a preview, so the sheet goes by its own size and margins: a
+        // plotter's paper has no standard paper name under "None".
         o.insert("device".into(), json!("None"));
         o.insert("output".into(), json!("png"));
         o.insert("resolution".into(), json!(dpi));
+        o.remove("paper");
+        o.insert("width".into(), json!(page.width_mm));
+        o.insert("height".into(), json!(page.height_mm));
+        o.insert("margins".into(), json!(page.margins_mm));
     }
     let r = app.session.execute("plot", &p).map_err(|e| e.to_string())?;
     let png = r
@@ -297,13 +336,23 @@ fn generate_preview(app: &mut CadApp, params: &Value, max_px: f64) -> Result<egu
         .and_then(cadcraft_engine::cmd::file::base64_decode)
         .ok_or_else(|| "the preview has no image".to_string())?;
     let img = cadcraft_io::raster::decode(&png).map_err(|e| e.to_string())?;
-    Ok(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.rgba()))
+    let (w, h) = (img.width(), img.height());
+    // The PNG plotter draws no lower than 50 dpi, so a very large sheet comes out bigger than
+    // asked: shrink it to max_px on its long side, which is all the preview shows.
+    if f64::from(w.max(h)) <= max_px {
+        return Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.rgba()));
+    }
+    let k = max_px / f64::from(w.max(h));
+    let fit = |v: u32| ((f64::from(v) * k).round() as u32).clamp(1, u32::MAX);
+    let full = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, img.rgba()).ok_or("the preview is not an image")?;
+    let small = image::imageops::resize(&full, fit(w), fit(h), image::imageops::FilterType::Triangle);
+    Ok(egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()))
 }
 
 /// Generate (or regenerate) a sheet's preview texture.
 fn refresh_preview(app: &mut CadApp, ctx: &egui::Context, sheet: &mut MultiPlotSheet, index: usize, max_px: f64) {
     let Some(params) = multiplot_sheet_params(sheet) else { return };
-    match generate_preview(app, &params, max_px) {
+    match generate_preview(app, &params, &sheet.page, max_px) {
         Ok(image) => {
             sheet.preview_texture = Some(ctx.load_texture(format!("mp_preview_{index}"), image, egui::TextureOptions::LINEAR));
         }
@@ -311,34 +360,27 @@ fn refresh_preview(app: &mut CadApp, ctx: &egui::Context, sheet: &mut MultiPlotS
     }
 }
 
-/// The characters a file name cannot hold, replaced by `_`.
-fn sanitize_file_part(name: &str) -> String {
-    name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
-}
-
-/// The file name part of one sheet: its layout name, or `Model_1`, `Model_2`… for model-space
-/// sheets, numbered among themselves so that frames never overwrite one another.
-fn multiplot_sheet_file_part(source: &SheetSource, model_count: &mut usize) -> String {
-    match source {
-        SheetSource::Layout(name) => sanitize_file_part(name),
-        SheetSource::ModelWindow(_) | SheetSource::ModelFrame(_) => {
-            *model_count += 1;
-            format!("Model_{model_count}")
-        }
-    }
-}
-
-/// One PDF path per checked sheet, named `<stem>_<part>.pdf` beside `base`.
+/// One PDF path per checked sheet, named `<stem>_<part>.pdf` beside `base`. Each sheet's part
+/// is its layout name, or `Model_1`, `Model_2`… for model-space sheets; PUBLISH's naming rules
+/// (sanitized, reserved without case across the whole batch) keep a layout named `Model_1` and
+/// the first Model sheet from sharing a file.
 fn multiplot_individual_paths(base: &str, sheets: &[MultiPlotSheet]) -> Vec<String> {
     let pb = std::path::Path::new(base);
     let stem = pb.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("MultiPlot");
     let dir = pb.parent().filter(|p| !p.as_os_str().is_empty()).map(PathBuf::from).unwrap_or_default();
     let mut model_count = 0;
-    sheets
+    let names: Vec<String> = sheets
         .iter()
         .filter(|s| s.enabled)
-        .map(|s| dir.join(format!("{stem}_{}.pdf", multiplot_sheet_file_part(&s.source, &mut model_count))).to_string_lossy().to_string())
-        .collect()
+        .map(|s| match &s.source {
+            SheetSource::Layout(name) => name.clone(),
+            SheetSource::ModelWindow(_) | SheetSource::ModelFrame(_) => {
+                model_count += 1;
+                format!("Model_{model_count}")
+            }
+        })
+        .collect();
+    publish_file_parts(&names).into_iter().map(|part| dir.join(format!("{stem}_{part}.pdf")).to_string_lossy().to_string()).collect()
 }
 
 /// The checked sheets as layout names for one merged multi-page PDF, or `None` when a checked
@@ -357,8 +399,19 @@ fn merged_pdf_layouts(sheets: &[MultiPlotSheet]) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Save the checked sheets through the `plot` command: one PDF each, or the layouts merged.
-fn save_multiplot(app: &mut CadApp, base: &str, mode: MultiPlotOutput, sheets: &[MultiPlotSheet]) {
+/// Whether `path` names a PDF file: Multi-Plot writes PDFs only, and `plot` takes its format
+/// from the extension.
+fn is_pdf_path(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+/// Save the checked sheets through the `plot` command: one PDF each, or the layouts merged (on
+/// each layout's own saved page setup). Returns whether at least one file was written.
+fn save_multiplot(app: &mut CadApp, base: &str, mode: MultiPlotOutput, sheets: &[MultiPlotSheet]) -> bool {
+    if !is_pdf_path(base) {
+        app.session.echo(crate::tl!("Multi-Plot saves PDF files only: choose a .pdf output file."));
+        return false;
+    }
     match mode {
         MultiPlotOutput::Individual => {
             let paths = multiplot_individual_paths(base, sheets);
@@ -379,46 +432,66 @@ fn save_multiplot(app: &mut CadApp, base: &str, mode: MultiPlotOutput, sheets: &
                 }
             }
             app.session.echo(crate::tf!("Saved individual PDFs: {saved} succeeded, {failed} failed", saved = saved, failed = failed));
+            saved > 0
         }
         MultiPlotOutput::Merged => {
             let Some(names) = merged_pdf_layouts(sheets) else {
                 app.session
                     .echo(crate::tl!("Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included."));
-                return;
+                return false;
             };
             match app.run("plot", json!({ "layouts": names, "path": base })) {
                 Ok(r) => {
                     if let Some(p) = r.get("path").and_then(Value::as_str) {
                         app.session.echo(crate::tf!("Saved multi-page PDF: {path}", path = p));
                     }
+                    true
                 }
-                Err(e) => app.session.echo(crate::tf!("PDF save failed: {error}", error = e)),
+                Err(e) => {
+                    app.session.echo(crate::tf!("PDF save failed: {error}", error = e));
+                    false
+                }
             }
         }
     }
 }
 
-/// Ask where to save (when the path field is empty) and save the checked sheets.
+/// Ask where to save (when the path field is empty) and save the checked sheets. The dialog
+/// stays open, with its settings, when nothing was saved (a refused mode, a bad path, a failed
+/// or cancelled save).
 fn finish_save(app: &mut CadApp, open: &mut bool, st: &MultiPlotState, mode: MultiPlotOutput) {
     let enabled: Vec<MultiPlotSheet> = st.sheets.iter().filter(|s| s.enabled).cloned().collect();
     if enabled.is_empty() {
         app.session.echo(crate::tl!("No sheets to plot (none checked)"));
         return;
     }
+    // Refused before asking for a path: merged output takes layouts only.
+    if matches!(mode, MultiPlotOutput::Merged) && merged_pdf_layouts(&enabled).is_none() {
+        app.session.echo(crate::tl!("Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included."));
+        return;
+    }
     let path = st.output_path.trim().to_string();
     if !path.is_empty() {
-        save_multiplot(app, &path, mode, &enabled);
-        *open = false;
+        if save_multiplot(app, &path, mode, &enabled) {
+            *open = false;
+        }
         return;
     }
     let picked = app.pick_then(Pick::Save("MultiPlot.pdf".to_string()), move |app, path| {
-        save_multiplot(app, &path, mode, &enabled);
-        Ok(Value::Null)
+        let saved = save_multiplot(app, &path, mode, &enabled);
+        // A file dialog's answer arrives after this frame: close the Multi-Plot dialog only
+        // when something was written, so a refused or failed save leaves it open.
+        if saved && app.ui.dialog.as_deref() == Some("multiplot") {
+            app.ui.dialog = None;
+        }
+        Ok(json!({ "saved": saved }))
     });
-    if picked.is_some() {
-        *open = false;
-    } else {
-        app.session.echo(crate::tl!("A file dialog is not available in this build; type an output file path."));
+    match picked {
+        None => app.session.echo(crate::tl!("A file dialog is not available in this build; type an output file path.")),
+        Some(Ok(v)) if v.get("saved").and_then(Value::as_bool) == Some(true) => *open = false,
+        // Pending (the answer comes later) or nothing saved: keep the dialog open.
+        Some(Ok(_)) => {}
+        Some(Err(e)) => app.session.echo(e),
     }
 }
 
@@ -517,8 +590,11 @@ fn draw_sheet_row(
     sheet: &mut MultiPlotSheet,
     choices: &PageChoices,
 ) -> (Option<usize>, Option<usize>) {
-    ui.checkbox(&mut sheet.enabled, "");
-    ui.label(sheet_source_label(&sheet.source));
+    let name = sheet_source_label(&sheet.source);
+    let check = ui.checkbox(&mut sheet.enabled, "");
+    let (enabled, checked) = (check.enabled(), sheet.enabled);
+    check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, crate::tf!("Plot {name}", name = &name)));
+    ui.label(&name);
     draw_paper_combo(ui, index, sheet, choices);
     draw_orientation(ui, sheet);
     draw_device_combo(ui, index, sheet, choices);
@@ -530,7 +606,10 @@ fn draw_sheet_row(
         preview = Some(index);
     }
     let mut remove = None;
-    if ui.small_button("✕").on_hover_text(crate::tl!("Remove")).clicked() {
+    let remove_button = ui.small_button("✕").on_hover_text(crate::tl!("Remove"));
+    let enabled = remove_button.enabled();
+    remove_button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, crate::tf!("✕ Remove {name}", name = &name)));
+    if remove_button.clicked() {
         remove = Some(index);
     }
     ui.end_row();
@@ -649,6 +728,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             draw_sheet_grid(ui, app, ctx, &mut st, &choices);
             ui.separator();
             draw_output_row(ui, &mut st);
+            ui.label(egui::RichText::new(crate::tl!("Merged PDF uses each layout's own saved page setup.")).weak());
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -727,6 +807,22 @@ mod tests {
     }
 
     #[test]
+    fn individual_pdfs_reserve_names_across_the_batch() {
+        // A layout named Model_1 and the first Model sheet would share Plan_Model_1.pdf; the
+        // later one is numbered. Layouts differing only by case never share a file either.
+        let sheets = vec![
+            sheet(true, SheetSource::Layout("Model_1".into())),
+            sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))),
+            sheet(true, SheetSource::Layout("Sheet A".into())),
+            sheet(true, SheetSource::Layout("sheet a".into())),
+        ];
+        assert_eq!(
+            multiplot_individual_paths("Plan.pdf", &sheets),
+            vec!["Plan_Model_1.pdf", "Plan_Model_1-2.pdf", "Plan_Sheet A.pdf", "Plan_sheet a-2.pdf"]
+        );
+    }
+
+    #[test]
     fn merged_pdf_takes_only_layouts() {
         let layouts = vec![sheet(true, SheetSource::Layout("Layout1".into())), sheet(true, SheetSource::Layout("Layout2".into()))];
         assert_eq!(merged_pdf_layouts(&layouts), Some(vec!["Layout1".to_string(), "Layout2".to_string()]));
@@ -754,8 +850,9 @@ mod tests {
         let st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
         assert!(st.sheets.iter().any(|s| matches!(s.source, SheetSource::ModelWindow(_))), "Model is listed first");
         assert!(st.sheets.iter().filter(|s| matches!(s.source, SheetSource::Layout(_))).count() >= 1, "layouts are listed");
-        // The command's JSON form is a no-op message for scripts.
+        // The command's JSON form returns the frames the dialog's search finds for scripts.
         let r = app.session.execute("multiplot", &json!({})).unwrap();
+        assert!(r["frames"].is_array() && r["skipped"].is_number());
         assert!(r["message"].as_str().is_some_and(|m| m.contains("Multi-Plot")));
     }
 
@@ -769,7 +866,59 @@ mod tests {
         let custom = Frame { window: bounds(0.0, 0.0, 500.0, 1000.0), paper: "Unknown", landscape: false };
         let page = frame_page(&custom, 0.1);
         assert!(page.paper.starts_with("User (") && page.paper.contains("50.00 x 100.00"), "{}", page.paper);
-        assert_eq!((page.width_mm, page.height_mm), (50.0, 100.0));
+        assert_eq!((page.width_mm, page.height_mm, page.landscape), (50.0, 100.0, false));
+        // A wide frame keeps its landscape orientation instead of printing on portrait paper.
+        let wide = Frame { window: bounds(0.0, 0.0, 500.0, 100.0), paper: "Custom", landscape: false };
+        let page = frame_page(&wide, 1.0);
+        assert!(page.paper.starts_with("User (") && page.paper.contains("100.00 x 500.00"), "{}", page.paper);
+        assert!(page.landscape, "a 500 x 100 frame is landscape");
+    }
+
+    #[test]
+    fn find_frames_replaces_its_frames_and_caps_the_list() {
+        let mut sheets = vec![sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 10.0, 10.0)))];
+        let found = vec![vec![
+            Frame { window: bounds(0.0, 0.0, 210.0, 297.0), paper: "ISO A4 (210.00 x 297.00 MM)", landscape: false },
+            Frame { window: bounds(300.0, 0.0, 510.0, 297.0), paper: "ISO A4 (210.00 x 297.00 MM)", landscape: false },
+        ]];
+        let (added, capped) = add_frame_sheets(&mut sheets, &found, 1.0);
+        assert_eq!((added, capped), (2, false));
+        // Pressing Find Frames again replaces the two frames rather than adding them twice.
+        let (added, _) = add_frame_sheets(&mut sheets, &found, 1.0);
+        assert_eq!(added, 2);
+        assert_eq!(sheets.iter().filter(|s| matches!(s.source, SheetSource::ModelFrame(_))).count(), 2);
+        assert_eq!(sheets.iter().filter(|s| matches!(s.source, SheetSource::ModelWindow(_))).count(), 1, "other sheets stay");
+        // More frames than the cap are cut to MAX_FRAME_SHEETS.
+        let many = vec![
+            (0..MAX_FRAME_SHEETS + 5)
+                .map(|i| Frame {
+                    window: bounds(i as f64 * 300.0, 0.0, i as f64 * 300.0 + 210.0, 297.0),
+                    paper: "ISO A4 (210.00 x 297.00 MM)",
+                    landscape: false,
+                })
+                .collect::<Vec<_>>(),
+        ];
+        let (added, capped) = add_frame_sheets(&mut sheets, &many, 1.0);
+        assert_eq!((added, capped), (MAX_FRAME_SHEETS, true));
+    }
+
+    #[test]
+    fn preview_resolution_follows_the_sheet_size() {
+        let a4 = PageSetup { width_mm: 210.0, height_mm: 297.0, ..PageSetup::default() };
+        // 800 px across A4's 297 mm (11.7 in) is about 68 dpi, not 300.
+        let dpi = preview_dpi(&a4, 800.0);
+        assert!((dpi - 800.0 / (297.0 / 25.4)).abs() < 1e-9, "{dpi}");
+        // Small sheets cap at 300 dpi; very large ones floor at the plotter's 50 dpi.
+        let small = PageSetup { width_mm: 40.0, height_mm: 50.0, ..PageSetup::default() };
+        assert_eq!(preview_dpi(&small, 800.0), 300.0);
+        let big = PageSetup { width_mm: 1000.0, height_mm: 2000.0, ..PageSetup::default() };
+        assert_eq!(preview_dpi(&big, 800.0), 50.0);
+    }
+
+    #[test]
+    fn only_pdf_output_paths_are_accepted() {
+        assert!(is_pdf_path("/tmp/out.pdf") && is_pdf_path("C:\\out\\Plan.PDF"));
+        assert!(!is_pdf_path("/tmp/out.png") && !is_pdf_path("/tmp/out") && !is_pdf_path(""));
     }
 
     #[test]
@@ -799,10 +948,11 @@ mod tests {
         assert_eq!(params["scale"], json!(0.5));
         assert_eq!(params["center"], json!(true));
         assert_eq!(params["plotStyleTable"], "monochrome.ctb");
-        // A layout sheet plots by its layout name.
+        // A layout sheet plots by its layout name and keeps its saved fixed scale.
         sheet.source = SheetSource::Layout("Layout1".into());
         let params = multiplot_sheet_params(&sheet).unwrap();
         assert_eq!(params["layout"], "Layout1");
+        assert_eq!(params["scale"], json!(0.5));
         assert!(params.get("window").is_none() && params.get("plotArea").is_none());
     }
 }
