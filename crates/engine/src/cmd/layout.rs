@@ -87,6 +87,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{layout?: current, device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|\"B4 (JIS)\"|\"Japanese Postcard\"|…, width?, height? (mm), landscape?, paperUnits?: \"mm\"|\"inches\" (one paper-space unit on the layout), margins?: [l,b,r,t] mm, lineweights?, plotArea?, scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|\"grayscale.ctb\"|\"default.ctb\"|\"None\"|…, displayPlotStyles?: bool, plotTransparency?: bool}; layout \"Model\" keeps only plotStyleTable",
             ),
+        CommandSpec::new("modelpagesetup", "Model Page Setup", run_modelpagesetup)
+            .params(
+                "{device?: plotter name (PLOTTERMANAGER) | \"None\", paper?: the device's paper | \"A4\"|\"A3\"|\"Letter\"|\"ANSI B\"|…, width?, height? (mm), landscape?, margins?: [l,b,r,t] mm, lineweights?, plotArea?: extents|display|limits|window, window?: [[x1,y1],[x2,y2]], scale?, scaleToFit?, center?, plotStyleTable?: \"monochrome.ctb\"|…, displayPlotStyles?: bool, plotTransparency?: bool} → {layout: \"Model\", page}: the model-space page setup (PLOT dialog's Apply to Model; kept in DXF)",
+            ),
         // PLOT and EXPORTPDF are undoable for what a plot keeps in the drawing (a folder table's
         // copy, Model's table); a plot that changes nothing leaves no undo step.
         CommandSpec::new("plot", "Print...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "plot")?, "plot"))
@@ -980,6 +984,115 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         s.touch();
     }
     Ok(json!({ "layout": name, "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
+}
+
+/// Model space page setup for the Plot dialog's Apply to Model: the saved page setup a model-space
+/// plot (and the DXF writer) starts from. Model has no `layout` plot area: its areas are extents,
+/// display, limits and window.
+fn run_modelpagesetup(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "modelpagesetup";
+    let keys = [
+        "device",
+        "paper",
+        "width",
+        "height",
+        "landscape",
+        "margins",
+        "lineweights",
+        "plotArea",
+        "window",
+        "scale",
+        "scaleToFit",
+        "center",
+        "plotStyleTable",
+        "displayPlotStyles",
+        "plotTransparency",
+    ];
+    let changes = keys.iter().any(|k| p.get(k).is_some());
+    let mut page = {
+        let d = s.doc()?;
+        d.model_page.clone().unwrap_or_else(|| cadcraft_render::paper::default_model_page(d))
+    };
+    if !changes {
+        return Ok(json!({ "layout": "Model", "page": serde_json::to_value(&page).unwrap_or(Value::Null) }));
+    }
+    let turned = p.get("landscape").and_then(Value::as_bool).filter(|l| *l != page.landscape);
+    if let Some(l) = turned {
+        page.landscape = l;
+    }
+    // A plotter's own papers (with their printable areas) come first.
+    let device_paper = super::plotters::page_device(cmd, p, &mut page)?;
+    if turned.is_some() && !device_paper && p.get("margins").is_none() {
+        page.margins_mm =
+            if page.landscape { super::plotters::landscape_margins(page.margins_mm) } else { super::plotters::portrait_margins(page.margins_mm) };
+    }
+    if let Some(paper) = p.get("paper").filter(|_| !device_paper) {
+        let n = paper.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
+        let ps = cadcraft_render::paper_size(n).ok_or_else(|| {
+            let known: Vec<&str> = cadcraft_render::PAPER_SIZES.iter().filter_map(|p| p.aliases.first().copied()).collect();
+            bad(cmd, format!("unknown paper size `{n}` (known: {})", known.join(", ")))
+        })?;
+        page.paper = ps.name.into();
+        page.width_mm = ps.width_mm;
+        page.height_mm = ps.height_mm;
+    }
+    let mm = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0 && *v <= 5080.0);
+    match (mm("width"), mm("height")) {
+        (Some(w), Some(h)) => super::plotters::set_custom_size(&mut page, w, h),
+        (None, None) if p.get("width").is_none() && p.get("height").is_none() => {}
+        _ => return Err(bad(cmd, "`width` and `height` (mm, 0-5080) are both required for a custom size")),
+    }
+    if let Some(m) = p.get("margins") {
+        let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        match a[..] {
+            [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) => page.margins_mm = [l, b, r, t],
+            _ => return Err(bad(cmd, "`margins` must be [left, bottom, right, top] in mm")),
+        }
+    }
+    if let Some(v) = p.get("lineweights").and_then(Value::as_bool) {
+        page.lineweights = v;
+    }
+    if let Some(v) = p.get("scaleToFit").and_then(Value::as_bool) {
+        page.scale_to_fit = v;
+    }
+    if let Some(v) = p.get("center").and_then(Value::as_bool) {
+        page.center = v;
+    }
+    if let Some(v) = p.get("scale") {
+        page.scale = parse_scale(v).ok_or_else(|| bad(cmd, "`scale` must be positive"))?;
+    }
+    if let Some(v) = str_param(p, "plotArea") {
+        let v = v.to_ascii_lowercase();
+        if !["extents", "display", "limits", "window"].contains(&v.as_str()) {
+            return Err(bad(cmd, "`plotArea` must be extents, display, limits or window"));
+        }
+        page.plot_area = v;
+    }
+    if let Some(w) = p.get("window") {
+        let a = w.as_array().and_then(|a| a.first()).and_then(point_value);
+        let b = w.as_array().and_then(|a| a.get(1)).and_then(point_value);
+        match (a, b) {
+            (Some(a), Some(b)) if a.is_finite() && b.is_finite() && (a.x - b.x).abs() > 1e-9 && (a.y - b.y).abs() > 1e-9 => {
+                page.plot_window = [a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)];
+            }
+            _ => return Err(bad(cmd, "`window` must be [[x1, y1], [x2, y2]] with two finite corners")),
+        }
+    }
+    if let Some(v) = str_param(p, "plotStyleTable") {
+        page.plot_style_table = v.chars().take(260).collect();
+        plotstyle::keep_folder_copy(s.doc_mut()?, &page.plot_style_table);
+    }
+    if let Some(v) = p.get("displayPlotStyles").and_then(Value::as_bool) {
+        page.show_plot_styles = v;
+    }
+    if let Some(v) = p.get("plotTransparency").and_then(Value::as_bool) {
+        page.plot_transparency = v;
+    }
+    // Model paper units follow its paper: millimetres for ISO and user sizes, inches for ANSI/ARCH.
+    cadcraft_render::paper::apply_model_paper_units(&mut page);
+    s.doc_mut()?.model_page = Some(page.clone());
+    s.touch();
+    Ok(json!({ "layout": "Model", "page": serde_json::to_value(&page).unwrap_or(Value::Null) }))
 }
 
 // ---------- plotting ----------

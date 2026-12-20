@@ -776,3 +776,47 @@ fn layout_set_falls_back_to_sheet_when_all_layers_hidden() {
     assert!((v.center.y - expected_center.y).abs() < 1e-6, "center.y={}", v.center.y);
     assert!((v.height - expected_height).abs() < 1e-6, "height={}", v.height);
 }
+
+#[test]
+fn modelpagesetup_saves_model_plot_settings_and_model_page_reads_them() {
+    let mut s = Session::new();
+    let r = s
+        .execute(
+            "modelpagesetup",
+            &json!({
+                "paper": "A3",
+                "landscape": true,
+                "margins": [5.0, 5.0, 5.0, 5.0],
+                "scaleToFit": false,
+                "scale": 0.5,
+                "plotArea": "window",
+                "window": [[1.0, 2.0], [300.0, 200.0]],
+                "center": true,
+                "lineweights": false,
+                "plotTransparency": true,
+                "plotStyleTable": "monochrome.ctb",
+                "displayPlotStyles": true,
+            }),
+        )
+        .unwrap();
+    assert_eq!(r["layout"], "Model");
+    let page = s.doc().unwrap().model_page.clone().unwrap();
+    assert_eq!(page.paper, cadcraft_render::paper_size("A3").unwrap().name);
+    assert!(page.landscape && !page.scale_to_fit && page.center && !page.lineweights && page.plot_transparency && page.show_plot_styles);
+    assert_eq!(page.scale, 0.5);
+    assert_eq!(page.plot_area, "window");
+    assert_eq!(page.plot_window, [1.0, 2.0, 300.0, 200.0]);
+    assert_eq!(page.margins_mm, [5.0; 4]);
+    assert_eq!(page.plot_style_table, "monochrome.ctb");
+    // The page a Model plot starts from is the saved setup.
+    let started = cadcraft_render::paper::model_page(s.doc().unwrap());
+    assert_eq!((started.paper.as_str(), started.plot_area.as_str(), started.scale), (page.paper.as_str(), "window", 0.5));
+    // Reporting without changes returns the saved page.
+    let got = s.execute("modelpagesetup", &json!({})).unwrap();
+    assert_eq!(got["page"]["paper"], page.paper);
+    // Model has no layout plot area.
+    assert!(s.execute("modelpagesetup", &json!({ "plotArea": "layout" })).is_err());
+    // Undo takes the saved setup back out.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().model_page.is_none());
+}

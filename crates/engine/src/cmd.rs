@@ -15,6 +15,7 @@ mod draw2;
 mod draworder;
 mod edit;
 pub mod exchange;
+pub use exchange::{Frame, FrameFindOptions, FrameFindOptionsInternal, frame_books, frame_books_with_options, paper_for};
 pub mod file;
 mod gripcmds;
 mod griphot;

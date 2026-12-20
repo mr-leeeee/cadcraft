@@ -145,13 +145,20 @@ pub fn model_unit_mm(page: &PageSetup) -> f64 {
     }
 }
 
-/// The page a model-space plot starts from: ISO A4 in a drawing whose length unit is metric,
-/// ANSI A otherwise, with the plot style table Model remembers. Model space keeps no other page
-/// settings, so the plot takes its sheet (and its units) from here unless the caller picks
-/// another paper.
+/// The page a model-space plot starts from: the saved Model page setup (Apply to Model, or a
+/// file's Model layout) when there is one, else ISO A4 in a drawing whose length unit is metric,
+/// ANSI A otherwise. Its paper units follow its paper.
 pub fn model_page(d: &Drawing) -> PageSetup {
-    let mut page =
-        PageSetup { plot_style_table: d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default(), ..PageSetup::default() };
+    let mut page = d.model_page.clone().unwrap_or_else(|| default_model_page(d));
+    apply_model_paper_units(&mut page);
+    page
+}
+
+/// The page a model-space plot uses when the drawing has no saved Model page setup: ISO A4 in a
+/// drawing whose length unit is metric, ANSI A otherwise, plotting the extents fitted to the
+/// paper (with no plot style table).
+pub fn default_model_page(d: &Drawing) -> PageSetup {
+    let mut page = PageSetup { plot_area: "extents".into(), scale_to_fit: true, ..PageSetup::default() };
     if let Some(p) = paper_size(if metric_length_unit(d) { "A4" } else { "ANSI A" }) {
         page.paper = p.name.into();
         page.width_mm = p.width_mm;
