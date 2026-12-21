@@ -1332,13 +1332,14 @@ menu	Modify	수정
 	Save Individual PDFs	개별 PDF 저장
 	Save each checked sheet as a separate PDF file	각 시트를 별도 PDF 파일로 저장
 	Save Merged PDF	PDF 저장 (병합)
-	Save the checked layouts as one multi-page PDF	체크한 레이아웃을 한 PDF로 병합 저장
+	Save the checked layouts or model sheets as one multi-page PDF	체크한 레이아웃 또는 모델 시트를 한 다중 페이지 PDF로 병합 저장
 	No preview yet. Press Preview to generate one.	미리보기가 없습니다. 미리보기 버튼을 눌러 생성하세요.
 	A file dialog is not available in this build; type an output file path.	이 빌드에는 파일 선택 창이 없습니다. 출력 파일 경로를 입력하세요.
 	Skipped {n} frames (size/aspect mismatch)	크기/비율 불일치로 {n}개 도곽을 건너뜀
 	Added {n} sheet(s)	{n}개 시트 추가됨
 	No sheets to plot (none checked)	출력할 시트가 없습니다 (체크된 시트 없음)
-	Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included.	병합 PDF는 레이아웃만 가능합니다. 도곽/모델 윈도우 시트가 포함된 경우 '개별 PDF 저장'을 사용하세요.
+	Merged PDF cannot mix layouts and model sheets: check only layouts or only model sheets, or use Save Individual PDFs.	병합 PDF는 레이아웃과 모델 시트를 섞을 수 없습니다. 레이아웃만 또는 모델 시트만 체크하거나 '개별 PDF 저장'을 사용하세요.
+	Merged model PDF needs a standard paper on every sheet: choose a standard paper for all sheets or use Save Individual PDFs.	모델 시트 병합 PDF는 모든 시트에 표준 용지가 필요합니다. 일괄 용지 고정에서 표준 용지를 고르거나 '개별 PDF 저장'을 사용하세요.
 	Saved individual PDFs: {saved} succeeded, {failed} failed	개별 PDF 저장 완료: {saved}개 성공, {failed}개 실패
 	Failed to save {name}: {error}	{name} 저장 실패: {error}
 	Saved multi-page PDF: {path}	다중 페이지 PDF 저장됨: {path}
@@ -1349,7 +1350,7 @@ menu	Modify	수정
 	Model Page Setup	모델 페이지 설정
 	Plot {name}	플롯 {name}
 	✕ Remove {name}	✕ {name} 제거
-	Merged PDF uses each layout's own saved page setup.	병합 PDF는 각 레이아웃에 저장된 페이지 설정을 사용합니다.
+	Merged PDF: layouts use their saved page setup; model sheets fit each frame to its paper.	병합 PDF: 레이아웃은 저장된 페이지 설정을 사용하고, 모델 시트는 각 도곽을 고른 용지에 맞춰 출력합니다.
 	Multi-Plot saves PDF files only: choose a .pdf output file.	다중 플롯은 PDF 파일만 저장합니다. .pdf 출력 파일을 선택하세요.
 	Only the first {n} frames are listed	처음 {n}개 도곽만 표시합니다
 	? Help	? 도움말
@@ -1358,5 +1359,5 @@ menu	Modify	수정
 	1. Draw rectangular frames on the paper layer (or enter another layer name; leave Layer empty to search all layers).	1. paper 레이어에 직사각형 도곽을 그립니다. 다른 레이어 이름을 입력해도 되고, 레이어를 비우면 모든 레이어에서 찾습니다.
 	2. Choose Paper for all (Auto matches each frame's size, or pick a fixed paper such as ISO A3/ISO A4) and click Find Frames.	2. 일괄 용지 고정에서 자동(도곽 크기에 맞춤)이나 ISO A3/ISO A4 같은 고정 용지를 고른 뒤 도곽 찾기를 누릅니다.
 	3. Check the highlighted frames on the canvas: click a number badge on the canvas, or the row checkbox, to select or deselect a frame.	3. 캔버스에 표시된 도곽을 확인합니다. 캔버스의 번호 배지나 목록의 체크박스를 눌러 도곽을 선택하거나 해제합니다.
-	4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layout sheets into one PDF).	4. 개별 PDF 저장(체크한 시트마다 파일 하나) 또는 PDF 저장 (병합)(체크한 레이아웃 시트를 PDF 하나로 합침)을 누릅니다.
+	4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layouts or model sheets into one PDF).	4. 개별 PDF 저장(체크한 시트마다 파일 하나) 또는 PDF 저장 (병합)(체크한 레이아웃 또는 모델 시트를 PDF 하나로 합침)을 누릅니다.
 	Exact size only: checked matches exact standard paper dimensions; unchecked allows flexible rectangle sizes.	정확한 크기만: 체크하면 표준 용지 치수와 정확히 맞는 도곽만, 해제하면 유연한 직사각형 크기까지 찾습니다.

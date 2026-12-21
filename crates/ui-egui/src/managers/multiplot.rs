@@ -3,7 +3,8 @@
 //! The dialog lists layouts and sheet frames found in model space (`PDFBOOK`'s frame search),
 //! lets the user pick the frames, check the sheets to plot and edit their paper, orientation and
 //! device, preview a sheet in a large window, and save either one PDF per checked sheet or the
-//! checked layouts as one merged multi-page PDF. Every plot goes through the engine's `plot`
+//! checked sheets as one merged multi-page PDF (layouts on their saved page setups, or model
+//! sheets as pages of their frames). Every plot goes through the engine's `plot`
 //! command, so the dialog only reads the drawing and changes it through the same commands.
 
 use std::path::PathBuf;
@@ -80,7 +81,7 @@ struct MultiPlotState {
 enum MultiPlotOutput {
     /// One PDF file per checked sheet.
     Individual,
-    /// One multi-page PDF of the checked layouts.
+    /// One multi-page PDF of the checked layouts, or of the checked model-space sheets.
     Merged,
 }
 
@@ -491,20 +492,89 @@ fn multiplot_individual_paths(base: &str, sheets: &[MultiPlotSheet]) -> Vec<Stri
     publish_file_parts(&names).into_iter().map(|part| dir.join(format!("{stem}_{part}.pdf")).to_string_lossy().to_string()).collect()
 }
 
-/// The checked sheets as layout names for one merged multi-page PDF, or `None` when a checked
-/// sheet is a model window or frame: only layouts merge into one PDF.
-fn merged_pdf_layouts(sheets: &[MultiPlotSheet]) -> Option<Vec<String>> {
+/// How the checked sheets go into one merged multi-page PDF.
+#[derive(Debug, PartialEq)]
+enum MergedPlan {
+    /// All checked sheets are layouts: one page per layout name, on each layout's saved page setup.
+    Layouts(Vec<String>),
+    /// All checked sheets are model-space sheets: one `pages` entry per sheet (its window, paper
+    /// and orientation), as PDFBOOK plots a row of frames into one PDF.
+    ModelPages(Vec<Value>),
+    /// Checked layouts and model-space sheets together: only one kind fits in one PDF.
+    Mixed,
+    /// A checked model sheet is on a paper of its own size, which the `pages` list has no name
+    /// for: it saves individually (by its width and height) but not merged.
+    CustomPaper,
+    /// No sheet is checked.
+    Nothing,
+}
+
+/// What the checked sheets make of one merged multi-page PDF.
+fn merged_pdf_plan(sheets: &[MultiPlotSheet]) -> MergedPlan {
     let enabled: Vec<&MultiPlotSheet> = sheets.iter().filter(|s| s.enabled).collect();
     if enabled.is_empty() {
-        return None;
+        return MergedPlan::Nothing;
     }
-    enabled
+    let layouts: Vec<String> = enabled
         .iter()
-        .map(|s| match &s.source {
+        .filter_map(|s| match &s.source {
             SheetSource::Layout(name) => Some(name.clone()),
             _ => None,
         })
-        .collect()
+        .collect();
+    if layouts.len() == enabled.len() {
+        return MergedPlan::Layouts(layouts);
+    }
+    if !layouts.is_empty() {
+        return MergedPlan::Mixed;
+    }
+    let mut pages = Vec::with_capacity(enabled.len());
+    for s in &enabled {
+        let bounds = match &s.source {
+            SheetSource::ModelWindow(b) | SheetSource::ModelFrame(b) => *b,
+            SheetSource::Layout(_) => return MergedPlan::Mixed,
+        };
+        // The `pages` list names each page by a standard paper; a sheet of the user's own size
+        // has no such name (individual save plots it by its width and height instead).
+        if cadcraft_render::paper_size(&s.page.paper).is_none() {
+            return MergedPlan::CustomPaper;
+        }
+        pages.push(json!({
+            "window": [[bounds.min.x, bounds.min.y], [bounds.max.x, bounds.max.y]],
+            "paper": s.page.paper,
+            "landscape": s.page.landscape,
+        }));
+    }
+    MergedPlan::ModelPages(pages)
+}
+
+/// Why the checked sheets cannot go into one merged multi-page PDF; `None` when they can
+/// (layouts only, or model-space sheets only on standard papers).
+fn merged_refusal(plan: MergedPlan) -> Option<String> {
+    match plan {
+        MergedPlan::Mixed => Some(
+            crate::tl!("Merged PDF cannot mix layouts and model sheets: check only layouts or only model sheets, or use Save Individual PDFs.")
+                .to_string(),
+        ),
+        MergedPlan::CustomPaper => Some(
+            crate::tl!("Merged model PDF needs a standard paper on every sheet: choose a standard paper for all sheets or use Save Individual PDFs.")
+                .to_string(),
+        ),
+        MergedPlan::Nothing => Some(crate::tl!("No sheets to plot (none checked)").to_string()),
+        MergedPlan::Layouts(_) | MergedPlan::ModelPages(_) => None,
+    }
+}
+
+/// The `plot` parameters of one merged multi-page PDF of the checked sheets, or the message
+/// saying why they cannot be merged.
+fn merged_plot_params(base: &str, sheets: &[MultiPlotSheet]) -> Result<Value, String> {
+    match merged_pdf_plan(sheets) {
+        MergedPlan::Layouts(names) => Ok(json!({ "layouts": names, "path": base })),
+        // Model sheets: one page per sheet, as PDFBOOK plots a row of frames — each frame fitted
+        // to its own paper and centred, with the whole sheet printable.
+        MergedPlan::ModelPages(pages) => Ok(json!({ "layout": "Model", "pages": pages, "margins": [0, 0, 0, 0], "path": base })),
+        plan => Err(merged_refusal(plan).unwrap_or_default()),
+    }
 }
 
 /// Whether `path` names a PDF file: Multi-Plot writes PDFs only, and `plot` takes its format
@@ -513,8 +583,9 @@ fn is_pdf_path(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 }
 
-/// Save the checked sheets through the `plot` command: one PDF each, or the layouts merged (on
-/// each layout's own saved page setup). Returns whether at least one file was written.
+/// Save the checked sheets through the `plot` command: one PDF each, or the checked sheets
+/// merged (layouts on each layout's own saved page setup, or model sheets as pages of their
+/// frames). Returns whether at least one file was written.
 fn save_multiplot(app: &mut CadApp, base: &str, mode: MultiPlotOutput, sheets: &[MultiPlotSheet]) -> bool {
     if !is_pdf_path(base) {
         app.session.echo(crate::tl!("Multi-Plot saves PDF files only: choose a .pdf output file."));
@@ -543,12 +614,14 @@ fn save_multiplot(app: &mut CadApp, base: &str, mode: MultiPlotOutput, sheets: &
             saved > 0
         }
         MultiPlotOutput::Merged => {
-            let Some(names) = merged_pdf_layouts(sheets) else {
-                app.session
-                    .echo(crate::tl!("Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included."));
-                return false;
+            let params = match merged_plot_params(base, sheets) {
+                Ok(p) => p,
+                Err(msg) => {
+                    app.session.echo(msg);
+                    return false;
+                }
             };
-            match app.run("plot", json!({ "layouts": names, "path": base })) {
+            match app.run("plot", params) {
                 Ok(r) => {
                     if let Some(p) = r.get("path").and_then(Value::as_str) {
                         app.session.echo(crate::tf!("Saved multi-page PDF: {path}", path = p));
@@ -573,9 +646,12 @@ fn finish_save(app: &mut CadApp, open: &mut bool, st: &MultiPlotState, mode: Mul
         app.session.echo(crate::tl!("No sheets to plot (none checked)"));
         return;
     }
-    // Refused before asking for a path: merged output takes layouts only.
-    if matches!(mode, MultiPlotOutput::Merged) && merged_pdf_layouts(&enabled).is_none() {
-        app.session.echo(crate::tl!("Merged PDF supports layouts only. Use Save Individual PDFs when frame or model window sheets are included."));
+    // Refused before asking for a path: layouts and model sheets cannot mix, and a merged model
+    // PDF takes standard papers only.
+    if matches!(mode, MultiPlotOutput::Merged)
+        && let Some(msg) = merged_refusal(merged_pdf_plan(&enabled))
+    {
+        app.session.echo(msg);
         return;
     }
     let path = st.output_path.trim().to_string();
@@ -650,7 +726,7 @@ fn draw_help_panel(ui: &mut egui::Ui) {
             crate::tl!("1. Draw rectangular frames on the paper layer (or enter another layer name; leave Layer empty to search all layers)."),
             crate::tl!("2. Choose Paper for all (Auto matches each frame's size, or pick a fixed paper such as ISO A3/ISO A4) and click Find Frames."),
             crate::tl!("3. Check the highlighted frames on the canvas: click a number badge on the canvas, or the row checkbox, to select or deselect a frame."),
-            crate::tl!("4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layout sheets into one PDF)."),
+            crate::tl!("4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layouts or model sheets into one PDF)."),
         ] {
             ui.label(step);
         }
@@ -933,7 +1009,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             draw_sheet_grid(ui, app, ctx, &mut st, &choices);
             ui.separator();
             draw_output_row(ui, &mut st);
-            ui.label(egui::RichText::new(crate::tl!("Merged PDF uses each layout's own saved page setup.")).weak());
+            ui.label(
+                egui::RichText::new(crate::tl!("Merged PDF: layouts use their saved page setup; model sheets fit each frame to its paper.")).weak(),
+            );
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -944,7 +1022,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
                         .clicked();
                     flags.save_merged = ui
                         .button(crate::tl!("Save Merged PDF"))
-                        .on_hover_text(crate::tl!("Save the checked layouts as one multi-page PDF"))
+                        .on_hover_text(crate::tl!("Save the checked layouts or model sheets as one multi-page PDF"))
                         .clicked();
                 });
             });
@@ -1029,15 +1107,69 @@ mod tests {
     }
 
     #[test]
-    fn merged_pdf_takes_only_layouts() {
+    fn merged_pdf_takes_only_layouts_or_only_model_sheets() {
+        // Layouts only: one page per layout name, on each layout's saved page setup.
         let layouts = vec![sheet(true, SheetSource::Layout("Layout1".into())), sheet(true, SheetSource::Layout("Layout2".into()))];
-        assert_eq!(merged_pdf_layouts(&layouts), Some(vec!["Layout1".to_string(), "Layout2".to_string()]));
-        // A disabled model sheet is ignored; an enabled one blocks the merge.
+        assert_eq!(merged_pdf_plan(&layouts), MergedPlan::Layouts(vec!["Layout1".to_string(), "Layout2".to_string()]));
+        // A disabled model sheet is ignored; an enabled one beside a layout blocks the merge.
         let mixed = vec![sheet(true, SheetSource::Layout("Layout1".into())), sheet(false, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))];
-        assert_eq!(merged_pdf_layouts(&mixed), Some(vec!["Layout1".to_string()]));
+        assert_eq!(merged_pdf_plan(&mixed), MergedPlan::Layouts(vec!["Layout1".to_string()]));
         let mixed = vec![sheet(true, SheetSource::Layout("Layout1".into())), sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 100.0, 100.0)))];
-        assert_eq!(merged_pdf_layouts(&mixed), None);
-        assert_eq!(merged_pdf_layouts(&[]), None, "nothing checked: nothing to merge");
+        assert_eq!(merged_pdf_plan(&mixed), MergedPlan::Mixed);
+        let mixed = vec![sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))), sheet(true, SheetSource::Layout("Layout1".into()))];
+        assert_eq!(merged_pdf_plan(&mixed), MergedPlan::Mixed, "order does not matter");
+        assert_eq!(merged_pdf_plan(&[]), MergedPlan::Nothing, "nothing checked: nothing to merge");
+    }
+
+    #[test]
+    fn merged_model_pages_carry_each_sheet_window_paper_and_orientation() {
+        let a3 = "ISO A3 (297.00 x 420.00 MM)";
+        let page = PageSetup { paper: a3.into(), width_mm: 297.0, height_mm: 420.0, landscape: true, ..PageSetup::default() };
+        let sheets = vec![
+            sheet(false, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))), // unchecked: no page
+            MultiPlotSheet { page, ..sheet(true, SheetSource::ModelFrame(bounds(1.0, 2.0, 421.0, 299.0))) },
+            sheet(true, SheetSource::ModelWindow(bounds(10.0, 20.0, 110.0, 120.0))),
+        ];
+        let MergedPlan::ModelPages(pages) = merged_pdf_plan(&sheets) else { panic!("two checked model sheets make two pages") };
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            pages[0],
+            json!({ "window": [[1.0, 2.0], [421.0, 299.0]], "paper": a3, "landscape": true }),
+            "the frame plots its own window on its chosen paper and orientation"
+        );
+        assert_eq!(pages[1]["window"], json!([[10.0, 20.0], [110.0, 120.0]]));
+        assert_eq!(pages[1]["paper"], json!(sheets[2].page.paper));
+        // Save Merged PDF asks `plot` for a Model-space book, as PDFBOOK does: one page per sheet,
+        // the whole sheet printable so each frame fills its paper.
+        let params = merged_plot_params("/out/Plan.pdf", &sheets).unwrap();
+        assert_eq!(params["layout"], "Model");
+        assert_eq!(params["path"], "/out/Plan.pdf");
+        assert_eq!(params["margins"], json!([0, 0, 0, 0]));
+        assert_eq!(params["pages"], json!(pages));
+        assert!(params.get("layouts").is_none(), "model sheets do not use the layout list");
+    }
+
+    #[test]
+    fn merged_pdf_refuses_a_user_sized_model_sheet_and_mixed_kinds() {
+        // A frame matched to no standard paper has a paper of the user's own size, named
+        // `User (W x H MM)`; the `pages` list takes only standard paper names.
+        let custom =
+            PageSetup { paper: "User (300.00 x 900.00 MM)".into(), width_mm: 300.0, height_mm: 900.0, landscape: false, ..PageSetup::default() };
+        let sheets = vec![
+            sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))),
+            MultiPlotSheet { page: custom, ..sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 300.0, 900.0))) },
+        ];
+        assert_eq!(merged_pdf_plan(&sheets), MergedPlan::CustomPaper);
+        assert!(merged_plot_params("/out/Plan.pdf", &sheets).is_err(), "a user-sized sheet cannot be merged");
+        assert!(merged_refusal(merged_pdf_plan(&sheets)).is_some());
+        // Layouts and model sheets checked together are refused too.
+        let mixed = vec![sheet(true, SheetSource::Layout("Layout1".into())), sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))];
+        assert!(merged_plot_params("/out/Plan.pdf", &mixed).is_err());
+        assert!(merged_refusal(merged_pdf_plan(&mixed)).is_some());
+        // Layouts still merge by name (their own saved page setup), and nothing checked is refused.
+        let layouts = vec![sheet(true, SheetSource::Layout("Layout1".into()))];
+        assert_eq!(merged_plot_params("/out/Plan.pdf", &layouts).unwrap(), json!({ "layouts": ["Layout1"], "path": "/out/Plan.pdf" }));
+        assert!(merged_plot_params("/out/Plan.pdf", &[]).is_err());
     }
 
     #[test]
