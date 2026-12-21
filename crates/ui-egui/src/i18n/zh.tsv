@@ -1552,3 +1552,11 @@ menu	View	视图
 menu	Util	实用工具
 	Util	实用工具
 	Part Number	零件编号
+	Part Table	零件表
+	Part Table...	零件表...
+	Insert Part Table	插入零件表
+	BOM Template	BOM 模板
+	Empty Table	空表
+	Insert into Drawing	插入图纸
+	Pick Point on Canvas	在画布上选择点
+	Auto-Fill Part Numbers (1, 2, 3...)	自动填充零件编号 (1, 2, 3...)

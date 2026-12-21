@@ -527,6 +527,7 @@ Modify
     Explode
 Util
     Part Number
+    Part Table...
 Window
     Minimize
     Minimize All

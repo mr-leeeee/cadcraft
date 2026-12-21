@@ -1365,3 +1365,38 @@ menu	Util	유틸
 	Part Number	품번
 	Specify arrow point	화살표 위치 지정
 	Specify balloon point	품번 원 위치 지정
+	Part Table	부품표 만들기
+	Part Table...	부품표 만들기...
+	Template	템플릿
+	BOM Template	부품표(BOM) 양식
+	Part No. | Part Name | Material | Spec | Qty | Remarks	품번 | 품명 | 재질 | 규격 | 수량 | 비고
+	Rows	행 수
+	Columns	열 수
+	Empty Table	빈 표
+	Start a blank table with this many rows and columns	지정한 행·열 수로 빈 표를 만듭니다
+	Row height	행 높이
+	(applies to all rows)	(모든 행에 적용)
+	Column widths and alignment	열 너비와 정렬
+	Column	열
+	Width	너비
+	+ Add Row	+ 행 추가
+	Add a row at the bottom	맨 아래에 행을 추가합니다
+	- Delete Row	- 행 삭제
+	Delete the row of the focused cell (else the last row)	선택한 셀의 행을 삭제합니다 (선택이 없으면 마지막 행)
+	+ Add Column	+ 열 추가
+	Add a column on the right	오른쪽에 열을 추가합니다
+	- Delete Column	- 열 삭제
+	Delete the column of the focused cell (else the last column)	선택한 셀의 열을 삭제합니다 (선택이 없으면 마지막 열)
+	Auto-Fill Part Numbers (1, 2, 3...)	품번 자동 채우기 (1, 2, 3...)
+	Number the first column 1, 2, 3 (skipping a header row)	첫 번째 열에 1, 2, 3 번호를 채웁니다 (머리글 행은 건너뜀)
+	Row	행
+	Insertion point	삽입점
+	Insert into Drawing	도면에 넣기
+	Insert the completed table into the drawing at the insertion point	완성한 표를 삽입점에 도면으로 넣습니다
+	Pick Point on Canvas	캔버스에서 위치 찍기
+	Hide this dialog and click the insertion point in the drawing	창을 숨기고 도면에서 삽입 위치를 클릭합니다
+	The table has no cells	표에 셀이 없습니다
+	Text height must be a positive number	문자 높이는 양수여야 합니다
+	Row height must be a positive number	행 높이는 양수여야 합니다
+	Column width must be a positive number	열 너비는 양수여야 합니다
+	Insertion point must be a number	삽입점은 숫자여야 합니다

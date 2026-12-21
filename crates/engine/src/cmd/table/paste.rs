@@ -85,7 +85,7 @@ pub fn is_tsv_table(text: &str) -> bool {
 }
 
 /// Build an `ACAD_TABLE` entity from parsed cell strings, sizing columns and rows cleanly.
-fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[Vec<String>], text_height: Option<f64>) -> Table {
+pub(super) fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[Vec<String>], text_height: Option<f64>) -> Table {
     let cols = data.first().map_or(1, Vec::len).max(1);
     let th = text_height.unwrap_or_else(|| if st.text_height.is_finite() && st.text_height > 0.0 { st.text_height } else { 2.5 });
     // Why: `cadcraft_render::table::layout` scales the resolved `Data` cell style's text height

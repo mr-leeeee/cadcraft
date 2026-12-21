@@ -17,6 +17,8 @@ use crate::{CadApp, Pick};
 
 /// The Block Attribute Manager (BATTMAN).
 mod battman;
+/// The Part Table / BOM editor dialog (BOMTABLE).
+pub(crate) mod bomtable;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
@@ -51,6 +53,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             multiplot::open(app);
             return Some(Ok(Value::Null));
         }
+        "bomtable" | "bom" | "pt" => {
+            bomtable::open(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());
@@ -72,6 +78,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "namedvports" => named_vports::dialog(app, ctx, open),
         "plot" => plot(app, ctx, open),
         "multiplot" => multiplot::dialog(app, ctx, open),
+        "bomtable" => bomtable::dialog(app, ctx, open),
         _ => {
             *open = false;
             None

@@ -322,6 +322,11 @@ impl Session {
                 {
                     return self.start_paste_table(&tsv, th);
                 }
+                if last == "bomtable.insert"
+                    && let Some(params) = self.last_bom_table.clone()
+                {
+                    return self.start_bom_table(&params);
+                }
                 return self.start(&last);
             }
             return Ok(());
