@@ -19,6 +19,7 @@ mod edit;
 mod leader;
 mod linear;
 mod mleader;
+mod partno;
 mod qleader;
 mod radial;
 
@@ -99,6 +100,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["le"])
             .params("{points: [[x,y], [x,y], [x,y]?] (2 or 3), width?: text width (default 0), text?: lines split at \\n}")
             .interactive(|_| Ok(Box::new(QLeaderM::default()))),
+        CommandSpec::new("partno", "Part Number", partno::run)
+            .menu(&["Util", "Part Number"])
+            .alias(&["pn"])
+            .params("{arrow, balloon, number?} (a numbered balloon with an arrow-tipped leader; `number` defaults to the session's next)")
+            .interactive(|s| Ok(Box::new(partno::PartNoM::new(s)))),
         CommandSpec::new("dimstyle.update", "Update", run_update)
             .menu(&["Dimension", "Update"])
             .params("{handles?}")

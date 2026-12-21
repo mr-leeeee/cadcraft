@@ -1361,3 +1361,7 @@ menu	Modify	수정
 	3. Check the highlighted frames on the canvas: click a number badge on the canvas, or the row checkbox, to select or deselect a frame.	3. 캔버스에 표시된 도곽을 확인합니다. 캔버스의 번호 배지나 목록의 체크박스를 눌러 도곽을 선택하거나 해제합니다.
 	4. Click Save Individual PDFs (one file per checked sheet) or Save Merged PDF (combines the checked layouts or model sheets into one PDF).	4. 개별 PDF 저장(체크한 시트마다 파일 하나) 또는 PDF 저장 (병합)(체크한 레이아웃 또는 모델 시트를 PDF 하나로 합침)을 누릅니다.
 	Exact size only: checked matches exact standard paper dimensions; unchecked allows flexible rectangle sizes.	정확한 크기만: 체크하면 표준 용지 치수와 정확히 맞는 도곽만, 해제하면 유연한 직사각형 크기까지 찾습니다.
+menu	Util	유틸
+	Part Number	품번
+	Specify arrow point	화살표 위치 지정
+	Specify balloon point	품번 원 위치 지정

@@ -242,18 +242,18 @@ impl LeaderM {
 }
 
 /// The dimension settings LEADER draws with, from the current dimension style and DIMSCALE.
-struct Sizes {
+pub(super) struct Sizes {
     arrow: f64,
     gap: f64,
-    text: f64,
+    pub(super) text: f64,
     above: bool,
-    text_style: String,
+    pub(super) text_style: String,
     /// An annotative style: the annotation scale takes DIMSCALE's place, as for an annotative
     /// dimension, so the sizes are unscaled and the text is annotative.
     annotative: bool,
 }
 
-fn sizes(s: &Session) -> Sizes {
+pub(super) fn sizes(s: &Session) -> Sizes {
     // The current style with the drawing's DIM* overrides (what SETVAR DIMTXT… sets).
     let st = s.doc().ok().and_then(|d| d.dim_style(&style(s)).map(|st| st.with_overrides(&d.dim_overrides()))).unwrap_or_default();
     let dimscale = s.doc().map_or(1.0, |d| d.header.f64("DIMSCALE", 1.0));

@@ -218,6 +218,7 @@ pub const NO_FILES: &[&str] = &[
     "mleader",
     "leader",
     "qleader",
+    "partno",
     "dimstyle.update",
     "dimoverride",
     "dimreassociate",
