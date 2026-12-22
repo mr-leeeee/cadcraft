@@ -1319,6 +1319,8 @@ menu	Modify	수정
 	Aspect tolerance:	비율 허용도:
 	Min (mm):	최소(mm):
 	Max (mm):	최대(mm):
+	0 means no lower bound	0이면 하한 없음
+	0 means no upper bound (large sheets over 50,000 mm are found too)	0이면 상한 없음(50,000mm가 넘는 큰 도면도 찾음)
 	Name / Source	이름/종류
 	Paper	용지
 	Orientation	방향

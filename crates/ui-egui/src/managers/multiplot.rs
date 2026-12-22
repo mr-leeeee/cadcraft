@@ -66,7 +66,9 @@ struct MultiPlotState {
     /// Match only frames of exactly `frame_height` mm on a standard paper.
     exact_match: bool,
     aspect_tolerance: f64,
+    /// Smallest frame side accepted (mm); 0 means no lower bound.
     min_size_mm: f64,
+    /// Largest frame side accepted (mm); 0 means no upper bound (large sheets such as 60,000 mm are found too).
     max_size_mm: f64,
     /// The sheet row under the pointer in the dialog, highlighted on the canvas while hovered.
     hovered_sheet: Option<usize>,
@@ -171,7 +173,8 @@ fn default_state(generation: u32, uid: Option<u64>) -> MultiPlotState {
         exact_match: false,
         aspect_tolerance: 0.3,
         min_size_mm: 50.0,
-        max_size_mm: 2000.0,
+        // 0 = no upper bound, so a large drawing (50,000 mm and over) is found without editing the limit.
+        max_size_mm: 0.0,
         hovered_sheet: None,
         show_help: false,
         show_preview_modal: false,
@@ -777,9 +780,10 @@ fn draw_frame_options(ui: &mut egui::Ui, st: &mut MultiPlotState) {
             ui.label(crate::tl!("Aspect tolerance:"));
             ui.add(egui::DragValue::new(&mut st.aspect_tolerance).speed(0.01).range(0.0..=1.0).suffix("x"));
             ui.label(crate::tl!("Min (mm):"));
-            ui.add(egui::DragValue::new(&mut st.min_size_mm).speed(1.0).range(10.0..=5000.0));
+            ui.add(egui::DragValue::new(&mut st.min_size_mm).speed(1.0).range(0.0..=1_000_000.0)).on_hover_text(crate::tl!("0 means no lower bound"));
             ui.label(crate::tl!("Max (mm):"));
-            ui.add(egui::DragValue::new(&mut st.max_size_mm).speed(1.0).range(100.0..=10000.0));
+            ui.add(egui::DragValue::new(&mut st.max_size_mm).speed(1.0).range(0.0..=10_000_000.0))
+                .on_hover_text(crate::tl!("0 means no upper bound (large sheets over 50,000 mm are found too)"));
         }
     });
 }
@@ -1202,6 +1206,20 @@ mod tests {
         let r = app.session.execute("multiplot", &json!({})).unwrap();
         assert!(r["frames"].is_array() && r["skipped"].is_number());
         assert!(r["message"].as_str().is_some_and(|m| m.contains("Multi-Plot")));
+    }
+
+    #[test]
+    fn default_size_range_finds_a_large_frame_of_60_000_by_40_000_mm_with_unit_1() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [60000.0, 40000.0] })).unwrap();
+        let mut st = default_state(1, None);
+        assert_eq!(st.max_size_mm, 0.0, "the default upper bound is unlimited");
+        assert_eq!(st.unit, 1.0);
+        handle_find_frames(&mut app, &mut st);
+        assert_eq!(st.sheets.len(), 1, "a sheet over 50,000 mm is found with the default limits");
+        let SheetSource::ModelFrame(b) = st.sheets[0].source else { panic!("expected a model frame") };
+        assert_eq!((b.width(), b.height()), (60000.0, 40000.0));
     }
 
     #[test]
