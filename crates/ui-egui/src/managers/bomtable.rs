@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_engine::doc::Drawing;
 use egui::RichText;
 use serde_json::{Value, json};
@@ -66,6 +66,8 @@ impl Align {
 pub(crate) struct State {
     generation: u32,
     uid: Option<u64>,
+    /// The table being edited in place (`None`: the dialog builds a new table).
+    edit_handle: Option<Handle>,
     data: Vec<Vec<String>>,
     col_widths: Vec<f64>,
     col_aligns: Vec<Align>,
@@ -125,6 +127,7 @@ fn default_state(generation: u32, uid: Option<u64>, doc: Option<&Drawing>) -> St
     let mut st = State {
         generation,
         uid,
+        edit_handle: None,
         data: Vec::new(),
         col_widths: Vec::new(),
         col_aligns: Vec::new(),
@@ -159,6 +162,58 @@ fn apply_bom_template(st: &mut State) {
     st.data = data;
     st.focus = None;
     st.error = None;
+}
+
+/// The dialog state for editing the existing table `handle`: its cells, column widths and
+/// alignments, row height, text height and insertion point read from the drawing.
+fn state_for_table(generation: u32, uid: Option<u64>, handle: Handle, doc: &Drawing) -> Option<State> {
+    let params = cadcraft_engine::cmd::table::part_table_params(doc, handle).ok()?;
+    let data: Vec<Vec<String>> = params["data"]
+        .as_array()?
+        .iter()
+        .map(|row| row.as_array().map(|r| r.iter().map(|c| c.as_str().unwrap_or_default().to_string()).collect()).unwrap_or_default())
+        .collect();
+    if data.is_empty() {
+        return None;
+    }
+    let col_widths: Vec<f64> = params["col_widths"].as_array()?.iter().filter_map(Value::as_f64).collect();
+    if col_widths.is_empty() {
+        return None;
+    }
+    let col_aligns: Vec<Align> = params["col_aligns"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|v| match v.as_str() {
+                    Some("center") => Align::Center,
+                    Some("right") => Align::Right,
+                    _ => Align::Left,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let at = params["at"].as_array();
+    let mut st = State {
+        generation,
+        uid,
+        edit_handle: Some(handle),
+        data,
+        col_widths,
+        col_aligns,
+        row_height: params["row_height"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(8.0),
+        text_height: params["text_height"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(2.5),
+        empty_rows: 3,
+        empty_cols: 4,
+        at_x: at.and_then(|a| a.first()).and_then(Value::as_f64).unwrap_or(0.0),
+        at_y: at.and_then(|a| a.get(1)).and_then(Value::as_f64).unwrap_or(0.0),
+        focus: None,
+        error: None,
+        picking: false,
+        pick_uid: None,
+        pick_tables: 0,
+    };
+    normalize(&mut st);
+    Some(st)
 }
 
 /// Load a blank table of `empty_rows` × `empty_cols` cells with all columns left aligned.
@@ -294,19 +349,32 @@ fn insert_params(st: &State) -> Result<Value, String> {
     }))
 }
 
-/// Insert the dialog's table through `bomtable.insert`; on error, keep the dialog open with the
-/// message. Returns whether the table was inserted.
+/// Insert the dialog's table through `bomtable.insert`, or update the table it edits in place
+/// through `bomtable.update`; on error, keep the dialog open with the message. Returns whether the
+/// drawing was changed.
 fn insert_into_drawing(app: &mut CadApp, st: &mut State) -> bool {
-    let params = match insert_params(st) {
+    let mut params = match insert_params(st) {
         Ok(p) => p,
         Err(e) => {
             st.error = Some(e);
             return false;
         }
     };
-    match app.run("bomtable.insert", params) {
+    let (cmd, edited) = match st.edit_handle {
+        Some(h) => {
+            if let Some(o) = params.as_object_mut() {
+                o.insert("handle".into(), json!(h.hex()));
+            }
+            ("bomtable.update", true)
+        }
+        None => ("bomtable.insert", false),
+    };
+    match app.run(cmd, params) {
         Ok(_) => {
             st.error = None;
+            if edited {
+                st.edit_handle = None;
+            }
             true
         }
         Err(e) => {
@@ -378,10 +446,37 @@ pub(crate) fn resume(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
-/// Open the Part Table dialog from the command line, a menu or the toolbar.
+/// Open the Part Table dialog afresh for a new table, from the command line, a menu or the toolbar.
 pub(super) fn open(app: &mut CadApp) {
     BOMTABLE_GEN.fetch_add(1, Ordering::Relaxed);
+    app.bomtable_edit = None;
     app.ui.dialog = Some("bomtable".into());
+}
+
+/// Open the Part Table dialog on the selected table to edit it in place; with no single table
+/// selected it opens for a new table.
+pub(super) fn open_selected(app: &mut CadApp) {
+    let selected = app.session.selection();
+    let handle = match selected.as_slice() {
+        [h] if app.session.doc().ok().and_then(|d| d.entity(*h)).is_some_and(|e| matches!(e.kind, EntityKind::Table(_))) => Some(*h),
+        _ => None,
+    };
+    match handle {
+        Some(h) => open_edit_handle(app, h),
+        None => open(app),
+    }
+}
+
+/// Open the Part Table dialog editing the table `handle` in place.
+pub(crate) fn open_edit_handle(app: &mut CadApp, handle: Handle) {
+    BOMTABLE_GEN.fetch_add(1, Ordering::Relaxed);
+    app.bomtable_edit = Some(handle);
+    app.ui.dialog = Some("bomtable".into());
+}
+
+/// Open the Part Table dialog to edit the selected table (BOMTABLE.EDIT).
+pub(crate) fn open_edit(app: &mut CadApp) {
+    open_selected(app);
 }
 
 fn draw_templates(ui: &mut egui::Ui, st: &mut State) {
@@ -493,15 +588,17 @@ fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
 /// The Part Table dialog.
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let uid = drawing_uid(app);
+    let generation = BOMTABLE_GEN.load(Ordering::Relaxed);
+    let kept = temp::<State>(ctx, STATE_KEY).filter(|s| s.generation == generation && s.uid == uid);
+    let pending = if kept.is_none() { app.bomtable_edit.take() } else { None };
     let Ok(doc) = app.session.doc() else {
         no_drawing(ctx, crate::tl!("Part Table"), open);
         return None;
     };
-    let generation = BOMTABLE_GEN.load(Ordering::Relaxed);
-    let mut st = temp::<State>(ctx, STATE_KEY)
-        .filter(|s| s.generation == generation && s.uid == uid)
-        .unwrap_or_else(|| default_state(generation, uid, Some(doc)));
+    let mut st =
+        kept.or_else(|| pending.and_then(|h| state_for_table(generation, uid, h, doc))).unwrap_or_else(|| default_state(generation, uid, Some(doc)));
     normalize(&mut st);
+    let editing = st.edit_handle.is_some();
 
     let mut insert_clicked = false;
     let mut pick_clicked = false;
@@ -536,14 +633,18 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
                 ui.add(egui::DragValue::new(&mut st.at_x).speed(1.0).max_decimals(4)).labelled_by(x_label.id);
                 let y_label = ui.label("Y");
                 ui.add(egui::DragValue::new(&mut st.at_y).speed(1.0).max_decimals(4)).labelled_by(y_label.id);
-                insert_clicked = ui
-                    .button(crate::tl!("Insert into Drawing"))
-                    .on_hover_text(crate::tl!("Insert the completed table into the drawing at the insertion point"))
-                    .clicked();
-                pick_clicked = ui
-                    .button(crate::tl!("Pick Point on Canvas"))
-                    .on_hover_text(crate::tl!("Hide this dialog and click the insertion point in the drawing"))
-                    .clicked();
+                if editing {
+                    insert_clicked = ui.button(crate::tl!("Update Table")).on_hover_text(crate::tl!("Update the existing table in place")).clicked();
+                } else {
+                    insert_clicked = ui
+                        .button(crate::tl!("Insert into Drawing"))
+                        .on_hover_text(crate::tl!("Insert the completed table into the drawing at the insertion point"))
+                        .clicked();
+                    pick_clicked = ui
+                        .button(crate::tl!("Pick Point on Canvas"))
+                        .on_hover_text(crate::tl!("Hide this dialog and click the insertion point in the drawing"))
+                        .clicked();
+                }
             });
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -776,6 +877,88 @@ mod tests {
         out.textures_delta.clear();
         let st = temp::<State>(&ctx, STATE_KEY).unwrap();
         assert_eq!(st.data[1][0], "");
+    }
+
+    #[test]
+    fn selecting_a_table_and_running_bomtable_opens_it_for_editing_in_place() {
+        let mut app = app_new();
+        app.run(
+            "bomtable.insert",
+            json!({
+                "data": [["품번", "품명"], ["1", "볼트"]],
+                "col_widths": [15.0, 40.0],
+                "row_height": 9.0,
+                "text_height": 3.0,
+                "col_aligns": ["center", "right"],
+                "at": [120.0, 45.0]
+            }),
+        )
+        .unwrap();
+        // The inserted table is selected: BOMTABLE opens it for editing.
+        assert!(super::super::route(&mut app, "bomtable", &Value::Null).is_some());
+        assert_eq!(app.ui.dialog.as_deref(), Some("bomtable"));
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut open_flag = true;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        assert!(open_flag);
+        let mut st = temp::<State>(&ctx, STATE_KEY).unwrap();
+        assert!(st.edit_handle.is_some());
+        assert_eq!(st.data, vec![vec!["품번".to_string(), "품명".into()], vec!["1".into(), "볼트".into()]]);
+        assert_eq!(st.col_widths, vec![15.0, 40.0]);
+        assert_eq!(st.col_aligns, vec![Align::Center, Align::Right]);
+        assert_eq!((st.row_height, st.text_height, st.at_x, st.at_y), (9.0, 3.0, 120.0, 45.0));
+        // Edit the cells, an alignment and the insertion point, then apply: the original table is
+        // updated in place, not duplicated.
+        let handle = st.edit_handle.unwrap();
+        st.data[1][1] = "너트".into();
+        st.col_aligns[1] = Align::Left;
+        st.at_x = 200.0;
+        assert!(insert_into_drawing(&mut app, &mut st));
+        assert!(st.edit_handle.is_none());
+        assert_eq!(app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Table(_))).count(), 1);
+        let t = table_of(&app);
+        assert_eq!(t.cells[1][1].text, "너트");
+        assert_eq!(t.cells[1][1].style, "BOM Left");
+        assert_eq!(t.insert.xy(), cadcraft_geom::Vec2::new(200.0, 45.0));
+        assert!(app.session.doc().unwrap().entity(handle).is_some(), "same handle");
+        // One undo restores the table.
+        app.session.undo().unwrap();
+        assert_eq!(table_of(&app).cells[1][1].text, "볼트");
+    }
+
+    #[test]
+    fn bomtable_edit_route_and_double_click_target_open_the_same_table() {
+        let mut app = app_new();
+        let res = app.run("bomtable.insert", json!({ "data": [["A", "B"]], "at": [0, 0] })).unwrap();
+        let handle = Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        // Double-click path: the table is selected and handed to the dialog.
+        app.session.set_selection(Vec::new());
+        open_edit_handle(&mut app, handle);
+        assert_eq!(app.ui.dialog.as_deref(), Some("bomtable"));
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut open_flag = true;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        let st = temp::<State>(&ctx, STATE_KEY).unwrap();
+        assert_eq!(st.edit_handle, Some(handle));
+        assert_eq!(st.data, vec![vec!["A".to_string(), "B".into()]]);
+        // Opening afresh without a selected table gives a new BOM template.
+        app.session.set_selection(Vec::new());
+        open(&mut app);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        let st = temp::<State>(&ctx, STATE_KEY).unwrap();
+        assert!(st.edit_handle.is_none());
+        assert_eq!(st.data[0][0], "품번");
     }
 
     #[test]

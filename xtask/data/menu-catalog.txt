@@ -528,6 +528,7 @@ Modify
 Util
     Part Number
     Part Table...
+    Align Balloons
 Window
     Minimize
     Minimize All

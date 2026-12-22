@@ -4,7 +4,7 @@
 //! The Part Table dialog edits the same parameters (`bomtableinsert`'s JSON form), and
 //! `Session::start_bom_table` places a prepared table at a point picked on the canvas.
 
-use cadcraft_doc::{CellStyle, Drawing, EntityKind, Table, TableStyle};
+use cadcraft_doc::{CellStyle, Drawing, EntityKind, Handle, Table, TableStyle};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -72,12 +72,17 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("bomtable", "Part Table...", run_bomtable)
             .menu(&["Util", "Part Table..."])
-            .alias(&["bom", "pt"])
+            // `pt` is left to the user: a LISP command c:PT and other tools use it. The app's
+            // dialog route still opens Part Table for a typed PT.
+            .alias(&["bom"])
             .params(
                 "{data: [[text...]], col_widths?: [w...] (or colWidths), row_height?: h (or rowHeight), text_height?: h (or textHeight), col_aligns?: [left|center|right...] (or colAligns), at: [x,y]} → {handle, rows, cols}; without parameters (typed, menu) the app opens the Part Table dialog",
             ),
         CommandSpec::new("bomtable.insert", "Insert Part Table", run_insert).params(
             "{data: [[text...]], col_widths?: [w...], row_height?: h, text_height?: h, col_aligns?: [left|center|right...], at: [x,y]} → {handle, rows, cols}",
+        ),
+        CommandSpec::new("bomtable.update", "Update Part Table", run_update).params(
+            "{handle, data: [[text...]], col_widths?: [w...], row_height?: h, text_height?: h, col_aligns?: [left|center|right...], at?: [x,y]} → {handle, rows, cols}",
         ),
     ]
 }
@@ -248,6 +253,99 @@ fn run_insert(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_bomtable(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = parse_spec(p, true).map_err(|m| bad("bomtable", m))?;
     insert_part_table(s, &spec)
+}
+
+/// Read an existing table as the Part Table dialog's parameters (`data` as plain cell texts,
+/// `col_widths`, `row_height`, `text_height`, `col_aligns` per column and `at`), so the dialog can
+/// open it for editing and `bomtable.update` can replace it in place.
+pub fn part_table_params(doc: &Drawing, handle: Handle) -> std::result::Result<Value, String> {
+    let Some(EntityKind::Table(t)) = doc.entity(handle).map(|e| &e.kind) else {
+        return Err("object is not a table".into());
+    };
+    let cols = t.col_widths.len().max(1);
+    let rows = t.cells.len().max(t.row_heights.len()).max(1);
+    let data: Vec<Vec<String>> = (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| t.cells.get(r).and_then(|row| row.get(c)).map(|cell| cadcraft_fonts::plain_mtext(&cell.text)).unwrap_or_default())
+                .collect()
+        })
+        .collect();
+    let st = cadcraft_render::table_style_of(doc, t);
+    let col_aligns: Vec<&str> = (0..cols)
+        .map(|c| {
+            // Most cells of the column settle its alignment (a header cell may differ).
+            let mut votes = [0usize; 3];
+            for r in 0..rows {
+                let cs = st.cell_style(t.cell_style_name(r, c.min(cols.saturating_sub(1))));
+                let idx = usize::from((cs.align.clamp(1, 9) - 1) % 3);
+                votes[idx] += 1;
+            }
+            let mut best = 0;
+            for i in 1..3 {
+                if votes[i] > votes[best] {
+                    best = i;
+                }
+            }
+            ["left", "center", "right"][best]
+        })
+        .collect();
+    // A simple table has one row height: take a data row's (past any title/header row).
+    let data_row = usize::from(t.title) + usize::from(t.header);
+    let row_height = t
+        .row_heights
+        .get(data_row)
+        .or(t.row_heights.first())
+        .copied()
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or_else(|| st.text_height * 5.0 / 3.0 + 2.0 * st.margin);
+    let text_height = if t.text_height.is_finite() && t.text_height > 0.0 { t.text_height } else { st.text_height };
+    Ok(json!({
+        "handle": handle.hex(),
+        "data": data,
+        "col_widths": t.col_widths,
+        "row_height": row_height,
+        "text_height": text_height,
+        "col_aligns": col_aligns,
+        "at": [t.insert.x, t.insert.y],
+    }))
+}
+
+fn parse_update_spec(p: &Value, existing_at: Vec2) -> std::result::Result<PartTableSpec, String> {
+    if !p.is_object() {
+        return Err("`data` (2-D array of cell texts) is required".into());
+    }
+    let data = parse_data(p)?;
+    let cols = data.first().map_or(1, Vec::len);
+    let col_widths = parse_col_widths(p, cols)?;
+    let row_height = parse_size(p, &["row_height", "rowHeight"], "row_height")?;
+    let text_height = parse_size(p, &["text_height", "textHeight"], "text_height")?;
+    let col_aligns = parse_col_aligns(p, cols)?;
+    let at = match p.get("at") {
+        None | Some(Value::Null) => existing_at,
+        Some(_) => point_param(p, "at").ok_or_else(|| "`at` must be a point [x, y]".to_string())?,
+    };
+    Ok(PartTableSpec { data, col_widths, row_height, text_height, col_aligns, at })
+}
+
+/// Replace the table `handle` in place with the dialog's table: its cells, widths, row height,
+/// text height, column alignments and insertion point. One undo step, as one command.
+fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = "bomtable.update";
+    let h = super::table_handle(s, p, id)?;
+    let existing = match s.doc()?.entity(h).map(|e| &e.kind) {
+        Some(EntityKind::Table(t)) => t.clone(),
+        _ => return Err(bad(id, "object is not a table")),
+    };
+    let spec = parse_update_spec(p, existing.insert.xy()).map_err(|m| bad(id, m))?;
+    let rows = spec.data.len();
+    let cols = spec.data.first().map_or(1, Vec::len);
+    let st = cadcraft_render::table_style_of(s.doc()?, &existing);
+    let table = build_part_table(s.doc()?, &st, spec.at, &spec).map_err(|m| bad(id, m))?;
+    define_align_styles(s.doc_mut()?, &st).map_err(|m| bad(id, m))?;
+    s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::Table(table))?;
+    s.set_selection(vec![h]);
+    Ok(json!({ "handle": h.hex(), "rows": rows, "cols": cols, "textHeight": spec.text_height.unwrap_or(st.text_height) }))
 }
 
 /// Interactive placement of a prepared part table: the table follows the cursor and is inserted
@@ -480,6 +578,97 @@ mod tests {
         s.cancel();
         assert!(s.running.is_none());
         assert_eq!(*s.doc().unwrap(), before);
+    }
+
+    #[test]
+    fn bomtable_update_replaces_the_table_in_place_with_one_undo_step() {
+        let mut s = Session::new();
+        let inserted = s
+            .execute(
+                "bomtable.insert",
+                &json!({
+                    "data": [["품번", "품명", "수량"], ["1", "볼트", "4"]],
+                    "col_widths": [12.0, 40.0, 10.0],
+                    "row_height": 8.5,
+                    "text_height": 2.5,
+                    "col_aligns": ["center", "left", "right"],
+                    "at": [100.0, 50.0]
+                }),
+            )
+            .unwrap();
+        let handle = Handle::parse_hex(inserted["handle"].as_str().unwrap()).unwrap();
+        let original = table_of(&s, &inserted);
+        // Read the table back as the dialog's parameters.
+        let params = part_table_params(s.doc().unwrap(), handle).unwrap();
+        assert_eq!(params["data"], json!([["품번", "품명", "수량"], ["1", "볼트", "4"]]));
+        assert_eq!(params["col_widths"], json!([12.0, 40.0, 10.0]));
+        assert_eq!(params["row_height"], json!(8.5));
+        assert_eq!(params["text_height"], json!(2.5));
+        assert_eq!(params["col_aligns"], json!(["center", "left", "right"]));
+        assert_eq!(params["at"], json!([100.0, 50.0]));
+        // Edit the cells, widths, alignments and insertion point, then update in place.
+        let updated = s
+            .execute(
+                "bomtable.update",
+                &json!({
+                    "handle": handle.hex(),
+                    "data": [["품번", "품명"], ["1", "너트"], ["2", "와셔"]],
+                    "col_widths": [15.0, 50.0],
+                    "row_height": 9.0,
+                    "text_height": 3.0,
+                    "col_aligns": ["right", "center"],
+                    "at": [110.0, 40.0]
+                }),
+            )
+            .unwrap();
+        assert_eq!(updated["handle"].as_str(), Some(handle.hex().as_str()));
+        assert_eq!((updated["rows"].as_u64(), updated["cols"].as_u64()), (Some(3), Some(2)));
+        assert_eq!(s.doc().unwrap().model.len(), 1, "the original table is replaced, not duplicated");
+        let t = table_of(&s, &updated);
+        assert_eq!(t.col_widths, vec![15.0, 50.0]);
+        assert_eq!(t.row_heights, vec![9.0; 3]);
+        assert_eq!(t.text_height, 3.0);
+        assert_eq!(t.insert.xy(), Vec2::new(110.0, 40.0));
+        assert_eq!(t.cells[0][0].text, "품번");
+        assert_eq!(t.cells[1][1].text, "너트");
+        assert_eq!(t.cells[2][1].text, "와셔");
+        assert_eq!(t.cells[1][0].style, "BOM Right");
+        assert_eq!(t.cells[1][1].style, "BOM Center");
+        let d = s.doc().unwrap();
+        let g = cadcraft_render::table_geometry(d, &t);
+        let at = |r: usize, c: usize| g.texts.iter().find(|tx| tx.row == r && tx.col == c).unwrap().attach;
+        assert_eq!((at(1, 0), at(1, 1)), (6, 5));
+        // One undo brings the whole original table back.
+        s.undo().unwrap();
+        let restored = match &s.doc().unwrap().entity(handle).unwrap().kind {
+            EntityKind::Table(t) => t.clone(),
+            _ => panic!("expected table"),
+        };
+        assert_eq!(restored.cells, original.cells);
+        assert_eq!(restored.col_widths, original.col_widths);
+        assert_eq!(restored.row_heights, original.row_heights);
+        assert_eq!(restored.text_height, original.text_height);
+        assert_eq!(restored.insert, original.insert);
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+    }
+
+    #[test]
+    fn bomtable_update_keeps_at_when_omitted_and_rejects_non_tables() {
+        let mut s = Session::new();
+        let inserted = s.execute("bomtable.insert", &json!({ "data": [["A", "B"]], "at": [7.0, 8.0] })).unwrap();
+        let handle = Handle::parse_hex(inserted["handle"].as_str().unwrap()).unwrap();
+        s.execute("bomtable.update", &json!({ "handle": handle.hex(), "data": [["C", "D"]] })).unwrap();
+        let t = match &s.doc().unwrap().entity(handle).unwrap().kind {
+            EntityKind::Table(t) => t.clone(),
+            _ => panic!("expected table"),
+        };
+        assert_eq!(t.insert.xy(), Vec2::new(7.0, 8.0));
+        assert_eq!(t.cells[0][0].text, "C");
+        let l = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+        let lh = l["handles"][0].as_str().unwrap();
+        assert!(s.execute("bomtable.update", &json!({ "handle": lh, "data": [["X"]] })).is_err());
+        s.set_selection(Vec::new());
+        assert!(s.execute("bomtable.update", &json!({ "data": [["X"]] })).is_err(), "no handle or selected table");
     }
 
     #[test]

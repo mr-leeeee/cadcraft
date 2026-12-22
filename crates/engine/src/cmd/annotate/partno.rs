@@ -2,11 +2,12 @@
 //! point to a numbered circle at the second. The number grows with every balloon placed in the
 //! session, and a whole number typed at either prompt is the next balloon's number.
 
-use cadcraft_doc::{HAlign, VAlign};
+use cadcraft_doc::{Drawing, HAlign, VAlign};
 
 use super::common::style;
 use super::leader::sizes;
 use super::{Accept, EntityKind, Handle, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, bad, json, v3};
+use crate::cmd::machines::{SelOutcome, SelectPhase};
 
 /// Where PARTNO is in its prompts.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,5 +147,322 @@ impl Interactive for PartNoM {
     }
     fn cancelled(&mut self, s: &mut Session) {
         self.remember(s);
+    }
+}
+
+/// How `partno.align` lines up the balloons: `Horizontal` gives every balloon circle one Y (X
+/// stays); `Vertical` gives them one X (Y stays).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlignMode {
+    Horizontal,
+    Vertical,
+}
+
+impl AlignMode {
+    fn parse(s: &str) -> Option<Self> {
+        let t = s.trim().to_ascii_lowercase();
+        if t.starts_with('h') {
+            Some(Self::Horizontal)
+        } else if t.starts_with('v') {
+            Some(Self::Vertical)
+        } else {
+            None
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+
+    /// The coordinate this mode lines up (Y for horizontal, X for vertical).
+    fn axis(self, p: Vec2) -> f64 {
+        match self {
+            Self::Horizontal => p.y,
+            Self::Vertical => p.x,
+        }
+    }
+
+    /// `p` with the lined-up coordinate set to `v`.
+    fn with_axis(self, p: Vec2, v: f64) -> Vec2 {
+        match self {
+            Self::Horizontal => Vec2::new(p.x, v),
+            Self::Vertical => Vec2::new(v, p.y),
+        }
+    }
+}
+
+/// One part-number balloon: the circle, the number text at its centre and (when it has one) the
+/// leader whose last vertex meets the circle's rim.
+#[derive(Clone, Debug)]
+struct Balloon {
+    circle: Handle,
+    text: Handle,
+    leader: Option<Handle>,
+    center: Vec2,
+    radius: f64,
+}
+
+/// Whether a text sits at (or very near) the balloon circle's centre.
+fn text_at_center(p: Vec2, c: Vec2, r: f64) -> bool {
+    p.dist(c) <= (r * 0.5).max(1e-9)
+}
+
+/// Whether a leader's last vertex meets the balloon circle's rim.
+fn leader_at_rim(p: Vec2, c: Vec2, r: f64) -> bool {
+    (p.dist(c) - r).abs() <= (r * 0.5).max(1e-9)
+}
+
+/// Recognise the balloons among the selected objects: every selected `Circle` with a `Text` at its
+/// centre, and the `Leader` (if any) ending at its rim. A selected companion is preferred; when
+/// none was selected, the circle's own text and leader are found in the drawing.
+fn find_balloons(doc: &Drawing, handles: &[Handle]) -> Vec<Balloon> {
+    let mut circles: Vec<(Handle, Vec2, f64)> = Vec::new();
+    let mut texts: Vec<(Handle, Vec2, bool)> = Vec::new();
+    let mut leaders: Vec<(Handle, Vec2, bool)> = Vec::new();
+    let mut seen: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let mut companions: Vec<(Handle, bool)> = Vec::new();
+    for &h in handles {
+        let Some(e) = doc.entity(h) else { continue };
+        match &e.kind {
+            EntityKind::Circle(c) => {
+                circles.push((h, c.center.xy(), c.radius));
+                seen.insert(h);
+            }
+            EntityKind::Text(_) | EntityKind::Leader(_) if seen.insert(h) => companions.push((h, true)),
+            _ => {}
+        }
+    }
+    // Companions of a selected circle that were not selected themselves: its text and leader in
+    // the same space move with it, or the balloon would come apart.
+    let mut spaces: Vec<cadcraft_doc::Space> = Vec::new();
+    for (h, ..) in &circles {
+        if let Some(sp) = doc.space_of(*h)
+            && !spaces.contains(&sp)
+        {
+            spaces.push(sp);
+        }
+    }
+    for sp in &spaces {
+        if let Some(store) = doc.space(sp) {
+            for e in store.iter() {
+                if matches!(e.kind, EntityKind::Text(_) | EntityKind::Leader(_)) && seen.insert(e.handle) {
+                    companions.push((e.handle, false));
+                }
+            }
+        }
+    }
+    for (h, selected) in companions {
+        let Some(e) = doc.entity(h) else { continue };
+        match &e.kind {
+            EntityKind::Text(t) => texts.push((h, t.insert.xy(), selected)),
+            EntityKind::Leader(l) => {
+                if l.vertices.len() >= 2
+                    && let Some(v) = l.vertices.last()
+                {
+                    leaders.push((h, v.xy(), selected));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut used_text: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let mut used_leader: std::collections::HashSet<Handle> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (ch, c, r) in circles {
+        let pick_text = texts
+            .iter()
+            .filter(|(h, p, _)| !used_text.contains(h) && text_at_center(*p, c, r))
+            .min_by(|a, b| b.2.cmp(&a.2).then(a.1.dist(c).total_cmp(&b.1.dist(c))))
+            .copied();
+        let Some((th, ..)) = pick_text else { continue };
+        used_text.insert(th);
+        let pick_leader = leaders
+            .iter()
+            .filter(|(h, p, _)| !used_leader.contains(h) && leader_at_rim(*p, c, r))
+            .min_by(|a, b| b.2.cmp(&a.2).then(a.1.dist(c).total_cmp(&b.1.dist(c))))
+            .copied();
+        let leader = pick_leader.map(|(h, ..)| h);
+        if let Some(lh) = leader {
+            used_leader.insert(lh);
+        }
+        out.push(Balloon { circle: ch, text: th, leader, center: c, radius: r });
+    }
+    out
+}
+
+/// Line up `handles`' balloons along `mode` at `at` (else at the mean of their centres). The
+/// circles and number texts move by the same offset; each leader keeps its arrow end fixed and
+/// meets the moved circle's rim again.
+fn apply_align(s: &mut Session, handles: &[Handle], mode: AlignMode, at: Option<Vec2>) -> Result<Value> {
+    let balloons = {
+        let doc = s.doc()?;
+        find_balloons(doc, handles)
+    };
+    if balloons.is_empty() {
+        return Err(bad("partno.align", "no part-number balloons in the selection"));
+    }
+    let reference = match at {
+        Some(p) => mode.axis(p),
+        None => {
+            let sum: f64 = balloons.iter().map(|b| mode.axis(b.center)).sum();
+            sum / balloons.len() as f64
+        }
+    };
+    let doc = s.doc_mut()?;
+    for b in &balloons {
+        let new_center = mode.with_axis(b.center, reference);
+        let delta = new_center - b.center;
+        if delta.len() <= 1e-12 {
+            continue;
+        }
+        doc.modify_entity(b.circle, |e| {
+            if let EntityKind::Circle(c) = &mut e.kind {
+                c.center.x += delta.x;
+                c.center.y += delta.y;
+            }
+        })?;
+        doc.modify_entity(b.text, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert.x += delta.x;
+                t.insert.y += delta.y;
+                if let Some(a) = &mut t.align_pt {
+                    a.x += delta.x;
+                    a.y += delta.y;
+                }
+            }
+        })?;
+        if let Some(lh) = b.leader {
+            doc.modify_entity(lh, |e| {
+                if let EntityKind::Leader(l) = &mut e.kind
+                    && l.vertices.len() >= 2
+                {
+                    let arrow = l.vertices[0].xy();
+                    let last = l.vertices.len() - 1;
+                    // An elbow (if the leader has one) follows the balloon; the arrow stays put.
+                    for v in &mut l.vertices[1..last] {
+                        v.x += delta.x;
+                        v.y += delta.y;
+                    }
+                    let d = new_center - arrow;
+                    if d.len() > 1e-12 {
+                        let edge = new_center - d.normalized() * b.radius;
+                        l.vertices[last].x = edge.x;
+                        l.vertices[last].y = edge.y;
+                    }
+                }
+            })?;
+        }
+    }
+    Ok(json!({ "aligned": balloons.len(), "mode": mode.name(), "reference": reference }))
+}
+
+/// PARTNO.ALIGN's JSON form: `{handles?, mode: "horizontal" | "vertical", at?: [x, y]}`.
+pub(super) fn run_align(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = "partno.align";
+    let handles = super::targets(s, p)?;
+    let mode =
+        p.get("mode").and_then(Value::as_str).and_then(AlignMode::parse).ok_or_else(|| bad(id, "`mode` must be \"horizontal\" or \"vertical\""))?;
+    let at = match p.get("at") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(super::point_param(p, "at").ok_or_else(|| bad(id, "`at` must be a point [x, y]"))?),
+    };
+    apply_align(s, &handles, mode, at)
+}
+
+/// Where PARTNO.ALIGN is in its prompts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlignAsk {
+    Select,
+    Direction,
+    Point,
+}
+
+pub(super) struct PartNoAlignM {
+    ask: AlignAsk,
+    sel: SelectPhase,
+    handles: Vec<Handle>,
+    mode: Option<AlignMode>,
+}
+
+impl PartNoAlignM {
+    pub(super) fn new() -> Self {
+        PartNoAlignM { ask: AlignAsk::Select, sel: SelectPhase::default(), handles: Vec::new(), mode: None }
+    }
+}
+
+impl Interactive for PartNoAlignM {
+    fn name(&self) -> &'static str {
+        "PARTNO.ALIGN"
+    }
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        // A pickfirst selection is used at once; otherwise ask for the balloons.
+        self.sel = SelectPhase::begin(s);
+        if self.sel.done {
+            self.handles = self.sel.picked.clone();
+            self.ask = AlignAsk::Direction;
+        } else {
+            self.ask = AlignAsk::Select;
+        }
+        Ok(Step::Continue)
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        match self.ask {
+            AlignAsk::Select => self.sel.prompt(),
+            AlignAsk::Direction => Prompt::new("Select alignment direction", Accept::TEXT).kw(&["Horizontal", "Vertical"]).default("Horizontal"),
+            AlignAsk::Point => Prompt::new("Specify alignment point", Accept::POINT),
+        }
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match self.ask {
+            AlignAsk::Select => match self.sel.feed(s, &i)? {
+                SelOutcome::More => Ok(Step::Continue),
+                SelOutcome::Empty => Ok(Step::Done),
+                SelOutcome::Done(hs) => {
+                    self.handles = hs;
+                    self.ask = AlignAsk::Direction;
+                    Ok(Step::Continue)
+                }
+            },
+            AlignAsk::Direction => {
+                let mode = match &i {
+                    Input::Keyword(k) => AlignMode::parse(k),
+                    Input::Text(t) => AlignMode::parse(t),
+                    Input::Enter => Some(AlignMode::Horizontal),
+                    Input::Cancel => return Ok(Step::Cancel),
+                    _ => None,
+                };
+                match mode {
+                    Some(m) => {
+                        self.mode = Some(m);
+                        self.ask = AlignAsk::Point;
+                        Ok(Step::Continue)
+                    }
+                    None => {
+                        s.echo("Requires Horizontal or Vertical.");
+                        Ok(Step::Continue)
+                    }
+                }
+            }
+            AlignAsk::Point => {
+                let Some(mode) = self.mode else { return Ok(Step::Cancel) };
+                let at = match i {
+                    Input::Point(p) => Some(p),
+                    Input::Enter => None,
+                    Input::Cancel => return Ok(Step::Cancel),
+                    _ => {
+                        s.echo("Requires a point.");
+                        return Ok(Step::Continue);
+                    }
+                };
+                let hs = std::mem::take(&mut self.handles);
+                let r = apply_align(s, &hs, mode, at)?;
+                let n = r["aligned"].as_u64().unwrap_or(0);
+                s.echo(format!("Aligned {n} balloons."));
+                Ok(Step::Done)
+            }
+        }
     }
 }

@@ -1552,8 +1552,14 @@ menu	View	视图
 menu	Util	实用工具
 	Util	实用工具
 	Part Number	零件编号
+	Align Balloons	对齐零件编号气泡
+	Select alignment direction	选择对齐方向
+	Specify alignment point	指定对齐点
 	Part Table	零件表
 	Part Table...	零件表...
+	Update Part Table	更新零件表
+	Update Table	更新表格
+	Update the existing table in place	原地更新现有表格
 	Insert Part Table	插入零件表
 	BOM Template	BOM 模板
 	Empty Table	空表

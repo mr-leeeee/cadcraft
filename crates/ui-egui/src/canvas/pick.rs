@@ -57,6 +57,15 @@ pub(super) fn hatch_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
     matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Hatch(_)).then_some(h)
 }
 
+/// The table under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at `scale`
+/// pixels per unit), if any.
+pub(super) fn table_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
+    let st = app.session.state().ok()?;
+    let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / scale.max(1e-12);
+    let h = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, aperture)?;
+    matches!(st.doc.entity(h)?.kind, cadcraft_doc::EntityKind::Table(_)).then_some(h)
+}
+
 /// The array under world point `w` within the pick aperture (PICKBOX × 1.5 pixels at `scale`
 /// pixels per unit), if any.
 pub(super) fn array_at(app: &CadApp, w: Vec2, scale: f64) -> Option<Handle> {
@@ -83,6 +92,56 @@ mod hatch_pick_tests {
         assert_eq!(super::hatch_at(&app, Vec2::new(5.0, 5.0), 10.0).map(|h| h.hex()), Some(hx));
         assert_eq!(super::hatch_at(&app, Vec2::new(25.0, 0.0), 10.0), None, "a line is not a hatch");
         assert_eq!(super::hatch_at(&app, Vec2::new(60.0, 60.0), 10.0), None);
+    }
+
+    #[test]
+    fn table_at_finds_a_table_under_the_cursor_only() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let th = app
+            .session
+            .execute("bomtable.insert", &json!({ "data": [["A", "B"], ["1", "2"]], "col_widths": [20, 20], "row_height": 10, "at": [0, 10] }))
+            .unwrap()["handle"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        app.session.execute("line", &json!({ "points": [[100, 0], [110, 0]] })).unwrap();
+        assert_eq!(super::table_at(&app, Vec2::new(20.0, 5.0), 10.0).map(|h| h.hex()), Some(th));
+        assert_eq!(super::table_at(&app, Vec2::new(105.0, 0.0), 10.0), None, "a line is not a table");
+        assert_eq!(super::table_at(&app, Vec2::new(200.0, 200.0), 10.0), None);
+    }
+
+    #[test]
+    fn double_clicking_a_table_opens_the_part_table_dialog_for_it() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let th = app
+            .session
+            .execute("bomtable.insert", &json!({ "data": [["A", "B"], ["1", "2"]], "col_widths": [20, 20], "row_height": 10, "at": [0, 10] }))
+            .unwrap()["handle"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        app.session.set_selection(Vec::new());
+        let _ = app.session.zoom_extents();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
+            app.logic(&ctx);
+            let input = egui::RawInput { screen_rect: screen, events, time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut app, Vec::new(), 0.0);
+        let at = app.canvas.xf.unwrap().to_screen(Vec2::new(20.0, 5.0));
+        let button =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)], 0.1);
+        frame(&mut app, vec![button(true), button(false)], 0.2);
+        frame(&mut app, vec![button(true), button(false)], 0.3);
+        frame(&mut app, Vec::new(), 0.4);
+        assert_eq!(app.ui.dialog.as_deref(), Some("bomtable"));
+        assert_eq!(app.session.selection().iter().map(|h| h.hex()).collect::<Vec<_>>(), vec![th]);
+        assert!(app.session.running.is_none());
     }
 
     #[test]

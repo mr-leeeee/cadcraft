@@ -896,3 +896,126 @@ fn partno_repeats_and_takes_a_typed_number() {
     assert_eq!(s.doc().unwrap().model.len(), 6, "two balloons of three entities");
     assert_eq!(s.last_used.partno_next, 8);
 }
+
+/// One part-number balloon's leader, circle and text, with its arrow point.
+fn balloon_of(s: &Session, v: &Value) -> (Handle, Handle, Handle, Vec2) {
+    let hs = partno_handles(v);
+    assert_eq!(hs.len(), 3);
+    let arrow = match &s.doc().unwrap().entity(hs[0]).unwrap().kind {
+        EntityKind::Leader(l) => l.vertices[0].xy(),
+        other => panic!("not a leader: {other:?}"),
+    };
+    (hs[0], hs[1], hs[2], arrow)
+}
+
+fn center_of(s: &Session, circle: Handle) -> (Vec2, f64) {
+    match &s.doc().unwrap().entity(circle).unwrap().kind {
+        EntityKind::Circle(c) => (c.center.xy(), c.radius),
+        other => panic!("not a circle: {other:?}"),
+    }
+}
+
+fn leader_ends(s: &Session, leader: Handle) -> (Vec2, Vec2) {
+    match &s.doc().unwrap().entity(leader).unwrap().kind {
+        EntityKind::Leader(l) => (l.vertices[0].xy(), l.vertices.last().unwrap().xy()),
+        other => panic!("not a leader: {other:?}"),
+    }
+}
+
+fn text_insert(s: &Session, text: Handle) -> Vec2 {
+    match &s.doc().unwrap().entity(text).unwrap().kind {
+        EntityKind::Text(t) => t.insert.xy(),
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+#[test]
+fn partno_align_horizontal_moves_circles_and_texts_and_reaims_leaders() {
+    let mut s = Session::new();
+    let b1 = s.execute("partno", &json!({ "arrow": [0.0, 0.0], "balloon": [10.0, 1.0], "number": 1 })).unwrap();
+    let b2 = s.execute("partno", &json!({ "arrow": [0.0, 5.0], "balloon": [12.0, 4.0], "number": 2 })).unwrap();
+    let (l1, c1, t1, a1) = balloon_of(&s, &b1);
+    let (l2, c2, t2, a2) = balloon_of(&s, &b2);
+    let (_, r1) = center_of(&s, c1);
+    let (_, r2) = center_of(&s, c2);
+    let handles: Vec<String> = partno_handles(&b1).into_iter().chain(partno_handles(&b2)).map(|h| h.hex()).collect();
+    let res = s.execute("partno.align", &json!({ "handles": handles, "mode": "horizontal" })).unwrap();
+    assert_eq!(res["aligned"], json!(2));
+    // No `at`: the mean of the balloon centres' Y (1 and 4 → 2.5).
+    assert_eq!(res["reference"], json!(2.5));
+    assert!((center_of(&s, c1).0 - Vec2::new(10.0, 2.5)).len() < 1e-9);
+    assert!((center_of(&s, c2).0 - Vec2::new(12.0, 2.5)).len() < 1e-9, "X stays");
+    assert!((text_insert(&s, t1) - Vec2::new(10.0, 2.5)).len() < 1e-9);
+    assert!((text_insert(&s, t2) - Vec2::new(12.0, 2.5)).len() < 1e-9);
+    for (leader, circle, arrow, radius) in [(l1, c1, a1, r1), (l2, c2, a2, r2)] {
+        let (start, end) = leader_ends(&s, leader);
+        let center = center_of(&s, circle).0;
+        assert!((start - arrow).len() < 1e-12, "the arrow end stays on the part");
+        assert!((end.dist(center) - radius).abs() < 1e-9, "the leader meets the moved rim");
+        assert!((start.dist(end) - (start.dist(center) - radius)).abs() < 1e-9, "straight to the rim");
+    }
+    // One undo restores circles, texts and leaders together.
+    s.undo().unwrap();
+    assert!((center_of(&s, c1).0 - Vec2::new(10.0, 1.0)).len() < 1e-9);
+    assert!((center_of(&s, c2).0 - Vec2::new(12.0, 4.0)).len() < 1e-9);
+    assert!((text_insert(&s, t1) - Vec2::new(10.0, 1.0)).len() < 1e-9);
+    let (_, end1) = leader_ends(&s, l1);
+    assert!((end1.dist(Vec2::new(10.0, 1.0)) - r1).abs() < 1e-9);
+}
+
+#[test]
+fn partno_align_vertical_uses_the_point_and_a_selected_circle_finds_its_companions() {
+    let mut s = Session::new();
+    let b1 = s.execute("partno", &json!({ "arrow": [0.0, 0.0], "balloon": [10.0, 1.0], "number": 1 })).unwrap();
+    let b2 = s.execute("partno", &json!({ "arrow": [0.0, 5.0], "balloon": [12.0, 4.0], "number": 2 })).unwrap();
+    let (l1, c1, t1, _) = balloon_of(&s, &b1);
+    let (l2, c2, t2, a2) = balloon_of(&s, &b2);
+    // Only the two circles are selected: their texts and leaders still move with them.
+    let res = s.execute("partno.align", &json!({ "handles": [c1.hex(), c2.hex()], "mode": "vertical", "at": [50.0, 0.0] })).unwrap();
+    assert_eq!(res["aligned"], json!(2));
+    assert!((center_of(&s, c1).0 - Vec2::new(50.0, 1.0)).len() < 1e-9, "Y stays");
+    assert!((center_of(&s, c2).0 - Vec2::new(50.0, 4.0)).len() < 1e-9);
+    assert!((text_insert(&s, t1) - Vec2::new(50.0, 1.0)).len() < 1e-9);
+    assert!((text_insert(&s, t2) - Vec2::new(50.0, 4.0)).len() < 1e-9);
+    assert!((leader_ends(&s, l2).0 - a2).len() < 1e-12);
+    let (_, end1) = leader_ends(&s, l1);
+    let (_, r1) = center_of(&s, c1);
+    assert!((end1.dist(Vec2::new(50.0, 1.0)) - r1).abs() < 1e-9);
+    assert!((leader_ends(&s, l2).1.dist(Vec2::new(50.0, 4.0)) - center_of(&s, c2).1).abs() < 1e-9);
+    // Bad parameters and a selection without balloons.
+    assert!(s.execute("partno.align", &json!({ "handles": [c1.hex()], "mode": "diagonal" })).is_err());
+    s.set_selection(Vec::new());
+    let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap();
+    assert!(s.execute("partno.align", &json!({ "handles": line["handles"], "mode": "horizontal" })).is_err());
+}
+
+#[test]
+fn partno_align_interactive_selects_direction_and_reference_point() {
+    let mut s = Session::new();
+    let b1 = s.execute("partno", &json!({ "arrow": [0.0, 0.0], "balloon": [10.0, 1.0], "number": 1 })).unwrap();
+    let b2 = s.execute("partno", &json!({ "arrow": [0.0, 5.0], "balloon": [12.0, 4.0], "number": 2 })).unwrap();
+    let (_, c1, _, _) = balloon_of(&s, &b1);
+    let (_, c2, _, _) = balloon_of(&s, &b2);
+    let all: Vec<Handle> = partno_handles(&b1).into_iter().chain(partno_handles(&b2)).collect();
+    s.start("partno.align").unwrap();
+    assert!(s.prompt_text().contains("Select objects"), "{}", s.prompt_text());
+    s.input(Input::Pick(all.clone())).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("Select alignment direction"), "{}", s.prompt_text());
+    s.input(Input::Keyword("Vertical".into())).unwrap();
+    assert!(s.prompt_text().contains("Specify alignment point"), "{}", s.prompt_text());
+    s.input(Input::Point(Vec2::new(30.0, 0.0))).unwrap();
+    assert!(s.running.is_none());
+    assert!((center_of(&s, c1).0 - Vec2::new(30.0, 1.0)).len() < 1e-9);
+    assert!((center_of(&s, c2).0 - Vec2::new(30.0, 4.0)).len() < 1e-9);
+    // With a pickfirst selection the direction is asked at once; Enter keeps Horizontal and the
+    // next Enter aligns to the mean Y.
+    s.set_selection(all);
+    s.start("partno.align").unwrap();
+    assert!(s.prompt_text().contains("Select alignment direction"), "{}", s.prompt_text());
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    assert!((center_of(&s, c1).0 - Vec2::new(30.0, 2.5)).len() < 1e-9);
+    assert!((center_of(&s, c2).0 - Vec2::new(30.0, 2.5)).len() < 1e-9);
+}

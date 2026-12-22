@@ -105,6 +105,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["pn"])
             .params("{arrow, balloon, number?} (a numbered balloon with an arrow-tipped leader; `number` defaults to the session's next)")
             .interactive(|s| Ok(Box::new(partno::PartNoM::new(s)))),
+        CommandSpec::new("partno.align", "Align Balloons", partno::run_align)
+            .menu(&["Util", "Align Balloons"])
+            .alias(&["pna"])
+            .params("{handles?, mode: \"horizontal\" | \"vertical\", at?: [x, y]} → {aligned, mode, reference}")
+            .interactive(|_| Ok(Box::new(partno::PartNoAlignM::new()))),
         CommandSpec::new("dimstyle.update", "Update", run_update)
             .menu(&["Dimension", "Update"])
             .params("{handles?}")

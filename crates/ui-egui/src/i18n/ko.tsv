@@ -1363,10 +1363,16 @@ menu	Modify	수정
 	Exact size only: checked matches exact standard paper dimensions; unchecked allows flexible rectangle sizes.	정확한 크기만: 체크하면 표준 용지 치수와 정확히 맞는 도곽만, 해제하면 유연한 직사각형 크기까지 찾습니다.
 menu	Util	유틸
 	Part Number	품번
+	Align Balloons	품번 풍선 정렬
+	Select alignment direction	정렬 방향 선택
+	Specify alignment point	기준점 지정
 	Specify arrow point	화살표 위치 지정
 	Specify balloon point	품번 원 위치 지정
 	Part Table	부품표 만들기
 	Part Table...	부품표 만들기...
+	Update Part Table	부품표 수정
+	Update Table	표 수정 적용
+	Update the existing table in place	기존 표를 제자리에서 수정합니다
 	Template	템플릿
 	BOM Template	부품표(BOM) 양식
 	Part No. | Part Name | Material | Spec | Qty | Remarks	품번 | 품명 | 재질 | 규격 | 수량 | 비고

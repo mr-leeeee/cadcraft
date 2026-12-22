@@ -319,6 +319,8 @@ pub struct CadApp {
     pub native_menus: bool,
     pub session: Session,
     pub ui: UiState,
+    /// The table the Part Table dialog is editing in place (`None`: it builds a new one).
+    pub(crate) bomtable_edit: Option<cadcraft_doc::Handle>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -459,6 +461,7 @@ impl CadApp {
             native_menus: cfg!(target_os = "macos"),
             session,
             ui: UiState::default(),
+            bomtable_edit: None,
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),

@@ -53,8 +53,12 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             multiplot::open(app);
             return Some(Ok(Value::Null));
         }
+        "bomtable.edit" => {
+            bomtable::open_edit(app);
+            return Some(Ok(Value::Null));
+        }
         "bomtable" | "bom" | "pt" => {
-            bomtable::open(app);
+            bomtable::open_selected(app);
             return Some(Ok(Value::Null));
         }
         _ => return None,
