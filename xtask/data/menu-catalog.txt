@@ -529,6 +529,7 @@ Util
     Part Number
     Part Table...
     Align Balloons
+    Sheet Metal Patterns...
 Window
     Minimize
     Minimize All

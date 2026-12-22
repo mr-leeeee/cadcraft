@@ -54,6 +54,7 @@ pub(crate) use props::{current_color_value, set_current_color_value};
 mod qselect;
 mod selecttools;
 mod settings;
+pub mod sheetmetal;
 mod spline_opts;
 pub mod table;
 mod text_justify;
@@ -227,6 +228,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(props::specs());
         v.extend(inquiry::specs());
         v.extend(settings::specs());
+        v.extend(sheetmetal::specs());
         v.extend(options::specs());
         v.extend(interface::specs());
         v.extend(utility::specs());

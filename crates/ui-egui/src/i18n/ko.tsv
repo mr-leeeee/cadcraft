@@ -1418,3 +1418,72 @@ menu	Util	유틸
 	Row height must be a positive number	행 높이는 양수여야 합니다
 	Column width must be a positive number	열 너비는 양수여야 합니다
 	Insertion point must be a number	삽입점은 숫자여야 합니다
+	Sheet Metal Patterns...	판금·제관 전개도...
+	Sheet Metal Patterns	판금·제관 전개도
+	Elbow	엘보
+	Square to Round	각마루
+	Rectangular Hopper	사각호퍼
+	Eccentric Cone	편심콘
+	Screw	스크류 일반
+	Screw Divisions	스크류 등분
+	Sloped Hopper	경사호퍼
+	Pipe Insert	파이프삽입
+	KS Material Table	최신 KS 물성표
+	Current KS material table (MPa)	현행 KS 물성표 (MPa)
+	Plate thickness t (mm)	판두께 t (mm)
+	Mean diameter (neutral axis) correction	평균지름(중립축) 보정
+	Use the mean (neutral) surface D − t for diameters and plan lengths	외경 대신 중립축(평균) 치수 D−t로 지름·밑면 길이를 계산합니다
+	Divisions	등분 수
+	Pieces n	편수 n
+	Diameter D (mm)	직경 D (mm)
+	Centre radius X (mm)	중심 반경 X (mm)
+	Small diameter D1 (mm)	작은 지름 D1 (mm)
+	Large diameter D2 (mm)	큰 지름 D2 (mm)
+	Height H (mm)	높이 H (mm)
+	Base width H1 (mm)	밑면 가로 H1 (mm)
+	Base depth V1 (mm)	밑면 세로 V1 (mm)
+	Circle centre H2 (mm)	원 중심 H2 (mm)
+	Circle centre V2 (mm)	원 중심 V2 (mm)
+	Circle diameter d (mm)	원 지름 d (mm)
+	Top centre H2 (mm)	상부 중심 H2 (mm)
+	Top centre V2 (mm)	상부 중심 V2 (mm)
+	Top width X (mm)	상부 가로 X (mm)
+	Top depth Y (mm)	상부 세로 Y (mm)
+	Offset x (mm)	편심 x (mm)
+	Offset y (mm)	편심 y (mm)
+	Shaft diameter id (mm)	축 지름 id (mm)
+	Outside diameter od (mm)	외경 od (mm)
+	Pitch p (mm)	피치 p (mm)
+	Length L (mm)	길이 L (mm)
+	Opening centre H2 (mm)	개구부 중심 H2 (mm)
+	Opening centre V2 (mm)	개구부 중심 V2 (mm)
+	Left opening height h1 (mm)	좌측 개구부 높이 h1 (mm)
+	Right opening height h2 (mm)	우측 개구부 높이 h2 (mm)
+	Opening width x (mm)	개구부 가로 x (mm)
+	Opening depth y (mm)	개구부 세로 y (mm)
+	Branch diameter d (mm)	지관 지름 d (mm)
+	Main pipe diameter D (mm)	모관 지름 D (mm)
+	Pattern Results	전개 결과
+	Insert the 1:1 flat pattern at the insertion point	전개도를 삽입점에 1:1 실치수로 넣습니다
+	KS Standard	KS 규격
+	Grade	강종
+	Thickness (mm)	두께 구간
+	Yield Fy (MPa)	항복강도 Fy (MPa)
+	Tensile Fu (MPa)	인장강도 Fu (MPa)
+	Note	비고
+	Basis grade	기준 강종
+	Allowable (MPa) / Short-term (MPa)	허용응력 (MPa) / 단기 (MPa)
+	Allowable stress reference — KDS 14 30 10	허용응력 참고값 — KDS 14 30 10
+	Allowable stresses are reference values from the design code: Ft = 0.6 Fy, Fv = 0.4 Fy, Fb = 0.66 Fy; short-term loads ×1.33.	허용응력은 설계기준 참고값입니다: 인장 Ft = 0.6 Fy, 전단 Fv = 0.4 Fy, 휨 Fb = 0.66 Fy, 단기하중은 1.33배.
+	Tension Ft = 0.6 Fy	인장 Ft = 0.6 Fy
+	Shear Fv = 0.4 Fy	전단 Fv = 0.4 Fy
+	Bending Fb = 0.66 Fy	휨 Fb = 0.66 Fy
+	Sources: KS D 3503:2018(2023), KS D 3515:2016, KS D 3705 / KS D 3698, KS D 4101, KS D 4301; KDS 14 30 10 (2024). Yield and tensile values are minimum specification values in MPa.	출처: KS D 3503:2018(2023), KS D 3515:2016, KS D 3705 / KS D 3698, KS D 4101, KS D 4301; KDS 14 30 10(2024). 항복·인장강도는 MPa 단위 규격 최솟값입니다.
+	Rolled steel for general structure (former SS400)	일반 구조용 압연강재 (구 SS400)
+	Former SS330	구 SS330
+	Rolled steel for welded structure (former SM490)	용접 구조용 압연강재 (구 SM490)
+	Former SM400	구 SM400
+	Former SM520	구 SM520
+	Stainless steel plate and strip	스테인리스 강판·강대
+	Carbon steel castings	탄소강 주강품
+	Gray iron castings (no yield point)	회주철품 (항복 개념 없음)

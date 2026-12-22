@@ -1169,6 +1169,7 @@ impl CadApp {
         hatchdlg::resume(self);
         wblock::resume(self);
         managers::bomtable::resume(self, ctx);
+        managers::sheetmetal::resume(self, ctx);
         // What follows is frame work, once per layout frame or hidden tick.
         if ctx.current_pass_index() != 0 {
             return;

@@ -25,6 +25,8 @@ mod dimstyle;
 pub(crate) mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
+/// The Sheet Metal Patterns dialog (SHEETMETAL): nine sheet metal / pipe fitting developments.
+pub(crate) mod sheetmetal;
 /// The Text Style dialog (STYLE).
 mod textstyle;
 
@@ -61,6 +63,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             bomtable::open_selected(app);
             return Some(Ok(Value::Null));
         }
+        "sheetmetal" | "sm" => {
+            sheetmetal::open(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());
@@ -83,6 +89,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "plot" => plot(app, ctx, open),
         "multiplot" => multiplot::dialog(app, ctx, open),
         "bomtable" => bomtable::dialog(app, ctx, open),
+        "sheetmetal" => {
+            sheetmetal::dialog(app, ctx, open);
+            None
+        }
         _ => {
             *open = false;
             None
