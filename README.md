@@ -91,6 +91,8 @@
 | `휠 스크롤` | 확대·축소 | 커서 위치를 중심으로 확대·축소 | 동작함 |
 | `휠 드래그` (휠 버튼을 누른 채 드래그) | 화면 이동 (Pan) | 화면을 끌어 이동 | 동작함 |
 
+![CADCraft 빠른 줌 3컷 가이드: Zoom Window (Shift+왼쪽 드래그), Zoom Previous (Shift+더블클릭), Zoom Extents (휠 더블클릭)](docs/images/quick-zoom-guide.png)
+
 - 참고: 명령창에서 `Z` → `W`(Window) / `P`(Previous) / `E`(Extents)로도 같은 동작을 실행할 수 있습니다.
 - `TRIM`·`EXTEND`·`VERTEXEDIT`의 Toggle처럼 Shift+클릭 자체를 쓰는 명령에서는 Shift+클릭이 그 명령으로 전달됩니다. (`Shift + 왼쪽 드래그` 창 줌은 드래그이므로 이런 명령 중에도 그대로 동작합니다.)
 
