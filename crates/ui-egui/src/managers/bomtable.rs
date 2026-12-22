@@ -35,6 +35,25 @@ const BOM_DATA_ROWS: usize = 3;
 const MAX_ROWS: usize = 500;
 const MAX_COLS: usize = 50;
 
+/// Screen pixels per millimetre for the grid cells (the scale the dialog has always used:
+/// a 15 mm column is 60 px wide).
+const GRID_PX_PER_MM: f32 = 4.0;
+/// The on-screen cell size limits: a very narrow column or short row stays usable.
+const GRID_MIN_COL_PX: f32 = 32.0;
+const GRID_MAX_COL_PX: f32 = 640.0;
+const GRID_MIN_ROW_PX: f32 = 18.0;
+const GRID_MAX_ROW_PX: f32 = 800.0;
+/// Width of the row-number column that carries the row height drag handle.
+const ROW_NUMBER_W: f32 = 28.0;
+const GRID_HEADER_H: f32 = 22.0;
+/// Width of the invisible strip on a column's right edge that starts a width drag.
+const COL_RESIZE_HIT_PX: f32 = 8.0;
+/// Limits for resizing by dragging a column edge or a row number.
+const MIN_COL_WIDTH_MM: f64 = 5.0;
+const MAX_COL_WIDTH_MM: f64 = 500.0;
+const MIN_ROW_HEIGHT_MM: f64 = 4.0;
+const MAX_ROW_HEIGHT_MM: f64 = 200.0;
+
 /// A column's text alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Align {
@@ -560,17 +579,79 @@ fn draw_grid_tools(ui: &mut egui::Ui, st: &mut State) {
     });
 }
 
+/// Turn a drag in screen pixels into a new size in millimetres, clamped to `min_mm..=max_mm`.
+/// A non-finite current value starts from `min_mm`; a non-finite drag delta changes nothing.
+fn drag_adjusted_mm(current_mm: f64, delta_px: f32, min_mm: f64, max_mm: f64) -> f64 {
+    let base = if current_mm.is_finite() { current_mm } else { min_mm };
+    let delta_mm = if delta_px.is_finite() { f64::from(delta_px) / f64::from(GRID_PX_PER_MM) } else { 0.0 };
+    (base + delta_mm).clamp(min_mm, max_mm)
+}
+
+/// A column width (mm) after dragging its right-edge handle by `delta_px` screen pixels.
+fn drag_column_width(current_mm: f64, delta_px: f32) -> f64 {
+    drag_adjusted_mm(current_mm, delta_px, MIN_COL_WIDTH_MM, MAX_COL_WIDTH_MM)
+}
+
+/// The shared row height (mm) after dragging a row number by `delta_px` screen pixels.
+fn drag_row_height(current_mm: f64, delta_px: f32) -> f64 {
+    drag_adjusted_mm(current_mm, delta_px, MIN_ROW_HEIGHT_MM, MAX_ROW_HEIGHT_MM)
+}
+
+/// On-screen width of a grid cell for a column width in millimetres.
+fn col_cell_width_px(width_mm: f64) -> f32 {
+    let mm = if width_mm.is_finite() { width_mm } else { 20.0 } as f32;
+    (mm * GRID_PX_PER_MM).clamp(GRID_MIN_COL_PX, GRID_MAX_COL_PX)
+}
+
+/// On-screen height of a grid row for the shared row height in millimetres.
+fn row_cell_height_px(row_height_mm: f64) -> f32 {
+    let mm = if row_height_mm.is_finite() { row_height_mm } else { 8.0 } as f32;
+    (mm * GRID_PX_PER_MM).clamp(GRID_MIN_ROW_PX, GRID_MAX_ROW_PX)
+}
+
 fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
     egui::ScrollArea::both().id_salt("bomtable_grid").max_height(240.0).auto_shrink([false, false]).show(ui, |ui| {
+        let tokens = Tokens::get();
+        let row_h = row_cell_height_px(st.row_height);
+        let mut col_handles: Vec<(usize, egui::Rect)> = Vec::new();
         egui::Grid::new("bomtable_grid_cells").spacing([4.0, 4.0]).show(ui, |ui| {
             let cols = st.cols();
+            // Column-number header row: the right edge of each header cell is a drag handle.
+            ui.add_sized([ROW_NUMBER_W, GRID_HEADER_H], egui::Label::new(""));
+            for c in 0..cols {
+                let w = col_cell_width_px(st.col_widths.get(c).copied().unwrap_or(20.0));
+                let label = format!("{} {}", crate::tl!("Column"), c + 1);
+                let resp = ui.add_sized([w, GRID_HEADER_H], egui::Label::new(RichText::new(label).strong()).truncate());
+                let r = resp.rect;
+                // The boundary sits in the middle of the 4 px gap between the cells.
+                let x = r.right() + 2.0;
+                let hit =
+                    egui::Rect::from_min_max(egui::pos2(x - COL_RESIZE_HIT_PX / 2.0, r.top()), egui::pos2(x + COL_RESIZE_HIT_PX / 2.0, r.bottom()));
+                col_handles.push((c, hit));
+            }
+            ui.end_row();
             for r in 0..st.data.len() {
-                ui.label(RichText::new(format!("{}", r + 1)).weak());
+                // The row number is the row height drag handle.
+                let num = ui.allocate_response(egui::vec2(ROW_NUMBER_W, row_h), egui::Sense::drag());
+                ui.painter().text(
+                    num.rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{}", r + 1),
+                    egui::FontId::proportional(13.0),
+                    tokens.text_dim,
+                );
+                let num = num.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(crate::tl!("Drag to change the row height"));
+                if num.dragged() {
+                    st.row_height = drag_row_height(st.row_height, num.drag_delta().y);
+                }
+                if num.hovered() || num.dragged() {
+                    ui.painter().rect_stroke(num.rect.shrink(1.0), 2.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
+                }
                 for c in 0..cols {
-                    let w = (st.col_widths.get(c).copied().unwrap_or(20.0) * 4.0).clamp(56.0, 240.0) as f32;
+                    let w = col_cell_width_px(st.col_widths.get(c).copied().unwrap_or(20.0));
                     let name = format!("{} {} · {} {}", crate::tl!("Row"), r + 1, crate::tl!("Column"), c + 1);
                     let resp = ui
-                        .add_sized([w, 20.0], egui::TextEdit::singleline(&mut st.data[r][c]).id(ui.make_persistent_id(("bomtable_cell", r, c))))
+                        .add_sized([w, row_h], egui::TextEdit::singleline(&mut st.data[r][c]).id(ui.make_persistent_id(("bomtable_cell", r, c))))
                         .accessible_name(name);
                     if resp.has_focus() {
                         st.focus = Some((r, c));
@@ -582,6 +663,29 @@ fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
                 ui.end_row();
             }
         });
+        // Register the column handles after the header labels so they sit on top of them.
+        for (c, hit) in col_handles {
+            if c >= st.col_widths.len() {
+                continue;
+            }
+            let resp = ui
+                .interact(hit, ui.make_persistent_id(("bomtable_col_resize", c)), egui::Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                .on_hover_text(crate::tl!("Drag to change the column width"));
+            if resp.dragged() {
+                st.col_widths[c] = drag_column_width(st.col_widths[c], resp.drag_delta().x);
+            }
+            let x = hit.center().x;
+            let color = if resp.dragged() {
+                tokens.accent
+            } else if resp.hovered() {
+                tokens.icon_accent
+            } else {
+                tokens.border
+            };
+            let width = if resp.dragged() || resp.hovered() { 2.0 } else { 1.0 };
+            ui.painter().line_segment([egui::pos2(x, hit.top()), egui::pos2(x, hit.bottom())], egui::Stroke::new(width, color));
+        }
     });
 }
 
@@ -622,6 +726,9 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             draw_column_settings(ui, &mut st);
             ui.separator();
             draw_grid_tools(ui, &mut st);
+            ui.label(
+                RichText::new(crate::tl!("Drag a column header's right edge to resize the column, or a row number to change the row height")).weak(),
+            );
             draw_grid(ui, &mut st);
             ui.separator();
             if let Some(err) = &st.error {
@@ -976,5 +1083,114 @@ mod tests {
         assert_eq!(crate::i18n::tr("ko", "Insert into Drawing"), "도면에 넣기");
         assert_eq!(crate::i18n::tr("ko", "Pick Point on Canvas"), "캔버스에서 위치 찍기");
         assert_eq!(crate::i18n::tr("ko", "Auto-Fill Part Numbers (1, 2, 3...)"), "품번 자동 채우기 (1, 2, 3...)");
+        assert_eq!(crate::i18n::tr("ko", "Drag to change the column width"), "드래그해서 열 너비 조절");
+        assert_eq!(crate::i18n::tr("ko", "Drag to change the row height"), "드래그해서 행 높이 조절");
+        assert_eq!(
+            crate::i18n::tr("ko", "Drag a column header's right edge to resize the column, or a row number to change the row height"),
+            "열 머리글의 오른쪽 경계를 드래그하면 열 너비가, 행 번호를 위아래로 드래그하면 행 높이가 바뀝니다"
+        );
+    }
+
+    #[test]
+    fn drag_deltas_change_column_width_and_row_height_in_millimetres() {
+        // 4 screen pixels per millimetre: a 40 px drag is +10 mm.
+        assert_eq!(drag_column_width(30.0, 40.0), 40.0);
+        assert_eq!(drag_column_width(30.0, -20.0), 25.0);
+        assert_eq!(drag_row_height(8.0, 16.0), 12.0);
+        assert_eq!(drag_row_height(8.0, -8.0), 6.0);
+        // A zero drag leaves the value as it was.
+        assert_eq!(drag_column_width(30.0, 0.0), 30.0);
+        assert_eq!(drag_row_height(8.0, 0.0), 8.0);
+        // Clamps at the allowed limits.
+        assert_eq!(drag_column_width(4.0, 0.0), MIN_COL_WIDTH_MM);
+        assert_eq!(drag_column_width(10.0, -1000.0), MIN_COL_WIDTH_MM);
+        assert_eq!(drag_column_width(499.0, 400.0), MAX_COL_WIDTH_MM);
+        assert_eq!(drag_row_height(1.0, 0.0), MIN_ROW_HEIGHT_MM);
+        assert_eq!(drag_row_height(5.0, -1000.0), MIN_ROW_HEIGHT_MM);
+        assert_eq!(drag_row_height(199.0, 400.0), MAX_ROW_HEIGHT_MM);
+        // A large drag does not overshoot the limits.
+        assert_eq!(drag_column_width(30.0, 1.0e9), MAX_COL_WIDTH_MM);
+        assert_eq!(drag_row_height(8.0, -1.0e9), MIN_ROW_HEIGHT_MM);
+        // NaN and infinite inputs are guarded.
+        assert_eq!(drag_column_width(f64::NAN, 40.0), MIN_COL_WIDTH_MM + 10.0);
+        assert_eq!(drag_column_width(30.0, f32::NAN), 30.0);
+        assert_eq!(drag_column_width(30.0, f32::INFINITY), 30.0);
+        assert_eq!(drag_row_height(f64::INFINITY, 8.0), MIN_ROW_HEIGHT_MM + 2.0);
+        assert_eq!(drag_row_height(8.0, f32::NEG_INFINITY), 8.0);
+    }
+
+    #[test]
+    fn grid_cells_follow_the_column_width_and_row_height_in_pixels() {
+        assert_eq!(col_cell_width_px(15.0), 60.0);
+        assert_eq!(col_cell_width_px(45.0), 180.0);
+        assert_eq!(col_cell_width_px(1.0), GRID_MIN_COL_PX, "a tiny width stays clickable");
+        assert_eq!(col_cell_width_px(1000.0), GRID_MAX_COL_PX);
+        assert_eq!(col_cell_width_px(f64::NAN), 80.0, "fallback width");
+        assert_eq!(row_cell_height_px(5.0), 20.0);
+        assert_eq!(row_cell_height_px(1.0), GRID_MIN_ROW_PX);
+        assert_eq!(row_cell_height_px(1000.0), GRID_MAX_ROW_PX);
+        assert_eq!(row_cell_height_px(f64::NAN), 32.0, "fallback height");
+    }
+
+    #[test]
+    fn dragging_a_column_edge_and_a_row_number_resizes_the_grid() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut st = default_state(1, None, Some(&Drawing::default()));
+        st.text_height = 2.5;
+        st.row_height = 8.0;
+        apply_bom_template(&mut st);
+        assert_eq!(st.col_widths[0], 15.0);
+        let frame = |st: &mut State, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| draw_grid(ui, st));
+            out.textures_delta.clear();
+            out
+        };
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Two settling frames so the scroll area and grid have their final layout.
+        let _ = frame(&mut st, Vec::new());
+        let out = frame(&mut st, Vec::new());
+        // The column handles are the vertical lines painted on the header row's column edges.
+        let mut edges: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::LineSegment { points, .. } if (points[0].x - points[1].x).abs() < 0.01 && (points[0].y - points[1].y).abs() > 10.0 => {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .collect();
+        edges.sort_by(f32::total_cmp);
+        assert_eq!(edges.len(), 6, "one drag handle on each column's right edge");
+        // Drag column 1's handle 40 px to the right: 10 mm wider.
+        let edge = egui::pos2(edges[0], GRID_HEADER_H / 2.0);
+        let before = st.col_widths[0];
+        let _ = frame(&mut st, vec![egui::Event::PointerMoved(edge)]);
+        let _ = frame(&mut st, vec![button(edge, true)]);
+        let moved = edge + egui::vec2(40.0, 0.0);
+        let _ = frame(&mut st, vec![egui::Event::PointerMoved(moved)]);
+        let _ = frame(&mut st, vec![button(moved, false)]);
+        assert!((st.col_widths[0] - (before + 10.0)).abs() < 0.01, "a 40 px drag widens column 1 by 10 mm, got {}", st.col_widths[0]);
+        assert_eq!(st.col_widths[1], 45.0, "the other columns are left alone");
+
+        // Drag row 1's number 16 px down: the shared row height grows by 4 mm.
+        let row_number_x = edges[0] - (ROW_NUMBER_W + 4.0 + col_cell_width_px(before) + 2.0) + ROW_NUMBER_W / 2.0;
+        let row_h = row_cell_height_px(st.row_height);
+        let num = egui::pos2(row_number_x, GRID_HEADER_H + 4.0 + row_h / 2.0);
+        let before = st.row_height;
+        let _ = frame(&mut st, vec![egui::Event::PointerMoved(num)]);
+        let _ = frame(&mut st, vec![button(num, true)]);
+        let moved = num + egui::vec2(0.0, 16.0);
+        let _ = frame(&mut st, vec![egui::Event::PointerMoved(moved)]);
+        let _ = frame(&mut st, vec![button(moved, false)]);
+        assert!((st.row_height - (before + 4.0)).abs() < 0.01, "a 16 px downward drag makes the rows 4 mm taller, got {}", st.row_height);
     }
 }
