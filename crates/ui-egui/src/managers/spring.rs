@@ -204,9 +204,14 @@ fn entity_count(app: &CadApp) -> usize {
         .unwrap_or(0)
 }
 
-/// Open the Compression Spring dialog afresh.
+/// Open the Compression Spring dialog afresh. Any interactive placement still running (from a
+/// previous "Pick Point on Canvas" or another command such as SHEETMETAL) is cancelled so its
+/// canvas preview cannot stay behind the dialog.
 pub(super) fn open(app: &mut CadApp) {
     SPRING_GEN.fetch_add(1, Ordering::Relaxed);
+    if app.session.running.is_some() {
+        app.session.cancel();
+    }
     app.ui.dialog = Some("spring".into());
 }
 
@@ -362,7 +367,12 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
         st.free_length = l;
     }
     ui.checkbox(&mut st.ground_ends, crate::i18n::t("Ground ends"))
-        .on_hover_text(crate::i18n::t("Flatten the end coils (ground ends: Hs = Nt·d shown alongside)"));
+        .on_hover_text(crate::i18n::t("Flatten the end coils (ground ends: theoretical Hs = Nt·d; calculated and drawn conservatively as (Nt+1)·d)"));
+    if st.ground_ends {
+        let ground = st.n_total * st.d;
+        let conservative = (st.n_total + 1.0) * st.d;
+        ui.label(RichText::new(format!("연마 기준 Hs = Nt·d = {} mm · 계산·표시는 보수적 (Nt+1)·d = {} mm", fmt(ground), fmt(conservative))).weak());
+    }
 
     ui.separator();
 
@@ -458,7 +468,7 @@ fn verdict_badge(ui: &mut egui::Ui, v: Verdict) {
     ui.label(RichText::new(format!(" {} ", v.label())).strong().color(egui::Color32::WHITE).background_color(verdict_color(v)));
 }
 
-fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>) {
+fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>, max_height: f32) {
     let tokens = Tokens::get();
     match res {
         Err(e) => {
@@ -481,7 +491,13 @@ fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>) {
                 );
             });
             ui.label(RichText::new(crate::i18n::t("Results")).strong());
-            egui::ScrollArea::vertical().id_salt("spring_results").max_height(250.0).auto_shrink([false, true]).show(ui, |ui| {
+            // Quantise the list height to whole rows (monospace line ~15 px + 3 px spacing) so
+            // the scroll area does not cut a row in half.
+            let row_pitch = 20.0_f32;
+            let raw = (max_height * 0.42).clamp(120.0, 320.0);
+            let rows = ((raw / row_pitch).floor() as usize).max(4);
+            let list_h = rows as f32 * row_pitch + 8.0;
+            egui::ScrollArea::vertical().id_salt("spring_results").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                 egui::Grid::new("spring_results_grid").num_columns(3).striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
                     for row in &res.rows {
                         ui.label(RichText::new(row.symbol.as_str()).monospace());
@@ -511,7 +527,8 @@ fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>) {
             });
             ui.add_space(4.0);
             ui.label(RichText::new(crate::i18n::t("Design checks")).strong());
-            egui::ScrollArea::vertical().id_salt("spring_checks").max_height(170.0).auto_shrink([false, true]).show(ui, |ui| {
+            let checks_h = (max_height * 0.22).clamp(80.0, 180.0);
+            egui::ScrollArea::vertical().id_salt("spring_checks").max_height(checks_h).auto_shrink([false, true]).show(ui, |ui| {
                 for c in &res.checks {
                     ui.horizontal_wrapped(|ui| {
                         verdict_badge(ui, c.verdict);
@@ -532,12 +549,15 @@ fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>) {
 
 /// Paint the spring side view (silhouette, slanted coils, centre line, L / Hs dimension helpers
 /// and their labels), fitted to the drawing's preview bounds.
-fn draw_preview(ui: &mut egui::Ui, res: &SpringResult) {
+fn draw_preview(ui: &mut egui::Ui, res: &SpringResult, max_h: f32) {
     let tokens = Tokens::get();
     let avail = ui.available_size();
-    let size = egui::vec2(avail.x.max(360.0), avail.y.clamp(400.0, 700.0));
+    let h = avail.y.min(max_h).clamp(200.0, 640.0);
+    let size = egui::vec2(avail.x.max(300.0), h);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter_at(rect);
+    // Strictly clip to the preview rect (intersected with the dialog's clip rect) so no stroke
+    // or label can leak outside the preview box.
+    let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, tokens.field);
     painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
 
@@ -578,6 +598,18 @@ fn draw_preview(ui: &mut egui::Ui, res: &SpringResult) {
 // The dialog
 // ---------------------------------------------------------------------------------------------
 
+/// Usable dialog size limits for the current screen: the window is capped to the content rect
+/// minus a small margin so its title bar and bottom action bar always stay fully visible (even
+/// on a standard Windows desktop with the taskbar).
+fn window_limits(ctx: &egui::Context) -> (egui::Rect, egui::Vec2) {
+    let screen = ctx.content_rect();
+    let constrain = screen.shrink(8.0);
+    // egui measures the outer window a little larger than the requested size (frame margin and
+    // title bar); leave a 40 px cushion on top of the 8 px margin so the outer rect still fits.
+    let max_size = egui::vec2((constrain.width() - 40.0).max(480.0), (constrain.height() - 40.0).max(320.0));
+    (constrain, max_size)
+}
+
 /// The Compression Spring dialog.
 pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let uid = drawing_uid(app);
@@ -593,16 +625,23 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut pick_clicked = false;
     let mut close_clicked = false;
 
+    let (constrain, max_size) = window_limits(ctx);
+    let default_size = egui::vec2(1120.0_f32.min(max_size.x), 720.0_f32.min(max_size.y));
+    // Height left for the dialog body once the title bar and bottom action bar are placed.
+    let body_max_h = (max_size.y - 150.0).max(220.0);
+
     egui::Window::new(crate::i18n::t("Compression Spring"))
         .id(egui::Id::unique("spring_window"))
         .open(open)
         .collapsible(false)
         .resizable(true)
-        .default_size(egui::vec2(1120.0, 720.0))
+        .default_size(default_size)
+        .max_size(max_size)
+        .constrain_to(constrain)
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .default_pos(constrain.center())
         .show(ctx, |ui| {
-            ui.set_min_width(1020.0);
+            ui.set_min_width(1020.0_f32.min(max_size.x - 24.0));
             // Default compression lengths follow the geometry while auto mode is on.
             if st.auto_stages
                 && let Some(def) = default_stage_lengths(st.d, st.n_total, st.free_length)
@@ -615,17 +654,19 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(480.0);
-                    draw_inputs(ui, &mut st);
-                    let res = compute(&st.input());
-                    ui.separator();
-                    draw_results(ui, &res);
-                    computed = Some(res);
+                    egui::ScrollArea::vertical().id_salt("spring_left").max_height(body_max_h).auto_shrink([false, true]).show(ui, |ui| {
+                        draw_inputs(ui, &mut st);
+                        let res = compute(&st.input());
+                        ui.separator();
+                        draw_results(ui, &res, body_max_h);
+                        computed = Some(res);
+                    });
                 });
                 ui.separator();
                 ui.vertical(|ui| {
                     ui.label(RichText::new(crate::i18n::t("Spring Preview")).strong());
                     match computed.as_ref() {
-                        Some(Ok(res)) => draw_preview(ui, res),
+                        Some(Ok(res)) => draw_preview(ui, res, body_max_h),
                         Some(Err(e)) => {
                             ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
                         }

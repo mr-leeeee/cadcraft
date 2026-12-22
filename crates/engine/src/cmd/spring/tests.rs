@@ -312,7 +312,14 @@ fn drawing_has_silhouette_coils_centerline_dimensions_and_table() {
     assert_eq!(draw.centerlines.len(), 1, "one centre axis");
     assert_eq!(draw.labels.len(), 2, "L and Hs dimension labels");
     assert!(draw.labels.iter().any(|l| l.text == "L=80"));
-    assert!(draw.labels.iter().any(|l| l.text == "Hs=26"));
+    // Ground ends are on by default: the drawn Hs is the conservative (Nt+1)·d = 26 value and
+    // shows the ground Nt·d = 24 value beside it so the drawn number matches the checked state.
+    assert!(draw.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"), "labels: {:?}", draw.labels);
+    assert!(
+        res.rows.iter().any(|r| r.symbol == "Hs" && r.label.contains("보수적") && r.text.contains("연마 Nt·d = 24")),
+        "Hs row states the conservative basis"
+    );
+    assert!(res.notes.iter().any(|n| n.contains("보수적") && n.contains("Nt·d")), "notes explain the solid-height basis");
     assert!(draw.table.len() >= 10, "summary text block lines: {}", draw.table.len());
     assert!(draw.table[0].text.contains("KS B 2402"), "{}", draw.table[0].text);
     assert!(draw.table.iter().any(|t| t.text.contains("종합 판정: OK")), "overall verdict in table");
@@ -330,6 +337,29 @@ fn drawing_has_silhouette_coils_centerline_dimensions_and_table() {
     assert!(draw.table.iter().all(|t| t.height > 0.0));
     // The table sits above the bottom of the spring (block stays near the spring height).
     assert!(draw.table.last().unwrap().at.y > 0.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ground-ends consistency
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn ground_ends_flag_changes_the_drawn_hs_label_and_keeps_the_conservative_value() {
+    let ground = compute(&default_input()).unwrap();
+    assert!(ground.ground_ends);
+    close(ground.solid_height, 26.0, 1e-9, "conservative Hs = (Nt+1)·d");
+    close(ground.solid_height_ground, 24.0, 1e-9, "ground Hs = Nt·d");
+    assert!(ground.drawing.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"));
+    assert!(ground.drawing.table.iter().any(|t| t.text.contains("Hs=26") && t.text.contains("보수적") && t.text.contains("24")));
+
+    let mut plain_inp = default_input();
+    plain_inp.ground_ends = false;
+    let plain = compute(&plain_inp).unwrap();
+    assert!(!plain.ground_ends);
+    // The solid-height calculation is unchanged; only the displayed ground value is left out.
+    close(plain.solid_height, 26.0, 1e-9, "Hs unchanged without ground ends");
+    assert!(plain.drawing.labels.iter().any(|l| l.text == "Hs=26"), "labels: {:?}", plain.drawing.labels);
+    assert!(!plain.drawing.labels.iter().any(|l| l.text.contains("연마")));
 }
 
 // ---------------------------------------------------------------------------------------------

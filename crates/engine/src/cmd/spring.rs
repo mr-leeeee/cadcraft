@@ -574,6 +574,10 @@ pub fn compute(inp: &SpringInput) -> std::result::Result<SpringResult, String> {
     let na = inp.n_active;
     let nt = inp.n_total;
     let l = inp.free_length;
+    // Solid height: the calculation and primary display use the conservative (Nt+1)·d value
+    // (the verified reference convention). For ground (flattened) ends the theoretical solid
+    // height is Nt·d; it is carried alongside as `solid_height_ground` whenever `ground_ends`
+    // is set, so the checked state and the shown values always agree.
     let solid = (nt + 1.0) * d;
     let solid_ground = nt * d;
     if l <= solid {
@@ -716,7 +720,7 @@ pub fn compute(inp: &SpringInput) -> std::result::Result<SpringResult, String> {
     let notes = vec![
         "허용응력은 재질 프리셋의 σb에 정적 0.45 / 동적·반복 0.30을 적용한 참고값입니다. 실제 설계에서는 재료 규격·열처리·사용 조건을 확인하세요."
             .into(),
-        "밀착장 Hs는 (Nt+1)·d 기준이며, 연마(ground) 끝단 기준 Nt·d를 함께 표시합니다.".into(),
+        "밀착장 Hs는 보수적으로 (Nt+1)·d 기준으로 계산·표시하며, 양단 연마(ground) 시 이론 밀착장은 Nt·d입니다(참고값을 함께 표시).".into(),
         "하중 공차는 ±5%입니다. τ는 Wahl 응력수정계수 K를 적용한 비틀림 전단응력입니다.".into(),
     ];
 
@@ -852,7 +856,7 @@ fn build_rows(
         row("Na", "유효권수 Na", format_number(n_active)),
         row("Nt", "총권수 Nt", format_number(n_total)),
         row("L", "자유장 L", format!("{} mm", format_number(free_length))),
-        row("Hs", "밀착장 Hs", format!("{} mm  (연마 Nt·d = {} mm)", format_number(solid), format_number(solid_ground))),
+        row("Hs", "밀착장 Hs (보수적 (Nt+1)·d)", format!("{} mm  (연마 Nt·d = {} mm)", format_number(solid), format_number(solid_ground))),
         row("p", "피치 p", format!("{} mm  (L/Na = {} mm)", format_number(pitch), format_number(pitch_simple))),
         row("C", "스프링 지수 C", format!("{}  (권장 4~22)", format_number(index))),
         row("K", "Wahl 응력수정계수 K", format_number(wahl_k)),
@@ -983,7 +987,11 @@ fn build_drawing(res: &SpringResult) -> SpringDrawing {
     outline.push(vec![Vec2::new(x_h, 0.0), Vec2::new(x_h, hs)]);
     outline.push(vec![Vec2::new(x_h - 0.7, -0.7), Vec2::new(x_h + 0.7, 0.7)]);
     outline.push(vec![Vec2::new(x_h - 0.7, hs - 0.7), Vec2::new(x_h + 0.7, hs + 0.7)]);
-    let hs_text = format!("Hs={}", format_number(hs));
+    let hs_text = if res.ground_ends {
+        format!("Hs={} (연마 {})", format_number(hs), format_number(res.solid_height_ground))
+    } else {
+        format!("Hs={}", format_number(hs))
+    };
     let w_hs = text_width(&hs_text, text_h);
     labels.push(SpringText { at: Vec2::new(x_h + 0.8, hs * 0.5 - text_h * 0.4), text: hs_text, height: text_h });
 
@@ -1006,7 +1014,7 @@ fn build_drawing(res: &SpringResult) -> SpringDrawing {
     line(format!("유효권수 Na={}  총권수 Nt={}  자유장 L={}", format_number(res.n_active), format_number(res.n_total), format_number(l)), text_h);
     line(
         format!(
-            "밀착장 Hs={} (연마 Nt·d={})  피치 p={} (L/Na={})",
+            "밀착장 Hs={} (보수적 (Nt+1)·d; 연마 Nt·d={})  피치 p={} (L/Na={})",
             format_number(hs),
             format_number(res.solid_height_ground),
             format_number(res.pitch),

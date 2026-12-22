@@ -41,6 +41,8 @@ pub const LAYER_OUTLINE: &str = "SM_OUTLINE";
 pub const LAYER_BEND: &str = "SM_BEND";
 /// Title and dimension label layer (yellow).
 pub const LAYER_TEXT: &str = "SM_TEXT";
+/// Automatic mark-out dimension and table line layer (green).
+pub const LAYER_DIM: &str = "SM_DIM";
 
 /// The division counts the dialog offers for round shapes.
 pub const DIVISION_CHOICES: [u32; 3] = [12, 24, 36];
@@ -272,7 +274,8 @@ impl ShapeInput {
         }
     }
 
-    /// The flat pattern (pure calculation, with input validation).
+    /// The flat pattern (pure calculation, with input validation) including the automatic
+    /// mark-out dimensions and coordinate table.
     pub fn compute(&self) -> std::result::Result<Pattern2D, String> {
         match self {
             ShapeInput::Elbow(i) => i.compute(),
@@ -285,6 +288,14 @@ impl ShapeInput {
             ShapeInput::SlopedHopper(i) => i.compute(),
             ShapeInput::PipeInsert(i) => i.compute(),
         }
+    }
+
+    /// The flat pattern with or without the automatic mark-out dimensions and coordinate table
+    /// (`include_dims`, default `true`). Without them the pattern is the plain geometry and
+    /// labels, and the bounds shrink to the geometry and title labels.
+    pub fn compute_opts(&self, include_dims: bool) -> std::result::Result<Pattern2D, String> {
+        let pat = self.compute()?;
+        Ok(if include_dims { pat } else { pat.without_dims() })
     }
 }
 
@@ -396,6 +407,34 @@ impl Bounds2 {
     }
 }
 
+/// Estimated text width in millimetres of left-aligned CAD text of height `height`
+/// (ASCII glyphs about 0.62 of the height, CJK glyphs about 1.0).
+pub fn text_width(text: &str, height: f64) -> f64 {
+    text.chars().map(|c| if c.is_ascii() { 0.62 } else { 1.0 }).sum::<f64>() * height
+}
+
+/// A mark-out coordinate table placed beside the flat pattern (drawing only; the preview
+/// stays uncluttered without it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimTable {
+    /// Top-left corner.
+    pub origin: Vec2,
+    /// Cell text height (mm).
+    pub text_height: f64,
+    /// Row height (mm).
+    pub row_height: f64,
+    /// Column widths (mm).
+    pub col_widths: Vec<f64>,
+    /// Table rows; the first row is the header.
+    pub rows: Vec<Vec<String>>,
+    /// Grid rule lines (drawn on `SM_DIM`).
+    pub lines: Vec<BendLine>,
+    /// Cell texts (drawn on `SM_TEXT`).
+    pub labels: Vec<Label2D>,
+    /// Bounds of the table.
+    pub bounds: Bounds2,
+}
+
 /// The complete 2D flat pattern of one shape.
 #[derive(Clone, Debug)]
 pub struct Pattern2D {
@@ -405,14 +444,29 @@ pub struct Pattern2D {
     pub outline: Vec<OutlinePrim>,
     /// Bend, division and triangulation lines.
     pub bend_lines: Vec<BendLine>,
-    /// Title and dimension labels.
+    /// Title and piece labels.
     pub labels: Vec<Label2D>,
+    /// Automatic mark-out dimension lines: extension lines, dimension lines, ticks and angle
+    /// arcs (drawn on `SM_DIM`; shown in the preview too).
+    pub dim_lines: Vec<BendLine>,
+    /// Automatic dimension labels: overall length/height, pitch and station numbers
+    /// (drawn on `SM_TEXT`; shown in the preview).
+    pub dim_labels: Vec<Label2D>,
+    /// Dense per-station ordinate height labels (drawn on `SM_TEXT`; drawing only — left out
+    /// of the preview so it stays readable).
+    pub ordinate_labels: Vec<Label2D>,
+    /// Mark-out coordinate tables placed beside the pattern (drawn on `SM_DIM` / `SM_TEXT`;
+    /// drawing only).
+    pub tables: Vec<DimTable>,
     /// Dimension summary rows (the dialog's results table).
     pub summary_rows: Vec<SummaryRow>,
     /// Remarks such as empirical thickness notes.
     pub notes: Vec<String>,
-    /// Bounding box of the geometry and labels.
+    /// Bounding box of everything: geometry, labels, dimensions and tables.
     pub bounds: Bounds2,
+    /// Bounding box the preview fits: geometry, labels and dimensions without the dense
+    /// ordinate labels and tables.
+    pub preview_bounds: Bounds2,
 }
 
 impl Pattern2D {
@@ -424,8 +478,30 @@ impl Pattern2D {
             OutlinePrim::Arc { center, radius, start, end } => ok(*center) && radius.is_finite() && start.is_finite() && end.is_finite(),
         });
         let bends_ok = self.bend_lines.iter().all(|b| b.points.iter().all(|p| ok(*p)));
-        let labels_ok = self.labels.iter().all(|l| ok(l.at) && l.height.is_finite());
-        if outline_ok && bends_ok && labels_ok && ok(self.bounds.min) && ok(self.bounds.max) {
+        let lines_ok = self.dim_lines.iter().all(|b| b.points.iter().all(|p| ok(*p)));
+        let labels_ok = self
+            .labels
+            .iter()
+            .chain(self.dim_labels.iter())
+            .chain(self.ordinate_labels.iter())
+            .all(|l| ok(l.at) && l.height.is_finite() && l.rotation.is_finite());
+        let tables_ok = self.tables.iter().all(|t| {
+            ok(t.origin)
+                && ok(t.bounds.min)
+                && ok(t.bounds.max)
+                && t.lines.iter().all(|b| b.points.iter().all(|p| ok(*p)))
+                && t.labels.iter().all(|l| ok(l.at) && l.height.is_finite())
+        });
+        if outline_ok
+            && bends_ok
+            && lines_ok
+            && labels_ok
+            && tables_ok
+            && ok(self.bounds.min)
+            && ok(self.bounds.max)
+            && ok(self.preview_bounds.min)
+            && ok(self.preview_bounds.max)
+        {
             Ok(())
         } else {
             Err("계산 결과에 유효하지 않은 수치가 있습니다 (입력값을 확인하세요)".into())
@@ -436,10 +512,38 @@ impl Pattern2D {
     pub fn row(&self, symbol: &str) -> Option<f64> {
         self.summary_rows.iter().find(|r| r.symbol == symbol).map(|r| r.value)
     }
+
+    /// The same pattern without the automatic mark-out dimensions and coordinate table;
+    /// the bounds shrink to the geometry and title labels.
+    pub fn without_dims(mut self) -> Self {
+        self.dim_lines.clear();
+        self.dim_labels.clear();
+        self.ordinate_labels.clear();
+        self.tables.clear();
+        let mut acc = Bounds::new();
+        add_outline_bounds(&mut acc, &self.outline);
+        for b in &self.bend_lines {
+            for p in &b.points {
+                acc.add(*p);
+            }
+        }
+        let geo = acc.bounds();
+        let mut base = Bounds::new();
+        if let Some(g) = geo {
+            add_bounds(&mut base, g);
+        }
+        for l in &self.labels {
+            add_label_bounds(&mut base, l);
+        }
+        let bounds = base.bounds().or(geo).unwrap_or(self.bounds);
+        self.bounds = bounds;
+        self.preview_bounds = bounds;
+        self
+    }
 }
 
-/// Builder for a pattern: outline, bend lines, labels, rows and notes; [`Builder::finish`]
-/// computes the bounds and the label text height.
+/// Builder for a pattern: outline, bend lines, labels, dimensions, tables, rows and notes;
+/// [`Builder::finish`] computes the bounds and the label text height.
 struct Builder {
     title: String,
     outline: Vec<OutlinePrim>,
@@ -447,11 +551,26 @@ struct Builder {
     labels: Vec<Label2D>,
     rows: Vec<SummaryRow>,
     notes: Vec<String>,
+    dim_lines: Vec<BendLine>,
+    dim_labels: Vec<Label2D>,
+    ordinate_labels: Vec<Label2D>,
+    table_specs: Vec<Vec<Vec<String>>>,
 }
 
 impl Builder {
     fn new(title: &str) -> Self {
-        Builder { title: title.into(), outline: Vec::new(), bend_lines: Vec::new(), labels: Vec::new(), rows: Vec::new(), notes: Vec::new() }
+        Builder {
+            title: title.into(),
+            outline: Vec::new(),
+            bend_lines: Vec::new(),
+            labels: Vec::new(),
+            rows: Vec::new(),
+            notes: Vec::new(),
+            dim_lines: Vec::new(),
+            dim_labels: Vec::new(),
+            ordinate_labels: Vec::new(),
+            table_specs: Vec::new(),
+        }
     }
 
     fn polyline(&mut self, points: Vec<Vec2>, closed: bool) {
@@ -478,49 +597,190 @@ impl Builder {
         self.notes.push(text.into());
     }
 
-    /// Compute the geometry bounds, set the label height from the drawing size and extend the
-    /// bounds to cover the labels.
-    fn finish(mut self) -> std::result::Result<Pattern2D, String> {
-        let mut bb = Bounds::new();
-        for o in &self.outline {
-            match o {
-                OutlinePrim::Polyline { points, .. } => {
-                    for p in points {
-                        bb.add(*p);
-                    }
-                }
-                OutlinePrim::Arc { center, radius, start, end } => bb.add_arc(*center, *radius, *start, *end),
-            }
+    /// A dimension / mark-out line segment (drawn on `SM_DIM`).
+    fn dim_seg(&mut self, a: Vec2, b: Vec2) {
+        self.dim_lines.push(BendLine { points: vec![a, b] });
+    }
+
+    /// A dimension / mark-out polyline (an angle arc, a table rule).
+    fn dim_poly(&mut self, points: Vec<Vec2>) {
+        if points.len() >= 2 {
+            self.dim_lines.push(BendLine { points });
         }
+    }
+
+    /// A dimension label shown in the preview as well (text height 0 → the pattern text height).
+    fn dim_label(&mut self, at: Vec2, text: impl Into<String>, height: f64) {
+        self.dim_labels.push(Label2D { at, text: text.into(), height, rotation: 0.0 });
+    }
+
+    /// A per-station ordinate height label (drawing only).
+    fn ordinate_label(&mut self, at: Vec2, text: impl Into<String>, height: f64, rotation: f64) {
+        self.ordinate_labels.push(Label2D { at, text: text.into(), height, rotation });
+    }
+
+    /// Queue a mark-out coordinate table (the first row is the header).
+    fn table(&mut self, rows: Vec<Vec<String>>) {
+        self.table_specs.push(rows);
+    }
+
+    /// The text height the finished pattern will use, from the geometry outline and bend
+    /// lines. Lets a shape space its dimension lines and labels before [`Builder::finish`].
+    fn text_height(&self) -> f64 {
+        let mut bb = Bounds::new();
+        add_outline_bounds(&mut bb, &self.outline);
         for b in &self.bend_lines {
             for p in &b.points {
                 bb.add(*p);
             }
         }
-        let bounds = bb.bounds().ok_or_else(|| "전개도가 비어 있습니다".to_string())?;
-        let text_h = (bounds.diagonal() * 0.022).clamp(1.0, 10.0);
-        for l in &mut self.labels {
+        let diag = bb.bounds().map_or(100.0, |b| b.diagonal());
+        (diag * 0.022).clamp(1.0, 10.0)
+    }
+
+    /// Compute the geometry bounds, set the label height from the drawing size, build the
+    /// mark-out tables and the preview/full bounds.
+    fn finish(mut self) -> std::result::Result<Pattern2D, String> {
+        let mut bb = Bounds::new();
+        add_outline_bounds(&mut bb, &self.outline);
+        for b in &self.bend_lines {
+            for p in &b.points {
+                bb.add(*p);
+            }
+        }
+        let geo_bounds = bb.bounds().ok_or_else(|| "전개도가 비어 있습니다".to_string())?;
+        let text_h = (geo_bounds.diagonal() * 0.022).clamp(1.0, 10.0);
+        for l in self.labels.iter_mut().chain(self.dim_labels.iter_mut()).chain(self.ordinate_labels.iter_mut()) {
             if l.height <= 0.0 {
                 l.height = text_h;
             }
         }
-        let mut with_labels = bb;
+        // Base bounds: geometry and title labels.
+        let mut base = Bounds::new();
+        add_bounds(&mut base, geo_bounds);
         for l in &self.labels {
-            let w = l.text.chars().map(|c| if c.is_ascii() { 0.62 } else { 1.0 }).sum::<f64>() * l.height;
-            with_labels.add(l.at);
-            with_labels.add(l.at + Vec2::new(w, l.height));
+            add_label_bounds(&mut base, l);
         }
-        let bounds = with_labels.bounds().unwrap_or(bounds);
+        let base_bounds = base.bounds().unwrap_or(geo_bounds);
+        // Preview bounds add the dimension lines and labels (no dense ordinates or tables).
+        let mut preview = Bounds::new();
+        add_bounds(&mut preview, base_bounds);
+        for b in &self.dim_lines {
+            for p in &b.points {
+                preview.add(*p);
+            }
+        }
+        for l in &self.dim_labels {
+            add_label_bounds(&mut preview, l);
+        }
+        let preview_bounds = preview.bounds().unwrap_or(base_bounds);
+        // Full bounds add the ordinate labels and the tables placed to the right.
+        let mut full = Bounds::new();
+        add_bounds(&mut full, preview_bounds);
+        for l in &self.ordinate_labels {
+            add_label_bounds(&mut full, l);
+        }
+        let before_tables = full.bounds().unwrap_or(preview_bounds);
+        let mut tables = Vec::with_capacity(self.table_specs.len());
+        let mut x_cursor = before_tables.max.x + text_h * 1.6;
+        for rows in self.table_specs {
+            let table = build_table(&rows, x_cursor, geo_bounds.max.y, text_h);
+            x_cursor = table.bounds.max.x + text_h * 1.2;
+            add_bounds(&mut full, table.bounds);
+            tables.push(table);
+        }
+        let bounds = full.bounds().unwrap_or(base_bounds);
         Ok(Pattern2D {
             title: self.title,
             outline: self.outline,
             bend_lines: self.bend_lines,
             labels: self.labels,
+            dim_lines: self.dim_lines,
+            dim_labels: self.dim_labels,
+            ordinate_labels: self.ordinate_labels,
+            tables,
             summary_rows: self.rows,
             notes: self.notes,
             bounds,
+            preview_bounds,
         })
     }
+}
+
+fn add_outline_bounds(acc: &mut Bounds, outline: &[OutlinePrim]) {
+    for o in outline {
+        match o {
+            OutlinePrim::Polyline { points, .. } => {
+                for p in points {
+                    acc.add(*p);
+                }
+            }
+            OutlinePrim::Arc { center, radius, start, end } => acc.add_arc(*center, *radius, *start, *end),
+        }
+    }
+}
+
+fn add_bounds(acc: &mut Bounds, b: Bounds2) {
+    acc.add(b.min);
+    acc.add(b.max);
+}
+
+/// Extend `acc` to the rotated extent of a label (baseline direction and glyph height).
+fn add_label_bounds(acc: &mut Bounds, l: &Label2D) {
+    let w = text_width(&l.text, l.height);
+    let dir = Vec2::new(l.rotation.cos(), l.rotation.sin()) * w;
+    let up = Vec2::new(-l.rotation.sin(), l.rotation.cos()) * l.height;
+    acc.add(l.at);
+    acc.add(l.at + dir);
+    acc.add(l.at + up);
+    acc.add(l.at + dir + up);
+}
+
+/// Build one mark-out table with its top-left corner at `(x0, top_y)`.
+fn build_table(rows: &[Vec<String>], x0: f64, top_y: f64, text_h: f64) -> DimTable {
+    let cell_h = text_h * 0.82;
+    let row_h = text_h * 1.45;
+    let pad_x = text_h * 0.45;
+    let ncols = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+    let mut col_widths = vec![0.0_f64; ncols];
+    for row in rows {
+        for (c, cell) in row.iter().enumerate() {
+            if c < ncols {
+                col_widths[c] = col_widths[c].max(text_width(cell, cell_h));
+            }
+        }
+    }
+    for w in &mut col_widths {
+        *w = (*w + 2.0 * pad_x).max(text_h * 2.2);
+    }
+    let table_w: f64 = col_widths.iter().sum();
+    let table_h = row_h * rows.len() as f64;
+    let mut lines = Vec::new();
+    for r in 0..=rows.len() {
+        let y = top_y - r as f64 * row_h;
+        lines.push(BendLine { points: vec![Vec2::new(x0, y), Vec2::new(x0 + table_w, y)] });
+    }
+    let mut x = x0;
+    lines.push(BendLine { points: vec![Vec2::new(x, top_y), Vec2::new(x, top_y - table_h)] });
+    for w in &col_widths {
+        x += *w;
+        lines.push(BendLine { points: vec![Vec2::new(x, top_y), Vec2::new(x, top_y - table_h)] });
+    }
+    let mut labels = Vec::new();
+    for (r, row) in rows.iter().enumerate() {
+        let mut cx = x0;
+        let baseline = top_y - (r + 1) as f64 * row_h + (row_h - cell_h) * 0.5;
+        for (c, cell) in row.iter().enumerate() {
+            if !cell.is_empty() {
+                labels.push(Label2D { at: Vec2::new(cx + pad_x, baseline), text: cell.clone(), height: cell_h, rotation: 0.0 });
+            }
+            if c < col_widths.len() {
+                cx += col_widths[c];
+            }
+        }
+    }
+    let bounds = Bounds2 { min: Vec2::new(x0, top_y - table_h), max: Vec2::new(x0 + table_w, top_y) };
+    DimTable { origin: Vec2::new(x0, top_y), text_height: cell_h, row_height: row_h, col_widths, rows: rows.to_vec(), lines, labels, bounds }
 }
 
 /// Mutable bounding box accumulator.
@@ -553,6 +813,160 @@ impl Bounds {
     fn bounds(&self) -> Option<Bounds2> {
         self.any.then_some(Bounds2 { min: self.min, max: self.max })
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mark-out dimension helpers
+// ---------------------------------------------------------------------------------------------
+
+/// Architectural tick (45° slash) at `p` with half-length `t`.
+fn dim_tick(b: &mut Builder, p: Vec2, t: f64) {
+    b.dim_seg(p + Vec2::new(-t, -t), p + Vec2::new(t, t));
+}
+
+/// Horizontal dimension line from `x0` to `x1` at height `y`; extension lines start at
+/// `y_ref` (the geometry) and run past the dimension line by a small overshoot; ticks at both
+/// ends and the label centred above the line (below it when the line sits under the geometry).
+fn dim_h(b: &mut Builder, x0: f64, x1: f64, y: f64, y_ref: f64, th: f64, label: &str) {
+    let (lo, hi) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    let over = th * 0.4;
+    let out = if y < y_ref { -1.0 } else { 1.0 };
+    b.dim_seg(Vec2::new(lo, y_ref), Vec2::new(lo, y + out * over));
+    b.dim_seg(Vec2::new(hi, y_ref), Vec2::new(hi, y + out * over));
+    b.dim_seg(Vec2::new(lo, y), Vec2::new(hi, y));
+    dim_tick(b, Vec2::new(lo, y), th * 0.45);
+    dim_tick(b, Vec2::new(hi, y), th * 0.45);
+    let lh = th * 0.85;
+    let w = text_width(label, lh);
+    let ly = if out < 0.0 { y - lh - th * 0.3 } else { y + th * 0.3 };
+    b.dim_label(Vec2::new((lo + hi) * 0.5 - w * 0.5, ly), label, lh);
+}
+
+/// Vertical dimension line from `y0` to `y1` at `x`; the lower and upper extension lines start
+/// at `x_refs.0` and `x_refs.1`; ticks at both ends; the label sits on the side away from the
+/// geometry, centred on the line.
+fn dim_v(b: &mut Builder, y0: f64, y1: f64, x: f64, x_refs: (f64, f64), th: f64, label: &str) {
+    let (lo, hi, r0, r1) = if y0 <= y1 { (y0, y1, x_refs.0, x_refs.1) } else { (y1, y0, x_refs.1, x_refs.0) };
+    let over = th * 0.4;
+    let out = if x >= (r0 + r1) * 0.5 { 1.0 } else { -1.0 };
+    b.dim_seg(Vec2::new(r0, lo), Vec2::new(x + out * over, lo));
+    b.dim_seg(Vec2::new(r1, hi), Vec2::new(x + out * over, hi));
+    b.dim_seg(Vec2::new(x, lo), Vec2::new(x, hi));
+    dim_tick(b, Vec2::new(x, lo), th * 0.45);
+    dim_tick(b, Vec2::new(x, hi), th * 0.45);
+    let lh = th * 0.85;
+    let w = text_width(label, lh);
+    let lx = if out > 0.0 { x + th * 0.4 } else { x - th * 0.4 - w };
+    b.dim_label(Vec2::new(lx, (lo + hi) * 0.5 - lh * 0.5), label, lh);
+}
+
+/// Division station numbers `0..=n` at `x0 + i·step` with a short tick from the baseline at
+/// `y_ref`; `above` puts the numbers above the baseline (for a baseline at the top edge).
+fn station_numbers_x(b: &mut Builder, x0: f64, step: f64, n: usize, y_ref: f64, th: f64, above: bool) {
+    let lh = th * 0.68;
+    let s = if above { 1.0 } else { -1.0 };
+    for i in 0..=n {
+        let x = x0 + i as f64 * step;
+        b.dim_seg(Vec2::new(x, y_ref), Vec2::new(x, y_ref + s * th * 0.28));
+        let txt = i.to_string();
+        let w = text_width(&txt, lh);
+        let tx = if i == 0 {
+            x + th * 0.15
+        } else if i == n {
+            x - w - th * 0.15
+        } else {
+            x - w * 0.5
+        };
+        let ty = if above { y_ref + th * 0.34 } else { y_ref - th * 0.34 - lh };
+        b.dim_label(Vec2::new(tx, ty), txt, lh);
+    }
+}
+
+/// Per-station ordinate height labels (rotated 90°, drawing only) above `heights[i]` at each
+/// station line `x0 + i·step`.
+fn ordinate_labels_x(b: &mut Builder, x0: f64, step: f64, heights: &[f64], base_y: f64, th: f64) {
+    let lh = th * 0.62;
+    for (i, h) in heights.iter().enumerate() {
+        let x = x0 + i as f64 * step;
+        b.ordinate_label(Vec2::new(x + th * 0.22, base_y + *h + th * 0.3), format_number(*h), lh, std::f64::consts::FRAC_PI_2);
+    }
+}
+
+/// Bounding box of an open or closed point list.
+fn polyline_bounds(points: &[Vec2]) -> Option<Bounds2> {
+    let mut bb = Bounds::new();
+    for p in points {
+        bb.add(*p);
+    }
+    bb.bounds()
+}
+
+/// Overall width and height dimensions around a point set: the width below the lowest point
+/// and the height on its right side.
+fn overall_dims(b: &mut Builder, bb: Bounds2, th: f64) {
+    dim_h(b, bb.min.x, bb.max.x, bb.min.y - th * 2.8, bb.min.y, th, &format!("폭={}", format_number(bb.width())));
+    dim_v(b, bb.min.y, bb.max.y, bb.max.x + th * 2.2, (bb.max.x, bb.max.x), th, &format!("높이={}", format_number(bb.height())));
+}
+
+/// Station numbers near a point set's outer chain, pushed slightly away from the set centroid.
+fn station_numbers_radial(b: &mut Builder, points: &[(usize, Vec2)], centroid: Vec2, th: f64) {
+    let lh = th * 0.66;
+    for (i, p) in points {
+        let d = *p - centroid;
+        let n = d.len();
+        let dir = if n > 1e-9 { d * (th * 0.65 / n) } else { Vec2::new(0.0, th * 0.65) };
+        let at = *p + dir;
+        let txt = i.to_string();
+        let w = text_width(&txt, lh);
+        b.dim_label(Vec2::new(at.x - w * 0.5, at.y - lh * 0.5), txt, lh);
+    }
+}
+
+/// Face lengths table and edge labels for the four-face quad chains (rectangular and sloped
+/// hopper).
+fn quad_chain_dims(b: &mut Builder, qs: &[[Vec2; 4]]) -> Option<Bounds2> {
+    let th = b.text_height();
+    let mut acc = Bounds::new();
+    for q in qs {
+        for p in q {
+            acc.add(*p);
+        }
+    }
+    let bb = acc.bounds()?;
+    overall_dims(b, bb, th);
+    let lh = th * 0.72;
+    let mut rows = vec![vec!["면".into(), "밑변".into(), "윗변".into(), "왼다리".into(), "오른다리".into(), "대각".into()]];
+    for (i, q) in qs.iter().enumerate() {
+        let bottom = (q[1] - q[0]).len();
+        let top = (q[2] - q[3]).len();
+        let left = (q[3] - q[0]).len();
+        let right = (q[2] - q[1]).len();
+        let diag = (q[2] - q[0]).len();
+        rows.push(vec![
+            format!("{}", i + 1),
+            format_number(bottom),
+            format_number(top),
+            format_number(left),
+            format_number(right),
+            format_number(diag),
+        ]);
+        // Face number at the quad centre.
+        let c = (q[0] + q[1] + q[2] + q[3]) * 0.25;
+        let face = format!("면{}", i + 1);
+        let fw = text_width(&face, lh);
+        b.dim_label(Vec2::new(c.x - fw * 0.5, c.y - lh * 0.5), face, lh);
+        // Bottom and top edge lengths beside their midpoints.
+        let mb = (q[0] + q[1]) * 0.5;
+        let tb = format_number(bottom);
+        let bw = text_width(&tb, lh);
+        b.dim_label(Vec2::new(mb.x - bw * 0.5, mb.y - th * 0.45 - lh), tb, lh);
+        let mt = (q[2] + q[3]) * 0.5;
+        let tt = format_number(top);
+        let tw = text_width(&tt, lh);
+        b.dim_label(Vec2::new(mt.x - tw * 0.5, mt.y + th * 0.35), tt, lh);
+    }
+    b.table(rows);
+    Some(bb)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -708,9 +1122,11 @@ fn elbow(inp: &ElbowInput) -> std::result::Result<Pattern2D, String> {
     let mut b = Builder::new(Shape::Elbow.title());
 
     // --- End gore (half template): bottom edge straight, top edge the height curve.
-    let mut top: Vec<Vec2> = (0..=div).map(|i| Vec2::new(i as f64 * step, heights[i])).collect();
+    // The top is walked from the right end back to the left so the closed outline never crosses
+    // itself (appending it left-to-right made a bow-tie X across the end gore).
+    let top: Vec<Vec2> = (0..=div).map(|i| Vec2::new(i as f64 * step, heights[i])).collect();
     let mut end_pts = vec![Vec2::new(0.0, 0.0), Vec2::new(l, 0.0)];
-    end_pts.append(&mut top);
+    end_pts.extend(top.iter().rev().copied());
     b.polyline(end_pts, true);
     for (i, h) in heights.iter().enumerate().take(div).skip(1) {
         b.bend_seg(Vec2::new(i as f64 * step, 0.0), Vec2::new(i as f64 * step, *h));
@@ -722,16 +1138,18 @@ fn elbow(inp: &ElbowInput) -> std::result::Result<Pattern2D, String> {
     let mid_max = 2.0 * h_max;
     let has_mid = inp.n > 2;
     let mut mid_x0 = 0.0;
+    let mut lower: Vec<Vec2> = Vec::new();
+    let mut upper: Vec<Vec2> = Vec::new();
     if has_mid {
         let gap = (l * 0.12).max(10.0);
         mid_x0 = l + gap;
-        let lower: Vec<Vec2> = (0..=div)
+        lower = (0..=div)
             .map(|i| {
                 let c = angle(i).to_radians().cos();
                 Vec2::new(mid_x0 + i as f64 * step, k * (1.0 - c))
             })
             .collect();
-        let upper: Vec<Vec2> = (0..=div)
+        upper = (0..=div)
             .map(|i| {
                 let c = angle(i).to_radians().cos();
                 Vec2::new(mid_x0 + i as f64 * step, 2.0 * tan * inp.x + k * (1.0 + c))
@@ -745,12 +1163,44 @@ fn elbow(inp: &ElbowInput) -> std::result::Result<Pattern2D, String> {
         }
     }
 
-    // Labels above each piece.
-    b.label(Vec2::new(0.0, h_max + (h_max * 0.08).max(3.0)), format!("{} — 끝편 2개", inp.n));
-    b.label(Vec2::new(0.0, h_max + (h_max * 0.08).max(3.0) + (h_max * 0.06).max(2.0)), format!("L={} / deg={:.4}°", format_number(l), deg));
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    // End gore: station numbers under the baseline, pitch, overall L, h_max and h_min.
+    station_numbers_x(&mut b, 0.0, step, div, 0.0, th, false);
+    dim_h(&mut b, 0.0, step, -th * 1.35, 0.0, th, &format!("s={}", format_number(step)));
+    dim_h(&mut b, 0.0, l, -th * 3.0, 0.0, th, &format!("L={}", format_number(l)));
+    dim_v(&mut b, 0.0, h_max, l + th * 2.2, (l, l * 0.5), th, &format!("hmax={}", format_number(h_max)));
+    dim_v(&mut b, 0.0, h_min, -th * 2.2, (0.0, 0.0), th, &format!("hmin={}", format_number(h_min)));
+    ordinate_labels_x(&mut b, 0.0, step, &heights, 0.0, th);
+    if has_mid {
+        station_numbers_x(&mut b, mid_x0, step, div, 0.0, th, false);
+        dim_h(&mut b, mid_x0, mid_x0 + step, -th * 1.35, 0.0, th, &format!("s={}", format_number(step)));
+        dim_h(&mut b, mid_x0, mid_x0 + l, -th * 3.0, 0.0, th, &format!("L={}", format_number(l)));
+        dim_v(&mut b, 0.0, mid_max, mid_x0 + l + th * 2.2, (mid_x0 + l, mid_x0 + l * 0.5), th, &format!("midHmax={}", format_number(mid_max)));
+        let lows: Vec<f64> = lower.iter().map(|p| p.y).collect();
+        let ups: Vec<f64> = upper.iter().map(|p| p.y).collect();
+        ordinate_labels_x(&mut b, mid_x0, step, &lows, 0.0, th);
+        ordinate_labels_x(&mut b, mid_x0, step, &ups, 0.0, th);
+        let mut rows = vec![vec!["i".into(), "x (mm)".into(), "끝편 h (mm)".into(), "중간 아래 (mm)".into(), "중간 위 (mm)".into()]];
+        for (i, ((h, lo), up)) in heights.iter().zip(lower.iter()).zip(upper.iter()).enumerate() {
+            rows.push(vec![i.to_string(), format_number(i as f64 * step), format_number(*h), format_number(lo.y), format_number(up.y)]);
+        }
+        b.table(rows);
+    } else {
+        let mut rows = vec![vec!["i".into(), "x (mm)".into(), "끝편 h (mm)".into()]];
+        for (i, h) in heights.iter().enumerate() {
+            rows.push(vec![i.to_string(), format_number(i as f64 * step), format_number(*h)]);
+        }
+        b.table(rows);
+    }
+
+    // Labels above each piece — spaced by the text height so the two lines never overlap.
+    let title_y = h_max + th * 1.2;
+    b.label(Vec2::new(0.0, title_y), format!("{} — 끝편 2개", inp.n));
+    b.label(Vec2::new(0.0, title_y + th * 1.4), format!("L={} / deg={:.4}°", format_number(l), deg));
     if has_mid {
         let top_y = 2.0 * tan * inp.x + 2.0 * k;
-        b.label(Vec2::new(mid_x0, top_y + (top_y * 0.04).max(3.0)), format!("중간편 {}개 (2×끝편)", inp.n - 2));
+        b.label(Vec2::new(mid_x0, top_y + th * 1.2), format!("중간편 {}개 (2×끝편)", inp.n - 2));
     }
 
     b.row("n", "편수", inp.n as f64, "개");
@@ -767,8 +1217,8 @@ fn elbow(inp: &ElbowInput) -> std::result::Result<Pattern2D, String> {
     b.row("midCount", "중간편 수량", (inp.n - 2) as f64, "개");
     let names = ["aa", "bb", "cc", "DD", "ee", "ff", "gg"];
     let thetas = [180.0, 150.0, 120.0, 90.0, 60.0, 30.0, 0.0];
-    for (name, th) in names.iter().zip(thetas) {
-        b.row(name, &format!("끝편 높이 (θ={th:.0}°)"), h_at(th), "mm");
+    for (name, theta_deg) in names.iter().zip(thetas) {
+        b.row(name, &format!("끝편 높이 (θ={theta_deg:.0}°)"), h_at(theta_deg), "mm");
     }
     if inp.t > 0.0 && inp.neutral {
         b.note("평균지름(중립축) 보정 적용: D_eff = D − t");
@@ -826,24 +1276,73 @@ fn cone(inp: &ConeInput) -> std::result::Result<Pattern2D, String> {
         b.polyline(vec![p_out1, p_in1], false);
         b.arc(c, r1, a0, a1);
         b.polyline(vec![p_in0, p_out0], false);
-        let mid_in = Vec2::polar(c, r1, std::f64::consts::FRAC_PI_2);
-        let mid_out = Vec2::polar(c, r2, std::f64::consts::FRAC_PI_2);
-        b.label(mid_in + Vec2::new(-r1 * 0.1, r1 * 0.08), format!("R1={}", format_number(r1)));
-        b.label(mid_out + Vec2::new(-r2 * 0.12, r2 * 0.03), format!("R2={}", format_number(r2)));
-        b.label(mid_in + Vec2::new(-r1 * 0.25, -r1 * 0.18), format!("deg={:.4}°", deg));
     } else {
         // Full cone: the two radial edges meet at the apex.
         b.polyline(vec![p_out1, c, p_out0], false);
-        b.label(Vec2::new(0.0, r2 * 0.06), format!("R2={}", format_number(r2)));
-        b.label(Vec2::new(0.0, -r2 * 0.12), format!("deg={:.4}°", deg));
     }
     // Generator (division) lines.
+    let div = inp.divisions as usize;
     for i in 1..inp.divisions {
         let ang = a0 + (a1 - a0) * (i as f64 / inp.divisions as f64);
         let inner = if r1 > 1e-9 { Vec2::polar(c, r1, ang) } else { c };
         b.bend_seg(inner, Vec2::polar(c, r2, ang));
     }
-    b.label(Vec2::new(-r2 * 0.35, r2 * 1.06), Shape::Cone.title());
+
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    let lh = th * 0.85;
+    // Chained radial dimension along the middle generator (90°): R1 then the slant out to R2.
+    b.dim_seg(Vec2::new(0.0, 0.0), Vec2::new(0.0, r2));
+    dim_tick(&mut b, Vec2::new(0.0, 0.0), th * 0.45);
+    if r1 > 1e-9 {
+        dim_tick(&mut b, Vec2::new(0.0, r1), th * 0.45);
+    }
+    dim_tick(&mut b, Vec2::new(0.0, r2), th * 0.45);
+    if r1 > 1e-9 {
+        b.dim_label(Vec2::new(th * 0.5, r1 * 0.5 - lh * 0.5), format!("R1={}", format_number(r1)), lh);
+        b.dim_label(Vec2::new(th * 0.5, (r1 + r2) * 0.5 - lh * 0.5), format!("R2={}", format_number(r2)), lh);
+    } else {
+        b.dim_label(Vec2::new(th * 0.5, r2 * 0.5 - lh * 0.5), format!("R2={}", format_number(r2)), lh);
+    }
+    // Included-angle arc dimension near the vertex.
+    let r_ang = if r1 > 1e-9 { (r1 * 0.32).min(r2 * 0.18).max(th * 1.2) } else { (r2 * 0.12).max(th * 1.2) };
+    let steps = 24;
+    let arc_pts: Vec<Vec2> = (0..=steps).map(|k| Vec2::polar(c, r_ang, a0 + (a1 - a0) * k as f64 / steps as f64)).collect();
+    b.dim_poly(arc_pts);
+    dim_tick(&mut b, Vec2::polar(c, r_ang, a0), th * 0.35);
+    dim_tick(&mut b, Vec2::polar(c, r_ang, a1), th * 0.35);
+    let deg_txt = format!("deg={:.4}°", deg);
+    let dw = text_width(&deg_txt, lh);
+    b.dim_label(Vec2::new(-dw * 0.5, r_ang + th * 0.35), deg_txt, lh);
+    // Outer / inner arc lengths at the middle generator.
+    let out_txt = format!("외호={}", format_number(std::f64::consts::PI * d2));
+    let ow = text_width(&out_txt, lh);
+    b.dim_label(Vec2::new(-ow * 0.5, r2 + th * 0.35), out_txt, lh);
+    if r1 > 1e-9 {
+        let in_txt = format!("내호={}", format_number(std::f64::consts::PI * d1));
+        let iw = text_width(&in_txt, lh);
+        b.dim_label(Vec2::new(-iw * 0.5, r1 - th * 1.25), in_txt, lh);
+    }
+    // Station numbers along the outer arc.
+    let slh = th * 0.68;
+    for i in 0..=div {
+        let a = a0 + (a1 - a0) * (i as f64 / div as f64);
+        let p = Vec2::polar(c, r2 + th * 0.5, a);
+        let txt = i.to_string();
+        let w = text_width(&txt, slh);
+        b.dim_label(Vec2::new(p.x - w * 0.5, p.y), txt, slh);
+    }
+    // Mark-out coordinate table: cumulative arc lengths along the outer and inner arcs.
+    let circ_out = std::f64::consts::PI * d2;
+    let circ_in = std::f64::consts::PI * d1;
+    let mut rows = vec![vec!["i".into(), "외호 x (mm)".into(), "내호 x (mm)".into(), "각도 (°)".into()]];
+    for i in 0..=div {
+        let frac = i as f64 / div as f64;
+        rows.push(vec![i.to_string(), format_number(circ_out * frac), format_number(circ_in * frac), format_number(deg * frac)]);
+    }
+    b.table(rows);
+    let tw = text_width(Shape::Cone.title(), th);
+    b.label(Vec2::new(-tw * 0.5, r2 + th * 2.1), Shape::Cone.title());
 
     b.row("D1", "유효 작은 지름", d1, "mm");
     b.row("D2", "유효 큰 지름", d2, "mm");
@@ -888,6 +1387,62 @@ fn sq_classic_name(corner: &str, k: usize) -> Option<&'static str> {
         ("BR", 0) => "q",
         _ => return None,
     })
+}
+
+/// Automatic mark-out dimensions, station numbers and fan-line coordinate tables for the two
+/// unfolded halves of the square-to-round transition.
+#[allow(clippy::too_many_arguments)]
+fn sq_markout(
+    b: &mut Builder,
+    back_bb: Option<Bounds2>,
+    front_bb: Option<Bounds2>,
+    back_arc: &[(usize, Vec2)],
+    front_arc: &[(usize, Vec2)],
+    circle: &[Vec3],
+    h1: f64,
+    v1: f64,
+    chord: f64,
+    th: f64,
+) {
+    let div = circle.len();
+    let two_q = back_arc.len().saturating_sub(1);
+    let q = two_q / 2;
+    let deg_of = |k: usize| 360.0 * k as f64 / div as f64;
+    let c3 = |k: usize| circle[k % div];
+    if let Some(bb) = back_bb {
+        dim_h(b, bb.min.x, bb.max.x, bb.min.y - th * 2.8, bb.min.y, th, &format!("폭={}", format_number(bb.width())));
+        dim_v(b, bb.min.y, bb.max.y, bb.min.x - th * 2.2, (bb.min.x, bb.min.x), th, &format!("높이={}", format_number(bb.height())));
+    }
+    if let Some(bb) = front_bb {
+        dim_h(b, bb.min.x, bb.max.x, bb.min.y - th * 2.8, bb.min.y, th, &format!("폭={}", format_number(bb.width())));
+        dim_v(b, bb.min.y, bb.max.y, bb.max.x + th * 2.2, (bb.max.x, bb.max.x), th, &format!("높이={}", format_number(bb.height())));
+    }
+    // Station numbers around each half's circle arc.
+    let mean = |pts: &[(usize, Vec2)]| {
+        let mut acc = Vec2::ZERO;
+        for (_, p) in pts {
+            acc += *p;
+        }
+        acc * (1.0 / pts.len() as f64)
+    };
+    station_numbers_radial(b, back_arc, mean(back_arc), th);
+    station_numbers_radial(b, front_arc, mean(front_arc), th);
+    // Mark-out coordinate tables for the back (TR/TL) and front (BR/BL) halves.
+    let mut back_rows = vec![vec!["k".into(), "각도(°)".into(), "호 위치 (mm)".into(), "TR–P (mm)".into(), "TL–P (mm)".into()]];
+    let mut front_rows = vec![vec!["k".into(), "각도(°)".into(), "호 위치 (mm)".into(), "BR–P (mm)".into(), "BL–P (mm)".into()]];
+    for k in 0..=two_q {
+        let pos = format_number(k as f64 * chord);
+        let tr = if k <= q { format_number(dist3(v3(h1, v1, 0.0), c3(k))) } else { String::new() };
+        let tl = if k >= q { format_number(dist3(v3(0.0, v1, 0.0), c3(k))) } else { String::new() };
+        back_rows.push(vec![k.to_string(), format_number(deg_of(k)), pos.clone(), tr, tl]);
+        let front_ang = (360.0 - deg_of(k)).rem_euclid(360.0);
+        let kk = (div - k) % div;
+        let br = if k <= q { format_number(dist3(v3(h1, 0.0, 0.0), c3(kk))) } else { String::new() };
+        let bl = if k >= q { format_number(dist3(v3(0.0, 0.0, 0.0), c3(kk))) } else { String::new() };
+        front_rows.push(vec![k.to_string(), format_number(front_ang), pos, br, bl]);
+    }
+    b.table(back_rows);
+    b.table(front_rows);
 }
 
 fn square_to_round(inp: &SquareToRoundInput) -> std::result::Result<Pattern2D, String> {
@@ -976,12 +1531,14 @@ fn square_to_round(inp: &SquareToRoundInput) -> std::result::Result<Pattern2D, S
     for k in (0..2 * q).rev() {
         back.push(m.pos(b_p[k]));
     }
+    let back_bb = polyline_bounds(&back);
     b.polyline(back, true);
     // Outline: front half.
     let mut front: Vec<Vec2> = vec![m.pos(f_mr), m.pos(f_br), m.pos(f_bl), m.pos(f_ml)];
     for i in (0..=2 * q).rev() {
         front.push(m.pos(f_arc[i]));
     }
+    let front_bb = polyline_bounds(&front);
     b.polyline(front, true);
 
     // Bend / triangulation lines.
@@ -1028,8 +1585,15 @@ fn square_to_round(inp: &SquareToRoundInput) -> std::result::Result<Pattern2D, S
         b.row(&name, &format!("BR–P{:.0}°", deg_of(kk)), dist3(v3(h1, 0.0, 0.0), circle3(kk)), "mm");
     }
 
-    let top = m.pos(b_p[2 * q]).y.max(m.pos(b_tr).y).max(m.pos(f_br).y);
-    b.label(Vec2::new(-r * 0.9, top + chord * 1.2), Shape::SquareToRound.title());
+    // --- Automatic mark-out dimensions and coordinate tables.
+    let th = b.text_height();
+    let top_y = back_bb.map(|bb| bb.max.y).unwrap_or(0.0).max(front_bb.map(|bb| bb.max.y).unwrap_or(0.0));
+    let back_arc: Vec<(usize, Vec2)> = (0..=2 * q).map(|k| (k, m.pos(b_p[k]))).collect();
+    let front_arc: Vec<(usize, Vec2)> = (0..=2 * q).map(|k| (k, m.pos(f_arc[k]))).collect();
+    let circle_pts: Vec<Vec3> = (0..div).map(circle3).collect();
+    sq_markout(&mut b, back_bb, front_bb, &back_arc, &front_arc, &circle_pts, h1, v1, chord, th);
+
+    b.label(Vec2::new(-r * 0.9, top_y + th * 2.5), Shape::SquareToRound.title());
     b.label(Vec2::new(m.pos(b_p[0]).x + r * 0.35, m.pos(b_p[0]).y), format!("등분 현={}", format_number(chord)));
     if inp.t > 0.0 && inp.neutral {
         b.note("평균지름(중립축) 보정 적용: 지름은 D−t, 밑면 길이는 −t, 중심 좌표는 −t/2");
@@ -1150,6 +1714,7 @@ fn rect_hopper(inp: &RectHopperInput) -> std::result::Result<Pattern2D, String> 
     let mut b = Builder::new(Shape::RectHopper.title());
     b.polyline(quad_chain_outline(&qs), true);
     quad_chain_bends(&mut b, &qs);
+    let qbb = quad_chain_dims(&mut b, &qs);
 
     // Verified reference lengths and face heights.
     let a_len = dist3(br, tbr);
@@ -1195,8 +1760,9 @@ fn rect_hopper(inp: &RectHopperInput) -> std::result::Result<Pattern2D, String> 
     b.row("ch", "왼쪽 면 사다리꼴 높이", ch, "mm");
     b.row("dh", "앞면 사다리꼴 높이", dh, "mm");
 
-    let top = qs.iter().map(|q| q[2].y.max(q[3].y)).fold(f64::NEG_INFINITY, f64::max);
-    b.label(Vec2::new(qs[0][0].x, top + (top * 0.03).max(3.0)), Shape::RectHopper.title());
+    let th = b.text_height();
+    let top = qbb.map_or_else(|| qs.iter().map(|q| q[2].y.max(q[3].y)).fold(f64::NEG_INFINITY, f64::max), |bb| bb.max.y);
+    b.label(Vec2::new(qs[0][0].x, top + th * 2.7), Shape::RectHopper.title());
     if inp.t > 0.0 && inp.neutral {
         b.note("평균지름(중립축) 보정 적용: 가로·세로 −t, 중심 좌표 −t/2");
     }
@@ -1275,6 +1841,7 @@ fn eccentric_cone(inp: &EccentricConeInput) -> std::result::Result<Pattern2D, St
     for k in (0..=div).rev() {
         outline.push(m.pos(t_idx[k]));
     }
+    let obb = polyline_bounds(&outline);
     b.polyline(outline, true);
     // Bend lines: real generatrices (k = 1..div) and virtual diagonals (k = 0..div-1).
     for k in 1..div {
@@ -1283,6 +1850,33 @@ fn eccentric_cone(inp: &EccentricConeInput) -> std::result::Result<Pattern2D, St
     for k in 0..div {
         b.bend_seg(m.pos(t_idx[k]), m.pos(b_idx[k + 1]));
     }
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    if let Some(obb) = obb {
+        overall_dims(&mut b, obb, th);
+    }
+    let mut centroid = Vec2::ZERO;
+    for k in 0..=div {
+        centroid = centroid + m.pos(b_idx[k]) + m.pos(t_idx[k]);
+    }
+    centroid = centroid * (1.0 / (2 * (div + 1)) as f64);
+    let big_pts: Vec<(usize, Vec2)> = (0..=div).map(|k| (k, m.pos(b_idx[k]))).collect();
+    station_numbers_radial(&mut b, &big_pts, centroid, th);
+    // Coordinate table: the developed positions of B_k (big arc) and T_k (small arc).
+    let mut rows = vec![vec!["k".into(), "θ(°)".into(), "B_x".into(), "B_y".into(), "T_x".into(), "T_y".into()]];
+    for k in 0..=div {
+        let bp = m.pos(b_idx[k]);
+        let tp = m.pos(t_idx[k]);
+        rows.push(vec![
+            k.to_string(),
+            format_number(360.0 * k as f64 / div as f64),
+            format_number(bp.x),
+            format_number(bp.y),
+            format_number(tp.x),
+            format_number(tp.y),
+        ]);
+    }
+    b.table(rows);
 
     let real_names = ["A", "B", "c", "d", "e", "f", "g", "hh", "i", "j", "k", "L"];
     let virt_names = ["a1", "b1", "cc1", "dd1", "e1", "f1", "g1", "h1", "i1", "j1", "k1", "L1"];
@@ -1303,8 +1897,9 @@ fn eccentric_cone(inp: &EccentricConeInput) -> std::result::Result<Pattern2D, St
     b.row("H", "높이", inp.h, "mm");
     b.row("x", "편심 x", inp.x, "mm");
     b.row("y", "편심 y", inp.y, "mm");
-    let top = m.p2.iter().flatten().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-    b.label(Vec2::new(m.pos(t_idx[0]).x - r * 0.2, top + (top * 0.03).max(3.0)), Shape::EccentricCone.title());
+    if let Some(obb) = obb {
+        b.label(Vec2::new(obb.min.x, obb.max.y + th * 2.4), Shape::EccentricCone.title());
+    }
     if inp.t > 0.0 && inp.neutral {
         b.note("평균지름(중립축) 보정 적용: D_eff = D − t");
     }
@@ -1369,8 +1964,47 @@ fn screw(inp: &ScrewInput) -> std::result::Result<Pattern2D, String> {
         b.bend_seg(Vec2::polar(c, r, ang), Vec2::polar(c, rr, ang));
     }
     let mid = Vec2::polar(c, (r + rr) / 2.0, std::f64::consts::FRAC_PI_2);
-    b.label(mid + Vec2::new(-rr * 0.15, rr * 0.02), Shape::Screw.title());
-    b.label(mid + Vec2::new(-rr * 0.15, -rr * 0.06), format!("deg={:.2}°  ×{}", deg, count));
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    let lh = th * 0.85;
+    // Radial chained dimension along the middle generator (90°): r then R.
+    b.dim_seg(Vec2::new(0.0, 0.0), Vec2::new(0.0, rr));
+    dim_tick(&mut b, Vec2::new(0.0, 0.0), th * 0.45);
+    dim_tick(&mut b, Vec2::new(0.0, r), th * 0.45);
+    dim_tick(&mut b, Vec2::new(0.0, rr), th * 0.45);
+    b.dim_label(Vec2::new(th * 0.5, r * 0.5 - lh * 0.5), format!("r={}", format_number(r)), lh);
+    b.dim_label(Vec2::new(th * 0.5, (r + rr) * 0.5 - lh * 0.5), format!("R={}", format_number(rr)), lh);
+    // Included-angle arc dimension near the centre.
+    let r_ang = (r * 0.28).max(th * 1.2);
+    let steps = 36;
+    let arc_pts: Vec<Vec2> = (0..=steps).map(|k| Vec2::polar(c, r_ang, a0 + sweep * k as f64 / steps as f64)).collect();
+    b.dim_poly(arc_pts);
+    dim_tick(&mut b, Vec2::polar(c, r_ang, a0), th * 0.35);
+    dim_tick(&mut b, Vec2::polar(c, r_ang, a1), th * 0.35);
+    let deg_txt = format!("deg={:.2}°", deg);
+    let dw = text_width(&deg_txt, lh);
+    b.dim_label(Vec2::new(-dw * 0.5 + th * 0.3, r_ang + th * 0.45), deg_txt, lh);
+    // Station numbers along the outer arc (12 divisions plus the two edges).
+    let slh = th * 0.68;
+    for i in 0..=12 {
+        let ang = a0 + sweep * (i as f64 / 12.0);
+        let p = Vec2::polar(c, rr + th * 0.5, ang);
+        let txt = i.to_string();
+        let w = text_width(&txt, slh);
+        b.dim_label(Vec2::new(p.x - w * 0.5, p.y - slh * 0.5), txt, slh);
+    }
+    // Mark-out coordinate table: cumulative inner/outer arc lengths at the 12 divisions.
+    let mut rows = vec![vec!["i".into(), "각도(°)".into(), "내호 길이 (mm)".into(), "외호 길이 (mm)".into()]];
+    for i in 0..=12 {
+        let f = i as f64 / 12.0;
+        rows.push(vec![i.to_string(), format_number(deg * f), format_number(r * theta * f), format_number(rr * theta * f)]);
+    }
+    b.table(rows);
+    let title_w = text_width(Shape::Screw.title(), th);
+    b.label(Vec2::new(-title_w * 0.5, mid.y + th * 0.6), Shape::Screw.title());
+    let sub = format!("deg={:.2}°  ×{}", deg, count);
+    let sub_w = text_width(&sub, th);
+    b.label(Vec2::new(-sub_w * 0.5, mid.y - th * 1.6), sub);
 
     b.row("Li", "내측 나선 길이", li, "mm");
     b.row("Lo", "외측 나선 길이", lo, "mm");
@@ -1448,6 +2082,7 @@ fn sscrew(inp: &SscrewInput) -> std::result::Result<Pattern2D, String> {
     for k in (0..=div).rev() {
         outline.push(m.pos(ii[k]));
     }
+    let obb = polyline_bounds(&outline);
     b.polyline(outline, true);
     for k in 0..div {
         b.bend_seg(m.pos(o[k]), m.pos(ii[k + 1]));
@@ -1455,6 +2090,26 @@ fn sscrew(inp: &SscrewInput) -> std::result::Result<Pattern2D, String> {
     for k in 1..div {
         b.bend_seg(m.pos(o[k]), m.pos(ii[k]));
     }
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    if let Some(obb) = obb {
+        overall_dims(&mut b, obb, th);
+    }
+    let mut centroid = Vec2::ZERO;
+    for k in 0..=div {
+        centroid = centroid + m.pos(o[k]) + m.pos(ii[k]);
+    }
+    centroid = centroid * (1.0 / (2 * (div + 1)) as f64);
+    let outer_pts: Vec<(usize, Vec2)> = (0..=div).map(|k| (k, m.pos(o[k]))).collect();
+    station_numbers_radial(&mut b, &outer_pts, centroid, th);
+    // Coordinate table: the staggered outer (O_k) and inner (I_k) stations.
+    let mut rows = vec![vec!["k".into(), "O_x".into(), "O_y".into(), "I_x".into(), "I_y".into()]];
+    for k in 0..=div {
+        let op = m.pos(o[k]);
+        let ip = m.pos(ii[k]);
+        rows.push(vec![k.to_string(), format_number(op.x), format_number(op.y), format_number(ip.x), format_number(ip.y)]);
+    }
+    b.table(rows);
 
     b.row("p1", "외측 등분 헬릭스 길이", p1, "mm");
     b.row("p2", "내측 등분 헬릭스 길이", p2, "mm");
@@ -1467,9 +2122,9 @@ fn sscrew(inp: &SscrewInput) -> std::result::Result<Pattern2D, String> {
     b.row("L", "길이", inp.l, "mm");
     b.row("divisions", "등분 수", div as f64, "등분");
     b.note("스크류 판두께 보정은 근사적입니다(중립경 D−t). 시험 성형으로 맞춤을 확인하세요.");
-    let top = m.p2.iter().flatten().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
-    let left = m.p2.iter().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
-    b.label(Vec2::new(left, top + d1 * 0.08), Shape::Sscrew.title());
+    if let Some(obb) = obb {
+        b.label(Vec2::new(obb.min.x, obb.max.y + th * 2.4), Shape::Sscrew.title());
+    }
     check_all_finite(&b)?;
     b.finish()
 }
@@ -1519,6 +2174,7 @@ fn sloped_hopper(inp: &SlopedHopperInput) -> std::result::Result<Pattern2D, Stri
     let mut b = Builder::new(Shape::SlopedHopper.title());
     b.polyline(quad_chain_outline(&qs), true);
     quad_chain_bends(&mut b, &qs);
+    let qbb = quad_chain_dims(&mut b, &qs);
 
     // The 12 verified lines: 4 corner ridges + 8 face diagonals, each with its plan distance.
     let plan = |p: Vec3, q: Vec3| (p.x - q.x).hypot(p.y - q.y);
@@ -1547,8 +2203,9 @@ fn sloped_hopper(inp: &SlopedHopperInput) -> std::result::Result<Pattern2D, Stri
     }
     b.row("h1", "좌측 개구부 높이", inp.hh1, "mm");
     b.row("h2", "우측 개구부 높이", inp.hh2, "mm");
-    let top = qs.iter().map(|q| q[2].y.max(q[3].y)).fold(f64::NEG_INFINITY, f64::max);
-    b.label(Vec2::new(qs[0][0].x, top + (top * 0.03).max(3.0)), Shape::SlopedHopper.title());
+    let th = b.text_height();
+    let top = qbb.map_or_else(|| qs.iter().map(|q| q[2].y.max(q[3].y)).fold(f64::NEG_INFINITY, f64::max), |bb| bb.max.y);
+    b.label(Vec2::new(qs[0][0].x, top + th * 2.7), Shape::SlopedHopper.title());
     if inp.t > 0.0 && inp.neutral {
         b.note("평균지름(중립축) 보정 적용: 가로·세로 −t, 중심 좌표 −t/2");
     }
@@ -1646,7 +2303,7 @@ fn pipe_insert(inp: &PipeInsertInput) -> std::result::Result<Pattern2D, String> 
 
     // --- Main pipe hole development: cumulative-chord coordinates (u, v).
     let y_center = -(w * 0.25).max(5.0) - r;
-    let mut hole: Vec<Vec2> = Vec::with_capacity(div + 1);
+    let mut hole_uv: Vec<(f64, f64, f64)> = Vec::with_capacity(div + 1);
     for i in 0..=div {
         let theta_deg = 360.0 * i as f64 / div as f64;
         let folded = {
@@ -1657,12 +2314,50 @@ fn pipe_insert(inp: &PipeInsertInput) -> std::result::Result<Pattern2D, String> 
         let sign = if theta_deg.rem_euclid(360.0) > 180.0 { -1.0 } else { 1.0 };
         let u = sign * cum[idx.min(quarter)];
         let v = r * theta_deg.to_radians().cos();
-        hole.push(Vec2::new(w / 2.0 + u, y_center + v));
+        hole_uv.push((theta_deg, u, v));
     }
+    // The closed outline uses the div distinct points: i = div repeats i = 0, so leaving it out
+    // avoids a zero-length closing edge.
+    let hole: Vec<Vec2> = hole_uv.iter().take(div).map(|&(_, u, v)| Vec2::new(w / 2.0 + u, y_center + v)).collect();
     b.polyline(hole, true);
     b.bend_seg(Vec2::new(w / 2.0 - s - s * 0.08, y_center), Vec2::new(w / 2.0 + s + s * 0.08, y_center));
     b.bend_seg(Vec2::new(w / 2.0, y_center - r - r * 0.15), Vec2::new(w / 2.0, y_center + r + r * 0.15));
-    b.label(Vec2::new(w / 2.0 - s, y_center - r - r * 0.4), format!("모관 구멍: 폭 2s={}", format_number(2.0 * s)));
+
+    // --- Automatic mark-out dimensions and coordinate table.
+    let th = b.text_height();
+    // Branch: station numbers, pitch and overall width above the top edge; overall height right.
+    station_numbers_x(&mut b, 0.0, step_w, div, hb, th, true);
+    dim_h(&mut b, 0.0, step_w, hb + th * 1.35, hb, th, &format!("e={}", format_number(step_w)));
+    dim_h(&mut b, 0.0, w, hb + th * 3.0, hb, th, &format!("πd={}", format_number(w)));
+    dim_v(&mut b, 0.0, hb, w + th * 2.2, (w / 2.0, w), th, &format!("높이={}", format_number(hb)));
+    // Ordinate cut lengths (top edge down to the saddle cut) at each station, rotated 90°.
+    let cut_h: Vec<f64> = cut_y.iter().map(|y| hb - *y).collect();
+    let ord_h = th * 0.62;
+    for i in 0..=div {
+        let x = i as f64 * step_w;
+        b.ordinate_label(Vec2::new(x + th * 0.22, cut_y[i] + th * 0.3), format_number(cut_h[i]), ord_h, std::f64::consts::FRAC_PI_2);
+    }
+    // Hole: overall width (2s) below and height (2r) on the right.
+    dim_h(&mut b, w / 2.0 - s, w / 2.0 + s, y_center - r - th * 2.0, y_center, th, &format!("2s={}", format_number(2.0 * s)));
+    dim_v(&mut b, y_center - r, y_center + r, w / 2.0 + s + th * 2.2, (w / 2.0, w / 2.0), th, &format!("2r={}", format_number(2.0 * r)));
+    // Combined mark-out coordinate table for the branch stations and the main-pipe hole.
+    let mut rows = vec![vec!["i".into(), "θ(°)".into(), "지관 x (mm)".into(), "절단 y (mm)".into(), "모관 u (mm)".into(), "모관 v (mm)".into()]];
+    for i in 0..=div {
+        let (theta_deg, u, v) = hole_uv[i];
+        rows.push(vec![
+            i.to_string(),
+            format_number(theta_deg),
+            format_number(i as f64 * step_w),
+            format_number(cut_y[i]),
+            format_number(u),
+            format_number(v),
+        ]);
+    }
+    b.table(rows);
+    let y_label = hb + th * 4.7;
+    b.label(Vec2::new(0.0, y_label), Shape::PipeInsert.title());
+    b.label(Vec2::new(0.0, y_label + th * 1.4), format!("지관: 폭 πd={}, h={}", format_number(w), format_number(h)));
+    b.label(Vec2::new(w / 2.0 - s, y_center - r - th * 3.3), "모관 구멍");
 
     b.row("r", "작은관 반지름", r, "mm");
     b.row("R", "큰관 반지름", big_r, "mm");
@@ -1740,10 +2435,19 @@ fn funit(p: &Value, keys: &[&str], name: &str, default: u32) -> std::result::Res
 }
 
 fn fbool(p: &Value, keys: &[&str], default: bool) -> std::result::Result<bool, String> {
+    fbool_named(p, keys, "neutral", default)
+}
+
+fn fbool_named(p: &Value, keys: &[&str], name: &str, default: bool) -> std::result::Result<bool, String> {
     match get(p, keys) {
         None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_bool().ok_or_else(|| "`neutral`은(는) true/false여야 합니다".to_string()),
+        Some(v) => v.as_bool().ok_or_else(|| format!("`{name}`은(는) true/false여야 합니다")),
     }
+}
+
+/// Whether the automatic mark-out dimensions and coordinate table are included (default `true`).
+fn finclude_dims(p: &Value) -> std::result::Result<bool, String> {
+    fbool_named(p, &["include_dims", "includeDims", "dims", "dimensions"], "include_dims", true)
 }
 
 fn fdivisions(p: &Value, default: u32) -> std::result::Result<u32, String> {
@@ -1843,9 +2547,10 @@ pub fn parse_input(shape: Shape, p: &Value) -> std::result::Result<ShapeInput, S
 // Drawing insertion
 // ---------------------------------------------------------------------------------------------
 
-/// Create the three Sheet Metal layers when the drawing has none of them: `SM_OUTLINE`
-/// (continuous), `SM_BEND` (cyan, DASHED when available) and `SM_TEXT` (yellow).
-fn ensure_layers(s: &mut Session) -> Result<()> {
+/// Create the Sheet Metal layers when the drawing has none of them: `SM_OUTLINE`
+/// (continuous), `SM_BEND` (cyan, DASHED when available), `SM_TEXT` (yellow) and, when the
+/// pattern carries automatic dimensions, `SM_DIM` (green, mark-out dimension lines).
+fn ensure_layers(s: &mut Session, with_dims: bool) -> Result<()> {
     // Load the standard DASHED linetype when the drawing lacks it (metric-scaled).
     let d = s.doc()?;
     let need_dashed = d.linetype("DASHED").is_none();
@@ -1879,6 +2584,13 @@ fn ensure_layers(s: &mut Session) -> Result<()> {
             l.linetype = "Continuous".into();
         }
     }
+    if with_dims && d.layer(LAYER_DIM).is_none() {
+        d.ensure_layer(LAYER_DIM);
+        if let Some(l) = d.layer_mut(LAYER_DIM) {
+            l.color = Color::Index(3);
+            l.linetype = "Continuous".into();
+        }
+    }
     Ok(())
 }
 
@@ -1887,14 +2599,25 @@ fn poly_kind(points: &[Vec2], closed: bool, at: Vec2) -> EntityKind {
     EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices: vs, closed, const_width: 0.0, elevation: 0.0, plinegen: false })
 }
 
+/// A label translated to a drawing text entity on the text layer.
+fn text_entity(s: &Session, style: &str, l: &Label2D, at: Vec2) -> (EntityKind, &'static str) {
+    let t = make_text(s, style, l.at + at, &l.text, l.height, l.rotation, (HAlign::Left, VAlign::Baseline));
+    (t, LAYER_TEXT)
+}
+
 /// Translate a pattern into entities tagged with the layer each one goes on.
 fn pattern_entities(s: &Session, pat: &Pattern2D, at: Vec2) -> Vec<(EntityKind, &'static str)> {
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
     let mut out: Vec<(EntityKind, &'static str)> = Vec::new();
-    out.extend(pat.labels.iter().map(|l| {
-        let t = make_text(s, &style, l.at + at, &l.text, l.height, l.rotation, (HAlign::Left, VAlign::Baseline));
-        (t, LAYER_TEXT)
-    }));
+    for l in &pat.labels {
+        out.push(text_entity(s, &style, l, at));
+    }
+    for l in &pat.dim_labels {
+        out.push(text_entity(s, &style, l, at));
+    }
+    for l in &pat.ordinate_labels {
+        out.push(text_entity(s, &style, l, at));
+    }
     for o in &pat.outline {
         let kind = match o {
             OutlinePrim::Polyline { points, closed } => poly_kind(points, *closed, at),
@@ -1907,12 +2630,24 @@ fn pattern_entities(s: &Session, pat: &Pattern2D, at: Vec2) -> Vec<(EntityKind, 
     for bend_line in &pat.bend_lines {
         out.push((poly_kind(&bend_line.points, false, at), LAYER_BEND));
     }
+    for dim_line in &pat.dim_lines {
+        out.push((poly_kind(&dim_line.points, false, at), LAYER_DIM));
+    }
+    for table in &pat.tables {
+        for line in &table.lines {
+            out.push((poly_kind(&line.points, false, at), LAYER_DIM));
+        }
+        for l in &table.labels {
+            out.push(text_entity(s, &style, l, at));
+        }
+    }
     out
 }
 
-/// Insert the pattern's entities on the three Sheet Metal layers, translated by `at`.
+/// Insert the pattern's entities on the Sheet Metal layers, translated by `at`.
 pub fn insert_pattern(s: &mut Session, pat: &Pattern2D, at: Vec2) -> Result<Vec<Handle>> {
-    ensure_layers(s)?;
+    let with_dims = !pat.dim_lines.is_empty() || pat.tables.iter().any(|t| !t.lines.is_empty());
+    ensure_layers(s, with_dims)?;
     let entities = pattern_entities(s, pat, at);
     let mut handles = Vec::with_capacity(entities.len());
     for (kind, layer) in entities {
@@ -1931,7 +2666,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "Sheet Metal Patterns..."])
             .alias(&["sm"])
             .params(
-                "{shape: elbow|cone|square_to_round|rect_hopper|eccentric_cone|screw|sscrew|sloped_hopper|pipe_insert, …shape parameters, t?: thickness (default 0), neutral?: true (mean diameter D−t, default true), divisions?: 12|24|36, at?: [x, y]} → {shape, title, counts: {outline, bendLines, labels}, summary: [{symbol, label, value, unit, text}], notes, bounds: [minX, minY, maxX, maxY], handles}: inserts the 1:1 flat pattern on SM_OUTLINE, SM_BEND and SM_TEXT; without parameters the app opens the Sheet Metal Patterns dialog",
+                "{shape: elbow|cone|square_to_round|rect_hopper|eccentric_cone|screw|sscrew|sloped_hopper|pipe_insert, …shape parameters, t?: thickness (default 0), neutral?: true (mean diameter D−t, default true), divisions?: 12|24|36, include_dims?: true (automatic mark-out dimensions and coordinate table, default true), at?: [x, y]} → {shape, title, counts: {outline, bendLines, labels, dimLines, dimLabels, ordinateLabels, tables, tableRows}, summary: [{symbol, label, value, unit, text}], notes, bounds: [minX, minY, maxX, maxY], handles}: inserts the 1:1 flat pattern on SM_OUTLINE, SM_BEND, SM_TEXT and SM_DIM; without parameters the app opens the Sheet Metal Patterns dialog",
             ),
     ]
 }
@@ -1947,7 +2682,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         bad("sheetmetal", format!("알 수 없는 형상 `{shape_key}`: elbow, cone, square_to_round, rect_hopper, eccentric_cone, screw, sscrew, sloped_hopper, pipe_insert 중 하나"))
     })?;
     let input = parse_input(shape, p).map_err(|m| bad("sheetmetal", m))?;
-    let pat = input.compute().map_err(|m| bad("sheetmetal", m))?;
+    let include_dims = finclude_dims(p).map_err(|m| bad("sheetmetal", m))?;
+    let pat = input.compute_opts(include_dims).map_err(|m| bad("sheetmetal", m))?;
     let at = match p.get("at") {
         None | Some(Value::Null) => Vec2::ZERO,
         Some(_) => point_param(p, "at").ok_or_else(|| bad("sheetmetal", "`at`은(는) [x, y] 좌표여야 합니다"))?,
@@ -1959,17 +2695,25 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .map(|r| json!({ "symbol": r.symbol, "label": r.label, "value": r.value, "unit": r.unit, "text": r.text() }))
         .collect();
+    let table_rows: usize = pat.tables.iter().map(|t| t.rows.len()).sum();
     Ok(json!({
         "shape": shape.key(),
         "title": pat.title,
+        "includeDims": include_dims,
         "counts": {
             "outline": pat.outline.len(),
             "bendLines": pat.bend_lines.len(),
             "labels": pat.labels.len(),
+            "dimLines": pat.dim_lines.len(),
+            "dimLabels": pat.dim_labels.len(),
+            "ordinateLabels": pat.ordinate_labels.len(),
+            "tables": pat.tables.len(),
+            "tableRows": table_rows,
         },
         "summary": rows,
         "notes": pat.notes,
         "bounds": [pat.bounds.min.x, pat.bounds.min.y, pat.bounds.max.x, pat.bounds.max.y],
+        "previewBounds": [pat.preview_bounds.min.x, pat.preview_bounds.min.y, pat.preview_bounds.max.x, pat.preview_bounds.max.y],
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
     }))
 }
@@ -2016,7 +2760,8 @@ impl Session {
             get(params, &["shape", "type", "kind"]).and_then(Value::as_str).ok_or_else(|| bad("sheetmetal", "`shape` 값이 필요합니다"))?;
         let shape = Shape::from_key(shape_key).ok_or_else(|| bad("sheetmetal", format!("알 수 없는 형상 `{shape_key}`")))?;
         let input = parse_input(shape, params).map_err(|m| bad("sheetmetal", m))?;
-        let pat = input.compute().map_err(|m| bad("sheetmetal", m))?;
+        let include_dims = finclude_dims(params).map_err(|m| bad("sheetmetal", m))?;
+        let pat = input.compute_opts(include_dims).map_err(|m| bad("sheetmetal", m))?;
         let enabled = crate::find_command("sheetmetal").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
         self.launch_interactive("sheetmetal", enabled, Box::new(SheetMetalM { pat }))
     }

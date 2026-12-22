@@ -1279,7 +1279,7 @@ menu	Modify	수정
 	Replace All	Replace All
 	Replace with:	Replace with:
 	Replacement text	Replacement text
-	Results	Results
+	Results	계산 결과
 	Searches the current space.	Searches the current space.
 	Text to find	Text to find
 	Whole words	Whole words
@@ -1434,6 +1434,8 @@ menu	Util	유틸
 	Mean diameter (neutral axis) correction	평균지름(중립축) 보정
 	Use the mean (neutral) surface D − t for diameters and plan lengths	외경 대신 중립축(평균) 치수 D−t로 지름·밑면 길이를 계산합니다
 	Divisions	등분 수
+	Include dimensions and coordinate table	치수·좌표표 포함
+	Add overall dimensions, division pitch, station numbers and a mark-out coordinate table (layer SM_DIM)	전체 치수, 등분 간격, 스테이션 번호와 표시용 좌표표를 추가합니다 (도면층 SM_DIM)
 	Pieces n	편수 n
 	Diameter D (mm)	직경 D (mm)
 	Centre radius X (mm)	중심 반경 X (mm)
@@ -1509,7 +1511,7 @@ menu	Util	유틸
 	Total turns Nt	총권수 Nt
 	Free length L (mm)	자유장 L (mm)
 	Ground ends	양단 연마
-	Flatten the end coils (ground ends: Hs = Nt·d shown alongside)	양단 권수를 평탄하게 연마합니다 (연마 기준 Hs = Nt·d를 함께 표시)
+	Flatten the end coils (ground ends: theoretical Hs = Nt·d; calculated and drawn conservatively as (Nt+1)·d)	양단을 연마해 평탄하게 함 (양단 연마 시 이론 밀착장 Hs = Nt·d, 계산·표시는 보수적으로 (Nt+1)·d 적용)
 	Stress condition	허용응력 조건
 	Static (τ_allow = 0.45 σb)	정적 (τ_allow = 0.45 σb)
 	Dynamic / repeated (τ_allow = 0.30 σb)	동적·반복 (τ_allow = 0.30 σb)

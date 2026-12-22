@@ -551,45 +551,38 @@ fn json_command_inserts_pattern_on_sheetmetal_layers() {
     assert!(!handles.is_empty());
     assert_eq!(r["counts"]["outline"].as_u64(), Some(4), "outer arc, inner arc and two radial edges");
     assert_eq!(r["counts"]["bendLines"].as_u64(), Some(11), "12 divisions → 11 generator lines");
-    assert_eq!(r["counts"]["labels"].as_u64(), Some(4));
+    assert_eq!(r["counts"]["labels"].as_u64(), Some(1), "cone title label (dimension labels are separate)");
+    assert_eq!(r["includeDims"], true, "dimensions are included by default");
+    assert!(r["counts"]["dimLines"].as_u64().unwrap() > 0, "dimension lines generated");
+    assert!(r["counts"]["dimLabels"].as_u64().unwrap() > 0, "dimension labels generated");
+    assert_eq!(r["counts"]["ordinateLabels"].as_u64(), Some(0), "cone uses station numbers, not dense ordinates");
+    assert_eq!(r["counts"]["tables"].as_u64(), Some(1), "cone coordinate table");
+    assert!(r["counts"]["tableRows"].as_u64().unwrap() > 1);
     let summary = r["summary"].as_array().unwrap();
     assert!(summary.iter().any(|row| row["symbol"] == "R2" && (row["value"].as_f64().unwrap() - 316.2278).abs() < 1e-3));
 
     let d = s.doc().unwrap();
-    for name in [LAYER_OUTLINE, LAYER_BEND, LAYER_TEXT] {
+    for name in [LAYER_OUTLINE, LAYER_BEND, LAYER_TEXT, LAYER_DIM] {
         assert!(d.layer(name).is_some(), "layer {name} created");
     }
     let bend = d.layer(LAYER_BEND).unwrap();
     assert_eq!(bend.color, Color::Index(4), "SM_BEND is cyan");
     assert_eq!(bend.linetype, "DASHED", "SM_BEND uses the standard dashed linetype");
     assert_eq!(d.layer(LAYER_TEXT).unwrap().color, Color::Index(2), "SM_TEXT is yellow");
+    assert_eq!(d.layer(LAYER_DIM).unwrap().color, Color::Index(3), "SM_DIM is green");
+    assert_eq!(d.layer(LAYER_DIM).unwrap().linetype, "Continuous", "SM_DIM is continuous");
     assert!(matches!(d.layer(LAYER_OUTLINE).unwrap().color, Color::Index(7)));
     assert!(d.linetype("DASHED").is_some(), "DASHED linetype loaded for the drawing");
 
     // Entities sit on the right layers, and the insertion point translated them by [100, 50].
-    let mut outline = 0;
-    let mut bend_lines = 0;
-    let mut texts = 0;
-    for h in handles {
-        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
-        let e = d.entity(h).unwrap();
-        match e.common.layer.as_str() {
-            LAYER_OUTLINE => {
-                assert!(matches!(e.kind, EntityKind::Arc(_) | EntityKind::LwPolyline(_)));
-                outline += 1;
-            }
-            LAYER_TEXT => {
-                assert!(matches!(e.kind, EntityKind::Text(_)));
-                texts += 1;
-            }
-            LAYER_BEND => {
-                assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
-                bend_lines += 1;
-            }
-            other => panic!("unexpected layer {other}"),
-        }
-    }
-    assert_eq!((outline, bend_lines, texts), (4, 11, 4));
+    let (outline, bend_lines, texts, dim_lines) = count_sheetmetal_layers(d, handles);
+    assert_eq!((outline, bend_lines), (4, 11));
+    assert!(
+        texts as u64
+            > r["counts"]["labels"].as_u64().unwrap() + r["counts"]["dimLabels"].as_u64().unwrap() + r["counts"]["ordinateLabels"].as_u64().unwrap(),
+        "table cells are on SM_TEXT too"
+    );
+    assert!(dim_lines as u64 >= r["counts"]["dimLines"].as_u64().unwrap(), "table rules are on SM_DIM too");
     // Bounds are translated by `at`.
     let bounds = r["bounds"].as_array().unwrap();
     let min_x = bounds[0].as_f64().unwrap();
@@ -601,6 +594,35 @@ fn json_command_inserts_pattern_on_sheetmetal_layers() {
     let count_before = d.model.iter().count();
     s.undo().unwrap();
     assert_eq!(s.doc().unwrap().model.iter().count(), 0, "undo removed the inserted pattern ({count_before} objects)");
+}
+
+/// Count the inserted handles per Sheet Metal layer, checking each entity kind.
+fn count_sheetmetal_layers(doc: &cadcraft_doc::Drawing, handles: &[serde_json::Value]) -> (usize, usize, usize, usize) {
+    let (mut outline, mut bend, mut text, mut dim) = (0usize, 0usize, 0usize, 0usize);
+    for h in handles {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        let e = doc.entity(h).unwrap();
+        match e.common.layer.as_str() {
+            LAYER_OUTLINE => {
+                assert!(matches!(e.kind, EntityKind::Arc(_) | EntityKind::LwPolyline(_)));
+                outline += 1;
+            }
+            LAYER_TEXT => {
+                assert!(matches!(e.kind, EntityKind::Text(_)));
+                text += 1;
+            }
+            LAYER_BEND => {
+                assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
+                bend += 1;
+            }
+            LAYER_DIM => {
+                assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
+                dim += 1;
+            }
+            other => panic!("unexpected layer {other}"),
+        }
+    }
+    (outline, bend, text, dim)
 }
 
 #[test]
@@ -673,4 +695,340 @@ fn pick_point_placement_previews_and_inserts_at_the_clicked_point() {
     // Invalid parameters fail before starting.
     assert!(s2.start_sheetmetal_placement(&json!({ "shape": "elbow", "n": 1, "D": 200, "X": 300 })).is_err());
     assert!(s2.running.is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Outline geometry audit — no self-intersecting closed polylines in any of the nine shapes
+// ---------------------------------------------------------------------------------------------
+
+fn orient(a: Vec2, b: Vec2, c: Vec2) -> f64 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+fn on_segment(a: Vec2, b: Vec2, p: Vec2) -> bool {
+    let eps = 1e-7;
+    p.x >= a.x.min(b.x) - eps && p.x <= a.x.max(b.x) + eps && p.y >= a.y.min(b.y) - eps && p.y <= a.y.max(b.y) + eps
+}
+
+/// Whether two segments cross or touch (used for non-adjacent polygon edges).
+fn segments_intersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
+    let eps = 1e-7;
+    let o1 = orient(a, b, c);
+    let o2 = orient(a, b, d);
+    let o3 = orient(c, d, a);
+    let o4 = orient(c, d, b);
+    let proper = ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps));
+    proper
+        || (o1.abs() <= eps && on_segment(a, b, c))
+        || (o2.abs() <= eps && on_segment(a, b, d))
+        || (o3.abs() <= eps && on_segment(c, d, a))
+        || (o4.abs() <= eps && on_segment(c, d, b))
+}
+
+/// Assert a closed polygon is simple: no zero-length edge and no two non-adjacent edges that
+/// cross or touch.
+fn check_simple_polygon(points: &[Vec2], name: &str) {
+    let n = points.len();
+    assert!(n >= 3, "{name}: a closed outline needs at least 3 points (has {n})");
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        assert!((b - a).len() > 1e-7, "{name}: zero-length edge at vertex {i} ({a:?})");
+    }
+    for i in 0..n {
+        let a = points[i];
+        let b = points[(i + 1) % n];
+        for j in (i + 2)..n {
+            if i == 0 && j == n - 1 {
+                continue; // the closing edge is adjacent to the first edge
+            }
+            let c = points[j];
+            let d = points[(j + 1) % n];
+            assert!(!segments_intersect(a, b, c, d), "{name}: edges {i} ({a:?}→{b:?}) and {j} ({c:?}→{d:?}) intersect");
+        }
+    }
+}
+
+/// Reference and boundary cases across all nine shapes, including every division count.
+fn audit_inputs() -> Vec<(String, ShapeInput)> {
+    vec![
+        ("elbow n3 div12".into(), ShapeInput::Elbow(elbow_input(3, 300.0, 200.0, 12))),
+        ("elbow n3 div24".into(), ShapeInput::Elbow(elbow_input(3, 300.0, 200.0, 24))),
+        ("elbow n3 div36".into(), ShapeInput::Elbow(elbow_input(3, 300.0, 200.0, 36))),
+        ("elbow n4 div24".into(), ShapeInput::Elbow(elbow_input(4, 500.0, 300.0, 24))),
+        ("elbow n2 div12".into(), ShapeInput::Elbow(elbow_input(2, 100.0, 100.0, 12))),
+        ("elbow n5 div36".into(), ShapeInput::Elbow(elbow_input(5, 400.0, 250.0, 36))),
+        ("cone d100/200".into(), ShapeInput::Cone(cone_input(100.0, 200.0, 150.0))),
+        ("cone d50/300".into(), ShapeInput::Cone(cone_input(50.0, 300.0, 200.0))),
+        ("cone d100/150".into(), ShapeInput::Cone(cone_input(100.0, 150.0, 400.0))),
+        ("cone full".into(), ShapeInput::Cone(ConeInput { d1: 0.0, d2: 200.0, h: 150.0, t: 0.0, divisions: 12, neutral: true })),
+        ("sq sym div12".into(), ShapeInput::SquareToRound(sq_input(150.0, 200.0, 100.0, 300.0, 150.0, 120.0, 12))),
+        ("sq ecc div12".into(), ShapeInput::SquareToRound(sq_input(150.0, 200.0, 120.0, 300.0, 110.0, 120.0, 12))),
+        ("sq sym div24".into(), ShapeInput::SquareToRound(sq_input(150.0, 200.0, 100.0, 300.0, 150.0, 120.0, 24))),
+        ("sq sym div36".into(), ShapeInput::SquareToRound(sq_input(150.0, 200.0, 100.0, 300.0, 150.0, 120.0, 36))),
+        ("hopper ecc".into(), ShapeInput::RectHopper(hopper_input(150.0, 200.0, 120.0, 300.0, 120.0, 100.0, 80.0))),
+        ("hopper sym".into(), ShapeInput::RectHopper(hopper_input(150.0, 200.0, 100.0, 300.0, 150.0, 100.0, 80.0))),
+        ("eccone div12".into(), ShapeInput::EccentricCone(ecc_input(150.0, 100.0, 200.0, 20.0, 15.0))),
+        ("eccone div24".into(), ShapeInput::EccentricCone(EccentricConeInput { divisions: 24, ..ecc_input(150.0, 100.0, 200.0, 20.0, 15.0) })),
+        ("screw 300/250".into(), ShapeInput::Screw(screw_input(100.0, 300.0, 250.0, 1000.0))),
+        ("screw 200/140".into(), ShapeInput::Screw(screw_input(76.3, 200.0, 140.0, 1000.0))),
+        ("sscrew div12".into(), ShapeInput::Sscrew(sscrew_input(100.0, 300.0, 200.0, 1000.0))),
+        ("sscrew div24".into(), ShapeInput::Sscrew(SscrewInput { divisions: 24, ..sscrew_input(100.0, 300.0, 200.0, 1000.0) })),
+        ("sloped base".into(), ShapeInput::SlopedHopper(slope_input())),
+        ("sloped big".into(), ShapeInput::SlopedHopper(slope_input_big())),
+        ("pipe div12".into(), ShapeInput::PipeInsert(pipe_input(10.0, 30.0, 12))),
+        ("pipe div24".into(), ShapeInput::PipeInsert(pipe_input(10.0, 30.0, 24))),
+        ("pipe div36".into(), ShapeInput::PipeInsert(pipe_input(10.0, 30.0, 36))),
+        ("pipe 76.3/200".into(), ShapeInput::PipeInsert(pipe_input(76.3, 200.0, 12))),
+    ]
+}
+
+#[test]
+fn all_nine_shapes_have_simple_non_self_intersecting_closed_outlines() {
+    let mut closed_per_shape = [0usize; 9];
+    for (name, input) in audit_inputs() {
+        let pat = input.compute().unwrap_or_else(|e| panic!("{name}: {e}"));
+        let slot = SHAPES.iter().position(|s| *s == input.shape()).unwrap_or(0);
+        for (oi, o) in pat.outline.iter().enumerate() {
+            if let OutlinePrim::Polyline { points, closed } = o {
+                for (k, w) in points.windows(2).enumerate() {
+                    assert!((w[1] - w[0]).len() > 1e-7, "{name}: outline {oi} zero-length segment {k} at {:?}", w[0]);
+                }
+                if *closed {
+                    closed_per_shape[slot] += 1;
+                    assert!((points[0] - points[points.len() - 1]).len() > 1e-7, "{name}: outline {oi} repeats its first point at the end");
+                    check_simple_polygon(points, &format!("{name} outline {oi}"));
+                }
+            }
+        }
+    }
+    // Every shape whose outline is made of closed polylines was actually checked:
+    // elbow, square_to_round, rect_hopper, eccentric_cone, sscrew, sloped_hopper, pipe_insert.
+    for shape in [Shape::Elbow, Shape::SquareToRound, Shape::RectHopper, Shape::EccentricCone, Shape::Sscrew, Shape::SlopedHopper, Shape::PipeInsert]
+    {
+        let slot = SHAPES.iter().position(|s| *s == shape).unwrap();
+        assert!(closed_per_shape[slot] > 0, "{}: no closed outline was audited", shape.key());
+    }
+}
+
+#[test]
+fn elbow_end_gore_outline_walks_the_top_edge_back_without_a_bow_tie() {
+    let p = elbow_input(3, 300.0, 200.0, 12).compute().unwrap();
+    let Some(OutlinePrim::Polyline { points, closed }) = p.outline.first() else {
+        panic!("end gore polyline");
+    };
+    assert!(*closed);
+    assert_eq!(points.len(), 2 + 13, "two baseline points and 13 top stations");
+    let l = row(&p, "L");
+    let step = row(&p, "step");
+    assert!((points[0] - Vec2::new(0.0, 0.0)).len() < 1e-9);
+    assert!((points[1] - Vec2::new(l, 0.0)).len() < 1e-9);
+    // The top edge starts at the right end (station div) and walks left to station 0.
+    assert!((points[2].x - l).abs() < 1e-9);
+    assert!((points[2].y - row(&p, "aa")).abs() < 1e-6, "station div height is the inner height");
+    assert!(points[2 + 6].x > 0.0, "peak is near the middle");
+    assert!((points[2 + 6].y - row(&p, "gg")).abs() < 1e-6, "station div/2 height is the outer peak");
+    assert!(points[points.len() - 1].x.abs() < 1e-9);
+    assert!((points[points.len() - 1].y - row(&p, "aa")).abs() < 1e-6);
+    for (k, w) in points[2..].windows(2).enumerate() {
+        assert!(w[0].x > w[1].x, "top edge must run right-to-left (found a reversal at station {k})");
+        assert!((points[2 + k].x - (l - k as f64 * step)).abs() < 1e-6, "station {k} x position");
+    }
+}
+
+#[test]
+fn elbow_old_bow_tie_diagonals_are_gone() {
+    // The bug connected (L, 0) to (0, h0) and (L, h_div) to (0, 0); neither edge may exist now.
+    let p = elbow_input(3, 300.0, 200.0, 12).compute().unwrap();
+    let OutlinePrim::Polyline { points, .. } = &p.outline[0] else { panic!("end gore") };
+    let l = row(&p, "L");
+    let h0 = row(&p, "aa");
+    let has_edge = |a: Vec2, b: Vec2| {
+        points.windows(2).any(|w| (w[0] - a).len() < 1e-7 && (w[1] - b).len() < 1e-7)
+            || points.windows(2).any(|w| (w[0] - b).len() < 1e-7 && (w[1] - a).len() < 1e-7)
+            || ((points[points.len() - 1] - a).len() < 1e-7 && (points[0] - b).len() < 1e-7)
+    };
+    assert!(!has_edge(Vec2::new(l, 0.0), Vec2::new(0.0, h0)), "bow-tie diagonal (L,0)→(0,h0) must be gone");
+    assert!(!has_edge(Vec2::new(l, h0), Vec2::new(0.0, 0.0)), "bow-tie diagonal (L,h)→(0,0) must be gone");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Automatic mark-out dimensions and coordinate table
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn every_shape_gets_markout_dimensions_and_a_coordinate_table() {
+    for (name, input) in audit_inputs() {
+        let p = input.compute().unwrap_or_else(|e| panic!("{name}: {e}"));
+        p.check_finite().unwrap();
+        assert!(!p.dim_lines.is_empty(), "{name}: dimension lines");
+        assert!(!p.dim_labels.is_empty(), "{name}: dimension labels");
+        if matches!(input.shape(), Shape::Elbow | Shape::PipeInsert) {
+            assert!(!p.ordinate_labels.is_empty(), "{name}: per-station ordinate labels");
+        }
+        assert!(!p.tables.is_empty(), "{name}: coordinate table");
+        for t in &p.tables {
+            assert!(t.rows.len() >= 2, "{name}: table header and rows");
+            assert!(!t.lines.is_empty() && !t.labels.is_empty(), "{name}: table grid and cells");
+            assert!(t.bounds.width() > 0.0 && t.bounds.height() > 0.0, "{name}: table bounds");
+            assert!(t.labels.iter().all(|l| l.height > 0.0 && l.at.is_finite()));
+            assert_eq!(t.col_widths.len(), t.rows.iter().map(Vec::len).max().unwrap_or(0), "{name}: column widths");
+        }
+        // Full bounds contain the preview bounds, and the tables extend the full bounds.
+        assert!(p.bounds.min.x <= p.preview_bounds.min.x + 1e-9 && p.bounds.min.y <= p.preview_bounds.min.y + 1e-9, "{name}: min bounds");
+        assert!(p.bounds.max.y >= p.preview_bounds.max.y - 1e-9, "{name}: max y bounds");
+        assert!(p.bounds.max.x > p.preview_bounds.max.x + 1.0, "{name}: the table sits right of the pattern");
+        assert!(p.dim_labels.iter().all(|l| l.height > 0.0 && l.at.is_finite()), "{name}: dim label heights");
+        assert!(p.ordinate_labels.iter().all(|l| l.height > 0.0 && l.at.is_finite()), "{name}: ordinate heights");
+    }
+}
+
+#[test]
+fn elbow_dims_show_overall_pitch_stations_and_ordinate_table() {
+    let p = elbow_input(3, 300.0, 200.0, 24).compute().unwrap();
+    let labels: Vec<&str> = p.dim_labels.iter().map(|l| l.text.as_str()).collect();
+    for wanted in ["L=628.3185", "s=26.1799", "hmax=165.6854", "hmin=82.8427", "midHmax=331.3708"] {
+        assert!(labels.contains(&wanted), "missing dim label {wanted}: {labels:?}");
+    }
+    // Station numbers 0..=24 appear for the end gore and again for the middle gore.
+    assert!(labels.iter().filter(|t| **t == "0").count() >= 2, "station 0 on both pieces");
+    assert!(labels.iter().filter(|t| **t == "24").count() >= 2, "station 24 on both pieces");
+    // One ordinate height per end-gore station and two (lower, upper) per middle-gore station.
+    assert_eq!(p.ordinate_labels.len(), (24 + 1) + 2 * (24 + 1));
+    assert!(p.ordinate_labels.iter().all(|l| (l.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
+    // Table: header + 25 rows; i, x, end h, middle lower, middle upper.
+    assert_eq!(p.tables.len(), 1);
+    let t = &p.tables[0];
+    assert_eq!(t.rows.len(), 26);
+    assert_eq!(t.rows[0].len(), 5);
+    assert_eq!(t.rows[1][0], "0");
+    assert_eq!(t.rows[2][1], "26.1799");
+    assert_eq!(t.rows[25][0], "24");
+    assert_eq!(t.rows[25][2], format_number(row(&p, "hmin")));
+    assert_eq!(t.rows[13][4], format_number(row(&p, "midHmax")), "middle upper peak at station 12");
+    // The two title lines above the end gore no longer overlap.
+    let t0 = p.labels.iter().find(|l| l.text.contains("끝편 2개")).unwrap();
+    let t1 = p.labels.iter().find(|l| l.text.contains("deg=")).unwrap();
+    assert!((t1.at.y - t0.at.y).abs() >= t0.height.max(t1.height), "title lines overlap: {t0:?} vs {t1:?}");
+    // n = 2 has no middle gore: 3-column table and one set of ordinates.
+    let p2 = elbow_input(2, 100.0, 100.0, 12).compute().unwrap();
+    assert_eq!(p2.ordinate_labels.len(), 13);
+    assert!(p2.tables[0].rows.iter().all(|r| r.len() == 3));
+    assert_eq!(p2.dim_labels.iter().filter(|l| l.text.starts_with("L=")).count(), 1);
+}
+
+#[test]
+fn cone_and_screw_have_radius_angle_and_arc_tables() {
+    // Cone: R1, R2, angle, arc lengths and cumulative arc table.
+    let cone = cone_input(100.0, 200.0, 150.0).compute().unwrap();
+    let cl: Vec<&str> = cone.dim_labels.iter().map(|l| l.text.as_str()).collect();
+    assert!(cl.iter().any(|t| t.starts_with("R1=")), "{cl:?}");
+    assert!(cl.iter().any(|t| t.starts_with("R2=")));
+    assert!(cl.iter().any(|t| t.starts_with("deg=")));
+    assert!(cl.iter().any(|t| t.starts_with("외호=")));
+    assert!(cl.iter().any(|t| t.starts_with("내호=")));
+    assert_eq!(cone.tables[0].rows.len(), 14, "header + stations 0..=12");
+    assert_eq!(cone.tables[0].rows[13][1], format_number(std::f64::consts::PI * 200.0));
+    assert_eq!(cone.tables[0].rows[13][2], format_number(std::f64::consts::PI * 100.0));
+
+    // Screw: r, R, angle and the 12-division arc table.
+    let screw = screw_input(100.0, 300.0, 250.0, 1000.0).compute().unwrap();
+    let sl: Vec<&str> = screw.dim_labels.iter().map(|l| l.text.as_str()).collect();
+    assert!(sl.iter().any(|t| t.starts_with("r=")), "{sl:?}");
+    assert!(sl.iter().any(|t| t.starts_with("R=")));
+    assert!(sl.iter().any(|t| t.starts_with("deg=")));
+    assert_eq!(screw.tables[0].rows.len(), 14, "header + 13 division stations");
+    assert!(screw.tables[0].rows[13][3].parse::<f64>().is_ok());
+}
+
+#[test]
+fn square_to_round_and_hoppers_have_sizes_and_face_tables() {
+    // Square-to-round: overall width/height labels of both halves and two fan tables.
+    let sq = sq_input(150.0, 200.0, 100.0, 300.0, 150.0, 120.0, 12).compute().unwrap();
+    assert!(sq.dim_labels.iter().any(|l| l.text.starts_with("폭=")));
+    assert!(sq.dim_labels.iter().any(|l| l.text.starts_with("높이=")));
+    assert_eq!(sq.tables.len(), 2, "back and front fan tables");
+    for t in &sq.tables {
+        assert_eq!(t.rows.len(), 1 + 7, "header + stations 0..=6");
+    }
+
+    // Rectangular / sloped hopper: width, height and the four-face length table.
+    for (name, h) in [
+        ("rect_hopper", ShapeInput::RectHopper(hopper_input(150.0, 200.0, 120.0, 300.0, 120.0, 100.0, 80.0))),
+        ("sloped_hopper", ShapeInput::SlopedHopper(slope_input())),
+    ] {
+        let hp = h.compute().unwrap();
+        assert!(hp.dim_labels.iter().any(|l| l.text.starts_with("폭=")), "{name}: width dim");
+        assert!(hp.dim_labels.iter().any(|l| l.text.starts_with("높이=")), "{name}: height dim");
+        let t = &hp.tables[0];
+        assert_eq!(t.rows.len(), 5, "{name}: header + 4 faces");
+        assert_eq!(t.rows[0].len(), 6, "{name}: 6 columns");
+        assert_eq!(t.rows[1][0], "1");
+    }
+}
+
+#[test]
+fn eccentric_sscrew_and_pipe_have_coordinate_tables() {
+    // Eccentric cone: width/height labels and the B/T coordinate table.
+    let ecc = ecc_input(150.0, 100.0, 200.0, 20.0, 15.0).compute().unwrap();
+    assert!(ecc.dim_labels.iter().any(|l| l.text.starts_with("폭=")));
+    assert!(ecc.dim_labels.iter().any(|l| l.text.starts_with("높이=")));
+    let et = &ecc.tables[0];
+    assert_eq!(et.rows.len(), 14, "header + stations 0..=12");
+    assert_eq!(et.rows[0].len(), 6);
+    assert_eq!(et.rows[1][0], "0");
+    assert_eq!(et.rows[13][1], "360");
+
+    // Staggered screw: width/height labels and the O/I coordinate table.
+    let ss = sscrew_input(100.0, 300.0, 200.0, 1000.0).compute().unwrap();
+    assert!(ss.dim_labels.iter().any(|l| l.text.starts_with("폭=")));
+    assert!(ss.dim_labels.iter().any(|l| l.text.starts_with("높이=")));
+    assert_eq!(ss.tables[0].rows.len(), 14);
+    assert_eq!(ss.tables[0].rows[0].len(), 5);
+
+    // Pipe insert: branch pitch/width/height dims, hole 2s/2r and the combined table.
+    let pi = pipe_input(10.0, 30.0, 12).compute().unwrap();
+    let pl: Vec<&str> = pi.dim_labels.iter().map(|l| l.text.as_str()).collect();
+    assert!(pl.iter().any(|t| t.starts_with("e=")), "{pl:?}");
+    assert!(pl.iter().any(|t| t.starts_with("πd=")));
+    assert!(pl.iter().any(|t| t.starts_with("높이=")));
+    assert!(pl.iter().any(|t| t.starts_with("2s=")));
+    assert!(pl.iter().any(|t| t.starts_with("2r=")));
+    assert_eq!(pi.tables[0].rows.len(), 14, "header + stations 0..=12");
+    assert_eq!(pi.tables[0].rows[0].len(), 6);
+    // The hole outline no longer repeats its first point as a zero-length closing edge.
+    let OutlinePrim::Polyline { points: hole_pts, closed } = &pi.outline[1] else { panic!("hole outline") };
+    assert!(*closed);
+    assert_eq!(hole_pts.len(), 12);
+}
+
+#[test]
+fn include_dims_false_omits_dimensions_and_the_sm_dim_layer() {
+    let mut s = Session::new();
+    let r = s.execute("sheetmetal", &json!({ "shape": "elbow", "n": 3, "D": 200, "X": 300, "divisions": 12, "include_dims": false })).unwrap();
+    assert_eq!(r["includeDims"], false);
+    assert_eq!(r["counts"]["dimLines"].as_u64(), Some(0));
+    assert_eq!(r["counts"]["dimLabels"].as_u64(), Some(0));
+    assert_eq!(r["counts"]["ordinateLabels"].as_u64(), Some(0));
+    assert_eq!(r["counts"]["tables"].as_u64(), Some(0));
+    assert_eq!(r["counts"]["tableRows"].as_u64(), Some(0));
+    assert_eq!(r["counts"]["labels"].as_u64(), Some(3), "title labels are kept");
+    let d = s.doc().unwrap();
+    assert!(d.layer(LAYER_DIM).is_none(), "no SM_DIM layer when dimensions are off");
+    assert!(d.layer(LAYER_OUTLINE).is_some());
+    for h in r["handles"].as_array().unwrap() {
+        let h = Handle::parse_hex(h.as_str().unwrap()).unwrap();
+        assert_ne!(d.entity(h).unwrap().common.layer.as_str(), LAYER_DIM);
+    }
+    // compute_opts(false) equals the stripped pattern; bounds shrink to geometry + labels.
+    let pat = ShapeInput::Elbow(elbow_input(3, 300.0, 200.0, 12)).compute_opts(false).unwrap();
+    assert!(pat.dim_lines.is_empty() && pat.dim_labels.is_empty() && pat.ordinate_labels.is_empty() && pat.tables.is_empty());
+    assert_eq!(pat.bounds, pat.preview_bounds);
+    assert_eq!(pat.labels.len(), 3);
+    let full = ShapeInput::Elbow(elbow_input(3, 300.0, 200.0, 12)).compute_opts(true).unwrap();
+    assert!(full.bounds.max.x > pat.bounds.max.x + 10.0, "full pattern extends to its table");
+    // An explicit true restores the dimensions.
+    let r2 = s.execute("sheetmetal", &json!({ "shape": "cone", "D1": 100, "D2": 200, "H": 150, "include_dims": true })).unwrap();
+    assert_eq!(r2["includeDims"], true);
+    assert!(s.doc().unwrap().layer(LAYER_DIM).is_some());
 }

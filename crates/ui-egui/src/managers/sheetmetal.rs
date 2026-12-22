@@ -147,6 +147,8 @@ struct State {
     t: f64,
     neutral: bool,
     divisions: u32,
+    /// Include the automatic mark-out dimensions and coordinate table (default true).
+    include_dims: bool,
     at_x: f64,
     at_y: f64,
     error: Option<String>,
@@ -208,6 +210,7 @@ impl State {
             t: 0.0,
             neutral: true,
             divisions: 24,
+            include_dims: true,
             at_x: 0.0,
             at_y: 0.0,
             error: None,
@@ -332,6 +335,7 @@ impl State {
         m.insert("shape".into(), json!(shape.key()));
         m.insert("t".into(), json!(self.t));
         m.insert("neutral".into(), json!(self.neutral));
+        m.insert("include_dims".into(), json!(self.include_dims));
         if uses_divisions(shape) {
             m.insert("divisions".into(), json!(self.divisions));
         }
@@ -442,9 +446,14 @@ fn entity_count(app: &CadApp) -> usize {
         .unwrap_or(0)
 }
 
-/// Open the Sheet Metal Patterns dialog afresh.
+/// Open the Sheet Metal Patterns dialog afresh. Any interactive placement still running (from a
+/// previous "Pick Point on Canvas" or another command) is cancelled so its canvas preview
+/// cannot stay behind the dialog.
 pub(super) fn open(app: &mut CadApp) {
     SHEETMETAL_GEN.fetch_add(1, Ordering::Relaxed);
+    if app.session.running.is_some() {
+        app.session.cancel();
+    }
     app.ui.dialog = Some("sheetmetal".into());
 }
 
@@ -566,6 +575,8 @@ fn draw_common(ui: &mut egui::Ui, st: &mut State) {
             }
         });
     }
+    ui.checkbox(&mut st.include_dims, crate::i18n::t("Include dimensions and coordinate table"))
+        .on_hover_text(crate::i18n::t("Add overall dimensions, division pitch, station numbers and a mark-out coordinate table (layer SM_DIM)"));
 }
 
 fn draw_shape_inputs(ui: &mut egui::Ui, st: &mut State) {
@@ -633,9 +644,15 @@ fn draw_shape_inputs(ui: &mut egui::Ui, st: &mut State) {
     }
 }
 
-fn draw_summary(ui: &mut egui::Ui, pat: &Pattern2D) {
+fn draw_summary(ui: &mut egui::Ui, pat: &Pattern2D, max_height: f32) {
     ui.label(RichText::new(crate::i18n::t("Pattern Results")).strong());
-    egui::ScrollArea::vertical().id_salt("sheetmetal_results").max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
+    // Quantise the list height to whole rows (monospace line ~15 px + 3 px spacing) so the
+    // scroll area never cuts a row in half.
+    let row_pitch = 20.0_f32;
+    let raw = (max_height - 250.0).clamp(120.0, 460.0);
+    let rows = ((raw / row_pitch).floor() as usize).max(4);
+    let list_h = rows as f32 * row_pitch + 8.0;
+    egui::ScrollArea::vertical().id_salt("sheetmetal_results").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("sheetmetal_results_grid").num_columns(3).striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
             for SummaryRow { symbol, label, unit: _, value, .. } in &pat.summary_rows {
                 ui.label(RichText::new(symbol.as_str()).monospace());
@@ -655,17 +672,23 @@ fn unit_of(pat: &Pattern2D, symbol: &str) -> &'static str {
     pat.summary_rows.iter().find(|r| r.symbol == symbol).map_or("", |r| r.unit)
 }
 
-/// Paint the pattern in the available space, fitted to its bounds.
-fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D) {
+/// Paint the pattern in the available space, fitted to its preview bounds (without the
+/// coordinate table and dense ordinate labels). Everything is clipped to the preview rect, and
+/// labels are placed in screen space so their pixel line spacing never overlaps when the
+/// pattern is fitted small.
+fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D, max_h: f32) {
     let tokens = Tokens::get();
     let avail = ui.available_size();
-    let size = egui::vec2(avail.x.max(360.0), avail.y.clamp(380.0, 640.0));
+    let h = avail.y.min(max_h).clamp(200.0, 640.0);
+    let size = egui::vec2(avail.x.max(300.0), h);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter_at(rect);
+    // Strictly clip to the preview rect (intersected with the dialog's clip rect) so no stroke
+    // or label can leak outside the preview box.
+    let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, tokens.field);
     painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
 
-    let b: Bounds2 = pat.bounds;
+    let b: Bounds2 = pat.preview_bounds;
     if !(b.width().is_finite() && b.height().is_finite()) || b.width() <= 0.0 || b.height() <= 0.0 {
         return;
     }
@@ -708,10 +731,51 @@ fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D) {
             painter.extend(egui::Shape::dashed_line(&pts, bend_stroke, 6.0, 4.0));
         }
     }
+    // Automatic mark-out dimension lines (green) over the geometry.
+    let dim_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(90, 200, 120));
+    for line in &pat.dim_lines {
+        let pts: Vec<egui::Pos2> = line.points.iter().map(|p| to_screen(*p)).collect();
+        if pts.len() >= 2 {
+            painter.add(egui::Shape::line(pts, dim_stroke));
+        }
+    }
+    // Labels: piece titles and overall dimension labels only (the dense ordinate heights and
+    // the coordinate table stay in the drawing). Screen-space collision avoidance keeps the
+    // minimum pixel line spacing readable even when the pattern is fitted very small.
     let text_color = egui::Color32::from_rgb(230, 200, 60);
+    let dim_color = egui::Color32::from_rgb(160, 225, 150);
+    let mut placed: Vec<egui::Rect> = Vec::new();
+    let mut draw_label = |at: Vec2, text: &str, height: f64, primary: bool| {
+        let p = to_screen(at);
+        if p.x < rect.left() - 4.0 || p.x > rect.right() + 4.0 || p.y < rect.top() - 4.0 || p.y > rect.bottom() + 4.0 {
+            return;
+        }
+        let (min_px, max_px) = if primary { (10.0, 16.0) } else { (8.5, 12.5) };
+        let px = ((height as f32) * scale).clamp(min_px, max_px);
+        let color = if primary { text_color } else { dim_color };
+        let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(px), color);
+        let gs = galley.size();
+        let mut bottom = p.y;
+        let mut label_rect = egui::Rect::from_min_max(egui::pos2(p.x, bottom - gs.y), egui::pos2(p.x + gs.x, bottom));
+        // Nudge upward a few line heights to clear an earlier label (keeps the lines apart in
+        // screen pixels even when the world-space gap shrinks below one text height).
+        let mut tries = 0;
+        while placed.iter().any(|r| r.expand(1.5).intersects(label_rect)) && tries < 6 {
+            bottom -= gs.y + 2.0;
+            label_rect = egui::Rect::from_min_max(egui::pos2(p.x, bottom - gs.y), egui::pos2(p.x + gs.x, bottom));
+            tries += 1;
+        }
+        if placed.iter().any(|r| r.expand(1.5).intersects(label_rect)) {
+            return; // no room left: drop this secondary label instead of overlapping
+        }
+        placed.push(label_rect);
+        painter.galley(label_rect.min, galley, color);
+    };
     for Label2D { at, text, height, rotation: _ } in &pat.labels {
-        let px = ((*height as f32) * scale).clamp(8.0, 18.0);
-        painter.text(to_screen(*at), egui::Align2::LEFT_BOTTOM, text, egui::FontId::proportional(px), text_color);
+        draw_label(*at, text, *height, true);
+    }
+    for Label2D { at, text, height, rotation: _ } in &pat.dim_labels {
+        draw_label(*at, text, *height, false);
     }
 }
 
@@ -790,6 +854,18 @@ fn draw_ks_tab(ui: &mut egui::Ui, st: &mut State) {
 // The dialog
 // ---------------------------------------------------------------------------------------------
 
+/// Usable dialog size limits for the current screen: the window is capped to the content rect
+/// minus a small margin so its title bar and bottom action bar always stay fully visible (even
+/// on a standard Windows desktop with the taskbar).
+fn window_limits(ctx: &egui::Context) -> (egui::Rect, egui::Vec2) {
+    let screen = ctx.content_rect();
+    let constrain = screen.shrink(8.0);
+    // egui measures the outer window a little larger than the requested size (frame margin and
+    // title bar); leave a 40 px cushion on top of the 8 px margin so the outer rect still fits.
+    let max_size = egui::vec2((constrain.width() - 40.0).max(480.0), (constrain.height() - 40.0).max(320.0));
+    (constrain, max_size)
+}
+
 /// The Sheet Metal Patterns dialog.
 pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let uid = drawing_uid(app);
@@ -802,7 +878,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut st = kept.unwrap_or_else(|| State::new(generation, uid));
 
     let computed: Option<Result<Pattern2D, String>> = match st.tab {
-        Tab::Shape(_) => Some(st.input().compute()),
+        Tab::Shape(_) => Some(st.input().compute_opts(st.include_dims)),
         Tab::Ks => None,
     };
 
@@ -810,16 +886,23 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut pick_clicked = false;
     let mut close_clicked = false;
 
+    let (constrain, max_size) = window_limits(ctx);
+    let default_size = egui::vec2(1040.0_f32.min(max_size.x), 680.0_f32.min(max_size.y));
+    // Height left for the dialog body once the title bar, tabs and bottom action bar are placed.
+    let body_max_h = (max_size.y - 150.0).max(220.0);
+
     egui::Window::new(crate::i18n::t("Sheet Metal Patterns"))
         .id(egui::Id::unique("sheetmetal_window"))
         .open(open)
         .collapsible(false)
         .resizable(true)
-        .default_size(egui::vec2(1040.0, 680.0))
+        .default_size(default_size)
+        .max_size(max_size)
+        .constrain_to(constrain)
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .default_pos(constrain.center())
         .show(ctx, |ui| {
-            ui.set_min_width(960.0);
+            ui.set_min_width(960.0_f32.min(max_size.x - 24.0));
             draw_tabs(ui, &mut st);
             ui.separator();
             match st.tab {
@@ -828,21 +911,26 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(380.0);
-                            draw_common(ui, &mut st);
-                            ui.separator();
-                            draw_shape_inputs(ui, &mut st);
-                            ui.separator();
-                            match &computed {
-                                Some(Ok(pat)) => draw_summary(ui, pat),
-                                Some(Err(e)) => {
-                                    ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
-                                }
-                                None => {}
-                            }
+                            egui::ScrollArea::vertical().id_salt("sheetmetal_left").max_height(body_max_h).auto_shrink([false, true]).show(
+                                ui,
+                                |ui| {
+                                    draw_common(ui, &mut st);
+                                    ui.separator();
+                                    draw_shape_inputs(ui, &mut st);
+                                    ui.separator();
+                                    match &computed {
+                                        Some(Ok(pat)) => draw_summary(ui, pat, body_max_h),
+                                        Some(Err(e)) => {
+                                            ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
+                                        }
+                                        None => {}
+                                    }
+                                },
+                            );
                         });
                         ui.separator();
                         ui.vertical(|ui| match &computed {
-                            Some(Ok(pat)) => draw_preview(ui, pat),
+                            Some(Ok(pat)) => draw_preview(ui, pat, body_max_h),
                             Some(Err(e)) => {
                                 ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
                             }

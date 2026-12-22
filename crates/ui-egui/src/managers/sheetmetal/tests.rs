@@ -199,4 +199,82 @@ fn sheetmetal_menu_and_korean_labels_are_translated() {
     assert_eq!(crate::i18n::tr("ko", "Close"), "닫기");
     assert_eq!(crate::i18n::tr("ko", "Diameter D (mm)"), "직경 D (mm)");
     assert_eq!(crate::i18n::tr("ko", "Centre radius X (mm)"), "중심 반경 X (mm)");
+    // Dimensions checkbox and its tooltip.
+    assert_eq!(crate::i18n::tr("ko", "Include dimensions and coordinate table"), "치수·좌표표 포함");
+    assert_eq!(
+        crate::i18n::tr("ko", "Add overall dimensions, division pitch, station numbers and a mark-out coordinate table (layer SM_DIM)"),
+        "전체 치수, 등분 간격, 스테이션 번호와 표시용 좌표표를 추가합니다 (도면층 SM_DIM)"
+    );
+}
+
+#[test]
+fn include_dims_checkbox_reaches_params_and_drawing_insertion() {
+    let mut app = app_new();
+    let mut st = State::new(SHEETMETAL_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    st.tab = Tab::Shape(Shape::Elbow);
+    assert!(st.include_dims, "dimensions are included by default");
+    assert_eq!(st.params(false)["include_dims"], json!(true));
+    st.include_dims = false;
+    assert_eq!(st.params(true)["include_dims"], json!(false));
+    // With the box unchecked no SM_DIM layer or dimension entities are created.
+    assert!(insert_into_drawing(&mut app, &mut st), "insert without dims succeeded");
+    let doc = app.session.doc().unwrap();
+    assert!(doc.layer("SM_OUTLINE").is_some());
+    assert!(doc.layer("SM_DIM").is_none(), "no SM_DIM layer with dimensions off");
+    let h_texts = doc.model.iter().filter(|e| e.common.layer == "SM_TEXT").count();
+    assert_eq!(h_texts, 3, "only the three elbow title labels (no dimension or table text)");
+
+    // With the box checked the SM_DIM layer and the dimension entities are inserted.
+    let mut app2 = app_new();
+    let mut st2 = State::new(SHEETMETAL_GEN.load(Ordering::Relaxed), drawing_uid(&app2));
+    st2.tab = Tab::Shape(Shape::Elbow);
+    assert!(insert_into_drawing(&mut app2, &mut st2));
+    let doc2 = app2.session.doc().unwrap();
+    assert!(doc2.layer("SM_DIM").is_some());
+    assert!(doc2.model.iter().any(|e| e.common.layer == "SM_DIM"));
+    assert!(doc2.model.iter().filter(|e| e.common.layer == "SM_TEXT").count() > 3);
+}
+
+#[test]
+fn dialog_window_fits_the_screen_with_room_for_title_bar_and_bottom_buttons() {
+    for (w, h) in [(1920.0_f32, 1040.0_f32), (1366.0, 700.0), (1280.0, 680.0)] {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = app_new();
+        open(&mut app);
+        let mut open_flag = true;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                dialog(&mut app, ui.ctx(), &mut open_flag);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(open_flag, "{w}x{h}: dialog stays open");
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::unique("sheetmetal_window"))).unwrap_or_else(|| panic!("{w}x{h}: window rect"));
+        assert!(rect.top() >= screen.top() - 0.5, "{w}x{h}: title bar stays on screen: {rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5, "{w}x{h}: bottom action bar stays on screen: {rect:?}");
+        assert!(rect.left() >= screen.left() - 0.5 && rect.right() <= screen.right() + 0.5, "{w}x{h}: window stays on screen: {rect:?}");
+        // The limits helper never asks for more than the content rect minus the margin.
+        let (constrain, max_size) = window_limits(&ctx);
+        assert!(max_size.x <= constrain.width() && max_size.y <= constrain.height(), "{w}x{h}: limits within the content rect");
+    }
+}
+
+#[test]
+fn opening_the_spring_dialog_cancels_a_running_sheetmetal_preview() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = app_new();
+    let mut st = State::new(SHEETMETAL_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    app.ui.dialog = Some("sheetmetal".into());
+    assert!(start_placement(&mut app, &ctx, &mut st));
+    assert!(app.session.running.is_some(), "sheetmetal placement preview is running");
+    // Switching to the spring dialog must clear the dangling canvas preview state.
+    super::super::spring::open(&mut app);
+    assert!(app.session.running.is_none(), "running sheetmetal placement cancelled when the spring dialog opens");
+    assert_eq!(app.ui.dialog.as_deref(), Some("spring"));
+    resume(&mut app, &ctx);
+    assert_eq!(app.ui.dialog.as_deref(), Some("spring"), "the old sheetmetal state must not reopen its dialog");
 }

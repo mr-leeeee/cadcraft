@@ -283,3 +283,59 @@ fn spring_menu_and_korean_labels_are_translated() {
     // Chinese menu/command label for the completeness test.
     assert_eq!(crate::i18n::tr("zh", "Compression Spring..."), "压缩弹簧设计·计算器...");
 }
+
+#[test]
+fn results_label_and_ground_ends_help_are_translated_to_korean() {
+    assert_eq!(crate::i18n::tr("ko", "Results"), "계산 결과");
+    assert_eq!(
+        crate::i18n::tr("ko", "Flatten the end coils (ground ends: theoretical Hs = Nt·d; calculated and drawn conservatively as (Nt+1)·d)"),
+        "양단을 연마해 평탄하게 함 (양단 연마 시 이론 밀착장 Hs = Nt·d, 계산·표시는 보수적으로 (Nt+1)·d 적용)"
+    );
+    // The engine draws Hs consistently with the checked ground-ends state.
+    let st = State::new(SPRING_GEN.load(Ordering::Relaxed), None);
+    assert!(st.ground_ends);
+    let res = compute(&st.input()).unwrap();
+    assert!(res.drawing.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"), "labels: {:?}", res.drawing.labels);
+}
+
+#[test]
+fn spring_dialog_window_fits_the_screen_with_room_for_title_bar_and_bottom_buttons() {
+    for (w, h) in [(1920.0_f32, 1040.0_f32), (1366.0, 700.0), (1280.0, 680.0)] {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = app_new();
+        open(&mut app);
+        let mut open_flag = true;
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                dialog(&mut app, ui.ctx(), &mut open_flag);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(open_flag, "{w}x{h}: dialog stays open");
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::unique("spring_window"))).unwrap_or_else(|| panic!("{w}x{h}: window rect"));
+        assert!(rect.top() >= screen.top() - 0.5, "{w}x{h}: title bar stays on screen: {rect:?}");
+        assert!(rect.bottom() <= screen.bottom() + 0.5, "{w}x{h}: bottom action bar stays on screen: {rect:?}");
+        assert!(rect.left() >= screen.left() - 0.5 && rect.right() <= screen.right() + 0.5, "{w}x{h}: window stays on screen: {rect:?}");
+        let (constrain, max_size) = window_limits(&ctx);
+        assert!(max_size.x <= constrain.width() && max_size.y <= constrain.height(), "{w}x{h}: limits within the content rect");
+    }
+}
+
+#[test]
+fn opening_the_sheetmetal_dialog_cancels_a_running_spring_preview() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = app_new();
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    app.ui.dialog = Some("spring".into());
+    assert!(start_placement(&mut app, &ctx, &mut st));
+    assert!(app.session.running.is_some());
+    super::super::sheetmetal::open(&mut app);
+    assert!(app.session.running.is_none(), "running spring placement cancelled when the sheetmetal dialog opens");
+    assert_eq!(app.ui.dialog.as_deref(), Some("sheetmetal"));
+    resume(&mut app, &ctx);
+    assert_eq!(app.ui.dialog.as_deref(), Some("sheetmetal"));
+}
