@@ -80,6 +80,123 @@ impl Align {
     }
 }
 
+/// The Part Table dialog's last saved values: its cells, column widths and alignments, row height,
+/// per-row heights and text height. Saved automatically when the table is inserted or updated and
+/// by the dialog's Save Current Values button; restored by Load Last Saved. Kept in the app
+/// preferences across restarts ([`CadApp::prefs_json`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BomTablePreset {
+    data: Vec<Vec<String>>,
+    col_widths: Vec<f64>,
+    col_aligns: Vec<Align>,
+    row_height: f64,
+    row_heights: Vec<f64>,
+    text_height: f64,
+}
+
+fn positive_number(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|n| n.is_finite() && *n > 0.0)
+}
+
+impl BomTablePreset {
+    /// The snapshot of the dialog's current values.
+    fn from_state(st: &State) -> Self {
+        Self {
+            data: st.data.clone(),
+            col_widths: st.col_widths.clone(),
+            col_aligns: st.col_aligns.clone(),
+            row_height: st.row_height,
+            row_heights: st.row_heights.clone(),
+            text_height: st.text_height,
+        }
+    }
+
+    /// Restore the snapshot into the dialog's grid, keeping its edit target and insertion point.
+    fn apply_to(&self, st: &mut State) {
+        st.data = self.data.iter().take(MAX_ROWS).map(|row| row.iter().take(MAX_COLS).cloned().collect()).collect();
+        st.col_widths = self.col_widths.iter().take(MAX_COLS).copied().collect();
+        st.col_aligns = self.col_aligns.iter().take(MAX_COLS).copied().collect();
+        st.row_height = self.row_height;
+        st.row_heights = self.row_heights.clone();
+        st.text_height = self.text_height;
+        st.focus = None;
+        st.error = None;
+        normalize(st);
+    }
+
+    /// The snapshot as JSON for the app preferences.
+    pub(crate) fn to_json(&self) -> Value {
+        json!({
+            "data": self.data,
+            "col_widths": self.col_widths,
+            "col_aligns": self.col_aligns.iter().map(|a| a.json()).collect::<Vec<_>>(),
+            "row_height": self.row_height,
+            "row_heights": self.row_heights,
+            "text_height": self.text_height,
+        })
+    }
+
+    /// A snapshot read back from the preferences; `None` when the saved value is malformed.
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
+        if !v.is_object() {
+            return None;
+        }
+        let data: Vec<Vec<String>> = v
+            .get("data")?
+            .as_array()?
+            .iter()
+            .take(MAX_ROWS)
+            .map(|row| row.as_array().and_then(|r| r.iter().take(MAX_COLS).map(|c| c.as_str().map(str::to_string)).collect()))
+            .collect::<Option<Vec<_>>>()?;
+        if data.is_empty() {
+            return None;
+        }
+        let col_widths: Vec<f64> = v.get("col_widths")?.as_array()?.iter().take(MAX_COLS).map(positive_number).collect::<Option<Vec<_>>>()?;
+        if col_widths.is_empty() {
+            return None;
+        }
+        let col_aligns: Vec<Align> = v
+            .get("col_aligns")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .take(MAX_COLS)
+                    .map(|value| match value.as_str() {
+                        Some("center") => Align::Center,
+                        Some("right") => Align::Right,
+                        _ => Align::Left,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let row_height = positive_number(v.get("row_height")?)?;
+        let text_height = positive_number(v.get("text_height")?)?;
+        let row_heights: Vec<f64> = v
+            .get("row_heights")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().take(MAX_ROWS).map(|value| value.as_f64().filter(|h| h.is_finite() && *h > 0.0).unwrap_or(row_height)).collect())
+            .unwrap_or_default();
+        Some(Self { data, col_widths, col_aligns, row_height, row_heights, text_height })
+    }
+}
+
+/// Save the dialog's current values as the last-values snapshot, kept in the app preferences.
+fn remember_last_values(app: &mut CadApp, st: &State) {
+    app.bomtable_last = Some(BomTablePreset::from_state(st));
+}
+
+/// Restore the saved last-values snapshot into the dialog's grid. Returns false, leaving the grid
+/// as it is, when nothing has been saved yet.
+fn load_last_values(last: Option<&BomTablePreset>, st: &mut State) -> bool {
+    match last {
+        Some(preset) => {
+            preset.apply_to(st);
+            true
+        }
+        None => false,
+    }
+}
+
 /// The dialog's state while open (also kept while the dialog is hidden for a canvas point pick).
 #[derive(Clone, Debug)]
 pub(crate) struct State {
@@ -470,6 +587,7 @@ fn insert_into_drawing(app: &mut CadApp, st: &mut State) -> bool {
             if edited {
                 st.edit_handle = None;
             }
+            remember_last_values(app, st);
             true
         }
         Err(e) => {
@@ -532,6 +650,9 @@ pub(crate) fn resume(app: &mut CadApp, ctx: &egui::Context) {
     }
     let uid = drawing_uid(app);
     let placed = uid == st.uid && table_count(app) > st.pick_tables;
+    if placed {
+        remember_last_values(app, &st);
+    }
     st.picking = false;
     st.pick_uid = None;
     let same_drawing = uid == st.uid;
@@ -574,7 +695,7 @@ pub(crate) fn open_edit(app: &mut CadApp) {
     open_selected(app);
 }
 
-fn draw_templates(ui: &mut egui::Ui, st: &mut State) {
+fn draw_templates(ui: &mut egui::Ui, st: &mut State, last: &mut Option<BomTablePreset>) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(crate::tl!("Template")).strong());
         if ui.button(crate::tl!("BOM Template")).on_hover_text(crate::tl!("Part No. | Part Name | Material | Spec | Qty | Remarks")).clicked() {
@@ -587,6 +708,22 @@ fn draw_templates(ui: &mut egui::Ui, st: &mut State) {
         ui.add(egui::DragValue::new(&mut st.empty_cols).speed(0.2).range(1..=MAX_COLS)).labelled_by(cols_label.id);
         if ui.button(crate::tl!("Empty Table")).on_hover_text(crate::tl!("Start a blank table with this many rows and columns")).clicked() {
             apply_empty_template(st);
+        }
+        ui.separator();
+        if ui
+            .button(crate::tl!("Save Current Values"))
+            .on_hover_text(crate::tl!("Remember the current table, sizes and text height as the last values"))
+            .clicked()
+        {
+            *last = Some(BomTablePreset::from_state(st));
+            st.error = None;
+        }
+        let load = ui
+            .add_enabled(last.is_some(), egui::Button::new(crate::tl!("Load Last Saved")))
+            .on_hover_text(crate::tl!("Restore the table, sizes and text height you saved last"))
+            .on_disabled_hover_text(crate::tl!("No saved values yet: save them with Save Current Values, or insert a table"));
+        if load.clicked() {
+            load_last_values(last.as_ref(), st);
         }
     });
 }
@@ -821,7 +958,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         .default_pos(ctx.content_rect().center())
         .show(ctx, |ui| {
             ui.set_min_width(700.0);
-            draw_templates(ui, &mut st);
+            draw_templates(ui, &mut st, &mut app.bomtable_last);
             ui.separator();
             draw_format(ui, &mut st);
             ui.separator();
@@ -1044,6 +1181,7 @@ mod tests {
         assert!(start_placement(&mut app, &ctx, &mut st));
         assert_eq!(app.ui.dialog, None, "hidden while picking");
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("bomtable.insert"));
+        assert!(app.bomtable_last.is_none(), "saved when the table is actually placed");
         resume(&mut app, &ctx);
         assert_eq!(app.ui.dialog, None, "still picking");
         app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(7.0, 8.0))).unwrap();
@@ -1052,6 +1190,7 @@ mod tests {
         let t = table_of(&app);
         assert_eq!(t.insert.xy(), cadcraft_geom::Vec2::new(7.0, 8.0));
         assert_eq!(t.cells[0][0].text, "품번");
+        assert_eq!(app.bomtable_last, Some(BomTablePreset::from_state(&st)), "placing on the canvas auto-saves the last values");
     }
 
     #[test]
@@ -1069,6 +1208,7 @@ mod tests {
         assert_eq!(kept.data[1][1], "내 편집");
         assert!(!kept.picking);
         assert!(app.session.doc().unwrap().model.is_empty());
+        assert!(app.bomtable_last.is_none(), "a cancelled pick saves nothing");
     }
 
     #[test]
@@ -1199,6 +1339,20 @@ mod tests {
         assert_eq!(crate::i18n::tr("ko", "Pick Point on Canvas"), "캔버스에서 위치 찍기");
         assert_eq!(crate::i18n::tr("ko", "Auto-Fill Part Numbers (1, 2, 3...)"), "품번 자동 채우기 (1, 2, 3...)");
         assert_eq!(crate::i18n::tr("ko", "Auto-Fit Column Widths"), "열 너비 자동 맞춤");
+        assert_eq!(crate::i18n::tr("ko", "Save Current Values"), "현재 값 저장");
+        assert_eq!(crate::i18n::tr("ko", "Load Last Saved"), "마지막 값 불러오기");
+        assert_eq!(
+            crate::i18n::tr("ko", "Remember the current table, sizes and text height as the last values"),
+            "현재 표 내용과 크기·문자 높이를 마지막 값으로 저장합니다"
+        );
+        assert_eq!(
+            crate::i18n::tr("ko", "Restore the table, sizes and text height you saved last"),
+            "마지막으로 저장한 표 내용과 크기·문자 높이를 불러옵니다"
+        );
+        assert_eq!(
+            crate::i18n::tr("ko", "No saved values yet: save them with Save Current Values, or insert a table"),
+            "저장된 값이 없습니다. 현재 값 저장을 누르거나 표를 도면에 넣으면 저장됩니다"
+        );
         assert_eq!(crate::i18n::tr("ko", "Fit each column width to its longest text"), "가장 긴 텍스트에 맞춰 각 열의 너비를 자동으로 맞춥니다");
         assert_eq!(crate::i18n::tr("ko", "Drag to change the column width"), "드래그해서 열 너비 조절");
         assert_eq!(crate::i18n::tr("ko", "Drag to change the row height"), "드래그해서 행 높이 조절");
@@ -1425,5 +1579,153 @@ mod tests {
         assert!((st.row_heights[0] - (before + 4.0)).abs() < 0.01, "a 16 px downward drag makes the row 4 mm taller, got {}", st.row_heights[0]);
         assert_eq!(st.row_heights[1], 8.0, "the other rows keep their height");
         assert_eq!(st.row_height, 8.0, "the shared row height is unchanged");
+    }
+
+    #[test]
+    fn saving_current_values_then_loading_restores_a_reset_grid_exactly() {
+        let mut app = app_new();
+        let mut st = default_state(1, drawing_uid(&app), app.session.doc().ok());
+        st.data[1] = vec!["1".into(), "볼트".into(), "S45C".into(), "M8x20".into(), "4".into(), "도금".into()];
+        st.data[2][1] = "너트".into();
+        st.col_widths = vec![12.0, 30.5, 14.0, 16.0, 9.0, 18.0];
+        st.col_aligns = vec![Align::Center, Align::Left, Align::Right, Align::Left, Align::Center, Align::Right];
+        st.row_height = 9.5;
+        st.row_heights = vec![8.0, 11.0, 12.5, 8.0];
+        st.text_height = 3.25;
+        // Save Current Values stores the dialog's values as the last-values snapshot.
+        app.bomtable_last = Some(BomTablePreset::from_state(&st));
+        assert!(app.bomtable_last.is_some(), "has_saved");
+
+        // Reset the dialog to a blank table (Empty Table), and lose focus and error state.
+        let mut grid = default_state(1, drawing_uid(&app), app.session.doc().ok());
+        grid.empty_rows = 2;
+        grid.empty_cols = 3;
+        apply_empty_template(&mut grid);
+        grid.focus = Some((0, 0));
+        grid.error = Some("old error".into());
+        assert_ne!(grid.data, st.data);
+
+        // Load Last Saved restores every saved value.
+        assert!(load_last_values(app.bomtable_last.as_ref(), &mut grid));
+        assert_eq!(grid.data, st.data);
+        assert_eq!(grid.col_widths, st.col_widths);
+        assert_eq!(grid.col_aligns, st.col_aligns);
+        assert_eq!(grid.row_height, st.row_height);
+        assert_eq!(grid.row_heights, st.row_heights);
+        assert_eq!(grid.text_height, st.text_height);
+        assert_eq!(grid.focus, None);
+        assert_eq!(grid.error, None);
+
+        // The snapshot is kept in the app preferences and survives a restart.
+        let prefs = app.prefs_json();
+        let mut restarted = app_new();
+        assert!(restarted.bomtable_last.is_none());
+        restarted.load_prefs(&prefs);
+        assert_eq!(restarted.bomtable_last, app.bomtable_last);
+        let mut grid = default_state(2, drawing_uid(&restarted), restarted.session.doc().ok());
+        apply_empty_template(&mut grid);
+        assert!(load_last_values(restarted.bomtable_last.as_ref(), &mut grid));
+        assert_eq!((grid.data, grid.col_widths, grid.row_heights), (st.data.clone(), st.col_widths.clone(), st.row_heights.clone()));
+        // Malformed or older preferences are ignored, keeping the saved snapshot.
+        for bad in [
+            r#"{"bomtableLast": "oops"}"#,
+            r#"{"bomtableLast": {"data": []}}"#,
+            r#"{"bomtableLast": {"data": [["A"]], "col_widths": [0], "row_height": 8, "text_height": 2.5}}"#,
+            r#"{"bomtableLast": {"data": [["A"]], "col_widths": [], "row_height": 8, "text_height": 2.5}}"#,
+            r#"{"bomtableLast": {"data": [["A"]], "col_widths": [10], "row_height": -1, "text_height": 2.5}}"#,
+            "[]",
+        ] {
+            restarted.load_prefs(bad);
+            assert_eq!(restarted.bomtable_last, app.bomtable_last, "{bad}");
+        }
+        // A snapshot read back from prefs clamps nothing valid away: a finite saved value stays.
+        let saved = app.bomtable_last.clone().unwrap();
+        let once = BomTablePreset::from_json(&saved.to_json()).unwrap();
+        assert_eq!(once, saved);
+    }
+
+    #[test]
+    fn loading_without_saved_values_leaves_the_current_table_alone() {
+        let app = app_new();
+        assert!(app.bomtable_last.is_none(), "nothing saved yet");
+        let mut st = default_state(1, drawing_uid(&app), app.session.doc().ok());
+        st.data[1][1] = "내 편집".into();
+        st.col_widths[0] = 21.0;
+        st.row_heights[1] = 13.0;
+        let before = BomTablePreset::from_state(&st);
+        assert!(!load_last_values(app.bomtable_last.as_ref(), &mut st), "nothing to load");
+        assert_eq!(BomTablePreset::from_state(&st), before, "the grid is untouched");
+    }
+
+    #[test]
+    fn inserting_and_updating_a_table_auto_saves_the_last_values() {
+        let mut app = app_new();
+        let mut st = default_state(1, drawing_uid(&app), app.session.doc().ok());
+        st.data[1] = vec!["1".into(), "볼트".into(), "S45C".into(), "M8x20".into(), "4".into(), "도금".into()];
+        st.col_widths[1] = 33.0;
+        set_row_height_all(&mut st, 9.0);
+        st.row_heights[2] = 12.0;
+        st.text_height = 3.0;
+        st.col_aligns[5] = Align::Right;
+        assert!(app.bomtable_last.is_none());
+        // Insert into Drawing saves the inserted values automatically.
+        assert!(insert_into_drawing(&mut app, &mut st));
+        let saved = BomTablePreset::from_state(&st);
+        assert_eq!(app.bomtable_last, Some(saved.clone()));
+        // A failed insert does not overwrite the saved values.
+        st.text_height = 0.0;
+        assert!(!insert_into_drawing(&mut app, &mut st));
+        assert_eq!(app.bomtable_last, Some(saved.clone()));
+        st.text_height = 3.0;
+
+        // Edit the inserted table and apply (Update Table): the new values are saved too.
+        let handle = app.session.selection()[0];
+        let mut edit = state_for_table(1, drawing_uid(&app), handle, app.session.doc().unwrap()).unwrap();
+        assert_eq!(app.bomtable_last, Some(BomTablePreset::from_state(&edit)), "the saved snapshot matches the table after insert");
+        edit.data[1][1] = "너트".into();
+        edit.col_widths[0] = 19.0;
+        edit.row_heights[1] = 15.0;
+        edit.text_height = 2.75;
+        edit.col_aligns[1] = Align::Center;
+        assert!(insert_into_drawing(&mut app, &mut edit));
+        let updated = BomTablePreset::from_state(&edit);
+        assert_ne!(updated, saved);
+        assert_eq!(app.bomtable_last, Some(updated));
+        // Loading the updated snapshot restores the edited values.
+        let mut grid = default_state(2, drawing_uid(&app), app.session.doc().ok());
+        assert!(load_last_values(app.bomtable_last.as_ref(), &mut grid));
+        assert_eq!(grid.data[1][1], "너트");
+        assert_eq!(grid.col_widths[0], 19.0);
+        assert_eq!(grid.row_heights[1], 15.0);
+        assert_eq!(grid.text_height, 2.75);
+        assert_eq!(grid.col_aligns[1], Align::Center);
+    }
+
+    #[test]
+    fn dialog_draws_with_and_without_saved_last_values() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = app_new();
+        // Without saved values the dialog draws (the Load Last Saved button is disabled).
+        open(&mut app);
+        let mut open_flag = true;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        assert!(open_flag);
+        assert!(app.bomtable_last.is_none());
+        // With saved values the dialog still opens on the fresh template; the user loads them.
+        let mut st = default_state(BOMTABLE_GEN.load(Ordering::Relaxed), drawing_uid(&app), app.session.doc().ok());
+        st.data[1][0] = "7".into();
+        app.bomtable_last = Some(BomTablePreset::from_state(&st));
+        open(&mut app);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        let shown = temp::<State>(&ctx, STATE_KEY).unwrap();
+        assert_eq!(shown.data[1][0], "", "opening afresh keeps the BOM template");
+        assert!(app.bomtable_last.is_some(), "until Load Last Saved is clicked the saved values stay");
     }
 }

@@ -321,6 +321,9 @@ pub struct CadApp {
     pub ui: UiState,
     /// The table the Part Table dialog is editing in place (`None`: it builds a new one).
     pub(crate) bomtable_edit: Option<cadcraft_doc::Handle>,
+    /// The Part Table dialog's last saved values, restored by its Load Last Saved button and
+    /// kept across restarts in the preferences (`bomtableLast`).
+    pub(crate) bomtable_last: Option<managers::bomtable::BomTablePreset>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -462,6 +465,7 @@ impl CadApp {
             session,
             ui: UiState::default(),
             bomtable_edit: None,
+            bomtable_last: None,
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
@@ -851,6 +855,9 @@ impl CadApp {
         if !self.ui.shortcuts.is_empty() {
             prefs["shortcuts"] = json!(self.ui.shortcuts);
         }
+        if let Some(preset) = &self.bomtable_last {
+            prefs["bomtableLast"] = preset.to_json();
+        }
         prefs.to_string()
     }
 
@@ -902,6 +909,9 @@ impl CadApp {
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
             self.ui.shortcuts = keys::from_prefs(keys);
+        }
+        if let Some(preset) = v.get("bomtableLast").and_then(managers::bomtable::BomTablePreset::from_json) {
+            self.bomtable_last = Some(preset);
         }
     }
 

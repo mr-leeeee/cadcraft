@@ -1382,6 +1382,11 @@ menu	Util	유틸
 	Columns	열 수
 	Empty Table	빈 표
 	Start a blank table with this many rows and columns	지정한 행·열 수로 빈 표를 만듭니다
+	Save Current Values	현재 값 저장
+	Remember the current table, sizes and text height as the last values	현재 표 내용과 크기·문자 높이를 마지막 값으로 저장합니다
+	Load Last Saved	마지막 값 불러오기
+	Restore the table, sizes and text height you saved last	마지막으로 저장한 표 내용과 크기·문자 높이를 불러옵니다
+	No saved values yet: save them with Save Current Values, or insert a table	저장된 값이 없습니다. 현재 값 저장을 누르거나 표를 도면에 넣으면 저장됩니다
 	Row height	행 높이
 	(applies to all rows)	(모든 행에 적용)
 	Column widths and alignment	열 너비와 정렬
