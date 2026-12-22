@@ -1487,3 +1487,50 @@ menu	Util	유틸
 	Stainless steel plate and strip	스테인리스 강판·강대
 	Carbon steel castings	탄소강 주강품
 	Gray iron castings (no yield point)	회주철품 (항복 개념 없음)
+	Compression Spring...	압축 스프링 설계·계산기...
+	Compression Spring	압축 스프링 설계·계산기
+	Material	재질
+	SWP-B (Piano wire B)	SWP-B (피아노선 B종)
+	SWP-A (Piano wire A)	SWP-A (피아노선 A종)
+	SWC (Hard-drawn wire)	SWC (경강선)
+	SUS304-WPB (Stainless spring wire)	SUS304-WPB (스테인리스 스프링강선)
+	SUP9 (Alloy spring steel)	SUP9 (스프링강)
+	SUP10 (Alloy spring steel)	SUP10 (스프링강)
+	PBW (Phosphor bronze)	PBW (인청동선)
+	User defined	사용자 지정
+	Shear modulus G (GPa)	횡탄성계수 G (GPa)
+	Tensile strength σb (MPa)	인장강도 σb (MPa)
+	Load preset values	프리셋 값 불러오기
+	Wire diameter d (mm)	선경 d (mm)
+	Outer diameter D2 (mm)	외경 D2 (mm)
+	Mean diameter D (mm)	평균지름 D (mm)
+	Inner diameter D1 (mm)	내경 D1 (mm)
+	Effective turns Na	유효권수 Na
+	Total turns Nt	총권수 Nt
+	Free length L (mm)	자유장 L (mm)
+	Ground ends	양단 연마
+	Flatten the end coils (ground ends: Hs = Nt·d shown alongside)	양단 권수를 평탄하게 연마합니다 (연마 기준 Hs = Nt·d를 함께 표시)
+	Stress condition	허용응력 조건
+	Static (τ_allow = 0.45 σb)	정적 (τ_allow = 0.45 σb)
+	Dynamic / repeated (τ_allow = 0.30 σb)	동적·반복 (τ_allow = 0.30 σb)
+	Direct input (τ_allow)	직접 입력 (τ_allow)
+	Allowable shear stress τ_allow (MPa)	허용전단응력 τ_allow (MPa)
+	Allowable stress ratio	허용응력 비율
+	Load stages	하중 단계
+	Stage count	단계 수
+	Stage	단계
+	Auto default	기본값 자동
+	Recalculate defaults	기본값 다시 계산
+	Compression length B (mm)	압축길이 B (mm)
+	Overall verdict	종합 판정
+	Load stages (B, δ, P, τ)	하중 단계 (B, δ, P, τ)
+	B (mm)	압축길이 B (mm)
+	δ (mm)	변위 δ (mm)
+	P N (kgf)	하중 P N (kgf)
+	τ MPa	전단응력 τ (MPa)
+	Verdict	판정
+	Design checks	설계 검사
+	Spring Preview	스프링 미리보기
+	Insert the 1:1 spring side view at the insertion point	스프링 측면도와 요약표를 삽입점에 1:1 실치수로 넣습니다
+	±5% (N)	±5% (N)
+	τ MPa (%)	τ MPa (허용 대비 %)

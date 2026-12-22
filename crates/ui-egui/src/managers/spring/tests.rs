@@ -1,0 +1,285 @@
+use super::*;
+use crate::{CadApp, Services};
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::spring::parse_input;
+use serde_json::Value;
+
+fn app_new() -> CadApp {
+    CadApp::new(Session::new(), Services::default())
+}
+
+fn state_of(ctx: &egui::Context) -> State {
+    temp::<State>(ctx, STATE_KEY).expect("dialog state stored")
+}
+
+fn render_dialog(app: &mut CadApp) {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    open(app);
+    let mut open_flag = true;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        dialog(app, ui.ctx(), &mut open_flag);
+    });
+    out.textures_delta.clear();
+    assert!(open_flag, "dialog stays open");
+}
+
+#[test]
+fn spring_route_opens_the_dialog_and_draws_headlessly() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = app_new();
+
+    // Typed SPRING / CSPRING without parameters opens the dialog.
+    assert!(super::super::route(&mut app, "spring", &Value::Null).is_some());
+    assert_eq!(app.ui.dialog.as_deref(), Some("spring"));
+    app.ui.dialog = None;
+    assert!(super::super::route(&mut app, "cspring", &Value::Null).is_some());
+    assert_eq!(app.ui.dialog.as_deref(), Some("spring"));
+
+    // JSON parameters are left to the engine command (never routed to the dialog).
+    let params = json!({ "material": "swp_b", "d": 2, "D": 20, "Na": 10, "L": 80 });
+    assert!(super::super::route(&mut app, "spring", &params).is_none());
+
+    open(&mut app);
+    let mut open_flag = true;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        dialog(&mut app, ui.ctx(), &mut open_flag);
+    });
+    out.textures_delta.clear();
+    assert!(open_flag);
+    let st = state_of(&ctx);
+    assert_eq!(st.material, Material::SwpB);
+    assert_eq!(st.stage_count, MAX_STAGES);
+    let res = compute(&st.input()).expect("default case computes");
+    assert_eq!(res.verdict, Verdict::Ok, "default state is OK: {:?}", res.checks);
+    assert!(res.stages.len() == MAX_STAGES);
+    assert!(app.ui.dialog.as_deref() == Some("spring"));
+}
+
+#[test]
+fn materials_stress_modes_and_the_params_round_trip_match_the_engine() {
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), None);
+    assert_eq!(st.d, 2.0);
+    assert!((st.g_mpa - 78_500.0).abs() < 1e-9);
+    assert!((st.sigma_b_mpa - 2010.0).abs() < 1e-9);
+
+    // Changing the material applies its preset G and σb(d); editing d re-applies the preset.
+    st.material = Material::Pbw;
+    st.apply_preset();
+    assert!((st.g_mpa - 42_200.0).abs() < 1e-9, "PBW G = 42.2 GPa");
+    assert!((st.sigma_b_mpa - 750.0).abs() < 1e-9, "PBW σb");
+    st.material = Material::Sus304Wpb;
+    st.d = 2.8;
+    st.apply_preset();
+    assert!((st.g_mpa - 68_500.0).abs() < 1e-9, "SUS304-WPB G = 68.5 GPa");
+    assert!((st.sigma_b_mpa - 1_763.333_3).abs() < 1e-3, "SUS304 σb at Ø2.8");
+    st.material = Material::SwpB;
+    st.d = 3.2;
+    st.apply_preset();
+    assert!((st.sigma_b_mpa - 1860.0).abs() < 1e-9, "SWP-B σb at Ø3.2");
+
+    // Static / dynamic / direct-allowable modes reach the engine through `input()`.
+    st.d = 2.0;
+    st.apply_preset();
+    st.stress_mode = StressMode::Dynamic;
+    st.stress_ratio = 0.30;
+    assert!((compute(&st.input()).unwrap().tau_allow_mpa - 603.0).abs() < 1e-9);
+    st.stress_mode = StressMode::Custom;
+    st.tau_allow_custom = 500.0;
+    assert!((compute(&st.input()).unwrap().tau_allow_mpa - 500.0).abs() < 1e-9);
+
+    // Manual G and σb edits override the preset.
+    let mut edited = State::new(SPRING_GEN.load(Ordering::Relaxed), None);
+    edited.material = Material::Custom;
+    edited.g_mpa = 75_000.0;
+    edited.sigma_b_mpa = 1800.0;
+    edited.stress_mode = StressMode::Static;
+    edited.stress_ratio = 0.45;
+    let res = compute(&edited.input()).unwrap();
+    assert!((res.tau_allow_mpa - 810.0).abs() < 1e-9);
+
+    // The dialog's JSON params parse back to the same engine input and results.
+    edited.at_x = 12.5;
+    edited.at_y = -4.0;
+    let params = edited.params(false);
+    let from_params = parse_input(&params).expect("dialog params parse");
+    let a = compute(&edited.input()).unwrap();
+    let b = compute(&from_params).unwrap();
+    assert!((a.index - b.index).abs() < 1e-12 && (a.rate_n_mm - b.rate_n_mm).abs() < 1e-12);
+    assert!((a.tau_allow_mpa - b.tau_allow_mpa).abs() < 1e-12);
+    assert_eq!(a.stages.len(), b.stages.len());
+    for (x, y) in a.stages.iter().zip(b.stages.iter()) {
+        assert!((x.load_n - y.load_n).abs() < 1e-9 && (x.shear_mpa - y.shear_mpa).abs() < 1e-9);
+    }
+    assert_eq!(edited.params(true)["at"], json!([12.5, -4.0]));
+
+    // Old sheet material name and the SUS304 correction survive the dialog → params → engine path.
+    let mut sts = State::new(SPRING_GEN.load(Ordering::Relaxed), None);
+    sts.material = Material::Sus304Wpb;
+    sts.d = 2.8;
+    sts.mean_d = 16.2;
+    sts.n_active = 10.0;
+    sts.n_total = 12.0;
+    sts.free_length = 69.5;
+    sts.apply_preset();
+    sts.stages = [58.38, 56.84, 54.44, 48.26, 43.93];
+    sts.auto_stages = false;
+    let p = sts.params(false);
+    let res = compute(&parse_input(&p).unwrap()).unwrap();
+    assert_eq!(res.verdict, Verdict::Warn, "L/D 4.29 → 주의");
+}
+
+#[test]
+fn insert_button_action_inserts_the_spring_and_reports_invalid_dimensions() {
+    let mut app = app_new();
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    st.at_x = 25.0;
+    st.at_y = -10.0;
+    assert!(insert_into_drawing(&mut app, &mut st), "insert succeeded");
+    assert!(st.error.is_none());
+    assert!(!app.session.doc().unwrap().model.is_empty());
+    let layers: Vec<&str> = app.session.doc().unwrap().layers.iter().map(|l| l.name.as_str()).collect();
+    for name in ["SPRING_OUTLINE", "SPRING_CENTER", "SPRING_TEXT"] {
+        assert!(layers.contains(&name), "layer {name} created");
+    }
+
+    // Invalid geometry (mean diameter not above the wire diameter): stays open with a message
+    // and inserts nothing more.
+    let before = app.session.doc().unwrap().model.iter().count();
+    let mut st_bad = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    st_bad.mean_d = 2.0;
+    assert!(!insert_into_drawing(&mut app, &mut st_bad));
+    assert!(st_bad.error.as_deref().is_some_and(|e| e.contains("평균지름")), "{:?}", st_bad.error);
+    assert_eq!(app.session.doc().unwrap().model.iter().count(), before);
+}
+
+#[test]
+fn pick_point_hides_the_dialog_and_inserts_on_the_clicked_point() {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = app_new();
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    app.ui.dialog = Some("spring".into());
+    assert!(start_placement(&mut app, &ctx, &mut st));
+    assert_eq!(app.ui.dialog, None, "hidden while picking");
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("spring"));
+
+    resume(&mut app, &ctx);
+    assert_eq!(app.ui.dialog, None, "still picking");
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(7.0, 8.0))).unwrap();
+    resume(&mut app, &ctx);
+    assert_eq!(app.ui.dialog, None, "inserted: the dialog stays closed");
+    assert!(!app.session.doc().unwrap().model.is_empty());
+    let kept = state_of(&ctx);
+    assert!(!kept.picking);
+
+    // Esc during the pick reopens the dialog with the same state.
+    let mut st2 = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    st2.mean_d = 24.0;
+    app.ui.dialog = None;
+    assert!(start_placement(&mut app, &ctx, &mut st2));
+    app.session.cancel();
+    resume(&mut app, &ctx);
+    assert_eq!(app.ui.dialog.as_deref(), Some("spring"));
+    let kept = state_of(&ctx);
+    assert!(!kept.picking);
+    assert_eq!(kept.mean_d, 24.0, "the edited values are kept");
+}
+
+#[test]
+fn every_verdict_renders_in_the_dialog() {
+    // OK: the default state.
+    let mut app = app_new();
+    render_dialog(&mut app);
+
+    // 주의: small spring index C = 3.
+    let mut warn_app = app_new();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    open(&mut warn_app);
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&warn_app));
+    st.mean_d = 6.0;
+    st.auto_stages = false;
+    st.stages[0] = 78.0;
+    st.stage_count = 1;
+    assert_eq!(compute(&st.input()).unwrap().verdict, Verdict::Warn);
+    set_temp(&ctx, STATE_KEY, st);
+    let mut open_flag = true;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        dialog(&mut warn_app, ui.ctx(), &mut open_flag);
+    });
+    out.textures_delta.clear();
+    assert!(open_flag);
+
+    // NG: dynamic limit exceeded.
+    let mut ng_app = app_new();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    open(&mut ng_app);
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&ng_app));
+    st.stress_mode = StressMode::Dynamic;
+    st.stress_ratio = 0.30;
+    st.auto_stages = false;
+    st.stages[0] = 35.0;
+    st.stage_count = 1;
+    assert_eq!(compute(&st.input()).unwrap().verdict, Verdict::Ng);
+    set_temp(&ctx, STATE_KEY, st);
+    let mut open_flag = true;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        dialog(&mut ng_app, ui.ctx(), &mut open_flag);
+    });
+    out.textures_delta.clear();
+    assert!(open_flag);
+}
+
+#[test]
+fn spring_menu_and_korean_labels_are_translated() {
+    let app = app_new();
+    let util = crate::menus::tree(&app).into_iter().find(|(m, _)| m == "Util").expect("Util menu").1;
+    assert!(
+        util.iter().any(|e| matches!(e, crate::menus::Entry::Item { label, id, .. } if label == "Compression Spring..." && id == "spring")),
+        "Util has Compression Spring..."
+    );
+    assert_eq!(crate::i18n::tr_menu("ko", "Util"), "유틸");
+    assert_eq!(crate::i18n::tr("ko", "Compression Spring..."), "압축 스프링 설계·계산기...");
+    assert_eq!(crate::i18n::tr("ko", "Compression Spring"), "압축 스프링 설계·계산기");
+    assert_eq!(crate::i18n::t("Compression Spring..."), "Compression Spring...", "English default");
+    // Material names.
+    for (en, ko) in [
+        ("SWP-B (Piano wire B)", "SWP-B (피아노선 B종)"),
+        ("SWP-A (Piano wire A)", "SWP-A (피아노선 A종)"),
+        ("SWC (Hard-drawn wire)", "SWC (경강선)"),
+        ("SUS304-WPB (Stainless spring wire)", "SUS304-WPB (스테인리스 스프링강선)"),
+        ("SUP9 (Alloy spring steel)", "SUP9 (스프링강)"),
+        ("SUP10 (Alloy spring steel)", "SUP10 (스프링강)"),
+        ("PBW (Phosphor bronze)", "PBW (인청동선)"),
+        ("User defined", "사용자 지정"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "material name {en}");
+    }
+    // Dialog labels.
+    for (en, ko) in [
+        ("Material", "재질"),
+        ("Wire diameter d (mm)", "선경 d (mm)"),
+        ("Outer diameter D2 (mm)", "외경 D2 (mm)"),
+        ("Mean diameter D (mm)", "평균지름 D (mm)"),
+        ("Inner diameter D1 (mm)", "내경 D1 (mm)"),
+        ("Effective turns Na", "유효권수 Na"),
+        ("Total turns Nt", "총권수 Nt"),
+        ("Free length L (mm)", "자유장 L (mm)"),
+        ("Ground ends", "양단 연마"),
+        ("Stress condition", "허용응력 조건"),
+        ("Load stages", "하중 단계"),
+        ("Overall verdict", "종합 판정"),
+        ("Design checks", "설계 검사"),
+        ("Spring Preview", "스프링 미리보기"),
+        ("Insert into Drawing", "도면에 넣기"),
+        ("Pick Point on Canvas", "캔버스에서 위치 찍기"),
+        ("Close", "닫기"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "dialog label {en}");
+    }
+    // Chinese menu/command label for the completeness test.
+    assert_eq!(crate::i18n::tr("zh", "Compression Spring..."), "压缩弹簧设计·计算器...");
+}

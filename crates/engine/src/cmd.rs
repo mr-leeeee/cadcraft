@@ -56,6 +56,7 @@ mod selecttools;
 mod settings;
 pub mod sheetmetal;
 mod spline_opts;
+pub mod spring;
 pub mod table;
 mod text_justify;
 mod textstyle_cli;
@@ -229,6 +230,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(inquiry::specs());
         v.extend(settings::specs());
         v.extend(sheetmetal::specs());
+        v.extend(spring::specs());
         v.extend(options::specs());
         v.extend(interface::specs());
         v.extend(utility::specs());

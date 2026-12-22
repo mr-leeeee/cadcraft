@@ -470,6 +470,7 @@ pub const NO_FILES: &[&str] = &[
     "parallel.check",
     "volume.measure",
     "sheetmetal",
+    "spring",
     "bomtable",
     "bomtable.insert",
     "bomtable.update",
