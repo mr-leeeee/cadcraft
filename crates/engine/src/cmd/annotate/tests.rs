@@ -1009,13 +1009,121 @@ fn partno_align_interactive_selects_direction_and_reference_point() {
     assert!((center_of(&s, c1).0 - Vec2::new(30.0, 1.0)).len() < 1e-9);
     assert!((center_of(&s, c2).0 - Vec2::new(30.0, 4.0)).len() < 1e-9);
     // With a pickfirst selection the direction is asked at once; Enter keeps Horizontal and the
-    // next Enter aligns to the mean Y.
+    // next Enter aligns to the mean Y. Both circles were left on X = 30 by the vertical align, so
+    // the overlap check pushes the second one clear along X instead of stacking them.
     s.set_selection(all);
     s.start("partno.align").unwrap();
     assert!(s.prompt_text().contains("Select alignment direction"), "{}", s.prompt_text());
     s.input(Input::Enter).unwrap();
     s.input(Input::Enter).unwrap();
     assert!(s.running.is_none());
-    assert!((center_of(&s, c1).0 - Vec2::new(30.0, 2.5)).len() < 1e-9);
-    assert!((center_of(&s, c2).0 - Vec2::new(30.0, 2.5)).len() < 1e-9);
+    let (p1, r1) = center_of(&s, c1);
+    let (p2, r2) = center_of(&s, c2);
+    assert!((p1 - Vec2::new(30.0, 2.5)).len() < 1e-9);
+    let min_gap = r1 + r2 + r1.max(r2) * 0.4;
+    assert!((p2.y - 2.5).abs() < 1e-9, "same Y: {p2:?}");
+    assert!((p2.x - p1.x - min_gap).abs() < 1e-9, "pushed to the minimum gap: {p1:?} {p2:?}");
+}
+
+/// The balloon circles and radii of a few placed balloons, with their circles in creation order.
+fn balloons_of(s: &Session, vs: &[&Value]) -> Vec<(Handle, Handle, Handle, Vec2)> {
+    vs.iter().map(|v| balloon_of(s, v)).collect()
+}
+
+/// Every adjacent pair in `centers` (already in order along the line) is clear of one another:
+/// its distance is at least the two radii plus the 40% margin.
+fn assert_no_overlap(centers: &[(Vec2, f64)]) {
+    for w in centers.windows(2) {
+        let ((a, ra), (b, rb)) = (w[0], w[1]);
+        let min_gap = ra + rb + ra.max(rb) * 0.4;
+        assert!(a.dist(b) >= min_gap - 1e-9, "overlap: {a:?} ({ra}) and {b:?} ({rb}), gap {}", a.dist(b));
+    }
+}
+
+#[test]
+fn partno_align_horizontal_spreads_balloons_stacked_on_one_x() {
+    let mut s = Session::new();
+    let v1 = s.execute("partno", &json!({ "arrow": [0.0, 5.0], "balloon": [10.0, 5.0], "number": 1 })).unwrap();
+    let v2 = s.execute("partno", &json!({ "arrow": [1.0, 20.0], "balloon": [10.0, 20.0], "number": 2 })).unwrap();
+    let v3 = s.execute("partno", &json!({ "arrow": [2.0, 35.0], "balloon": [10.0, 35.0], "number": 3 })).unwrap();
+    let bs = balloons_of(&s, &[&v1, &v2, &v3]);
+    let handles: Vec<String> = [&v1, &v2, &v3].iter().flat_map(|v| partno_handles(v)).map(|h| h.hex()).collect();
+    let res = s.execute("partno.align", &json!({ "handles": handles, "mode": "horizontal" })).unwrap();
+    assert_eq!(res["aligned"], json!(3));
+    assert_eq!(res["reference"], json!(20.0), "mean of 5, 20 and 35");
+    // All on Y = 20, in X order (equal X broken by the arrow's X), with no two circles overlapping.
+    let centers: Vec<(Vec2, f64)> = bs.iter().map(|(_, c, _, _)| center_of(&s, *c)).collect();
+    for (p, _) in &centers {
+        assert!((p.y - 20.0).abs() < 1e-9, "{p:?}");
+    }
+    assert!(centers[0].0.x < centers[1].0.x && centers[1].0.x < centers[2].0.x, "{centers:?}");
+    assert!((centers[0].0.x - 10.0).abs() < 1e-9, "the first balloon stays at its X");
+    assert_no_overlap(&centers);
+    // Each number text sits at its circle's centre, and each leader still starts on its part and
+    // ends on the moved rim.
+    for ((l, c, t, arrow), (p, r)) in bs.iter().zip(&centers) {
+        assert!((center_of(&s, *c).0 - *p).len() < 1e-9);
+        assert!((text_insert(&s, *t) - *p).len() < 1e-9);
+        let (start, end) = leader_ends(&s, *l);
+        assert!((start - *arrow).len() < 1e-12, "the arrow end stays on the part");
+        assert!((end.dist(*p) - r).abs() < 1e-9, "the leader meets the moved rim");
+    }
+}
+
+#[test]
+fn partno_align_vertical_spreads_balloons_stacked_on_one_y() {
+    let mut s = Session::new();
+    let v1 = s.execute("partno", &json!({ "arrow": [10.0, 0.0], "balloon": [10.0, 10.0], "number": 1 })).unwrap();
+    let v2 = s.execute("partno", &json!({ "arrow": [20.0, 1.0], "balloon": [20.0, 10.0], "number": 2 })).unwrap();
+    let v3 = s.execute("partno", &json!({ "arrow": [30.0, 2.0], "balloon": [30.0, 10.0], "number": 3 })).unwrap();
+    let bs = balloons_of(&s, &[&v1, &v2, &v3]);
+    let handles: Vec<String> = [&v1, &v2, &v3].iter().flat_map(|v| partno_handles(v)).map(|h| h.hex()).collect();
+    let res = s.execute("partno.align", &json!({ "handles": handles, "mode": "vertical" })).unwrap();
+    assert_eq!(res["aligned"], json!(3));
+    assert!((res["reference"].as_f64().unwrap() - 20.0).abs() < 1e-9, "mean of 10, 20 and 30");
+    // All on X = 20, in Y order (equal Y broken by the arrow's Y), with no two circles overlapping.
+    let centers: Vec<(Vec2, f64)> = bs.iter().map(|(_, c, _, _)| center_of(&s, *c)).collect();
+    for (p, _) in &centers {
+        assert!((p.x - 20.0).abs() < 1e-9, "{p:?}");
+    }
+    assert!(centers[0].0.y < centers[1].0.y && centers[1].0.y < centers[2].0.y, "{centers:?}");
+    assert!((centers[0].0.y - 10.0).abs() < 1e-9, "the first balloon stays at its Y");
+    assert_no_overlap(&centers);
+    for ((l, c, t, arrow), (p, r)) in bs.iter().zip(&centers) {
+        assert!((center_of(&s, *c).0 - *p).len() < 1e-9);
+        assert!((text_insert(&s, *t) - *p).len() < 1e-9);
+        let (start, end) = leader_ends(&s, *l);
+        assert!((start - *arrow).len() < 1e-12);
+        assert!((end.dist(*p) - r).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn partno_align_keeps_balloons_that_already_have_room() {
+    let mut s = Session::new();
+    // Two balloons all but on top of each other, and a third far down the line.
+    let v1 = s.execute("partno", &json!({ "arrow": [0.0, 0.0], "balloon": [10.0, 1.0], "number": 1 })).unwrap();
+    let v2 = s.execute("partno", &json!({ "arrow": [1.0, 5.0], "balloon": [10.1, 2.0], "number": 2 })).unwrap();
+    let v3 = s.execute("partno", &json!({ "arrow": [2.0, 9.0], "balloon": [50.0, 3.0], "number": 3 })).unwrap();
+    let (_, c1, _, _) = balloon_of(&s, &v1);
+    let (_, c2, _, _) = balloon_of(&s, &v2);
+    let (_, c3, _, _) = balloon_of(&s, &v3);
+    let (_, r1) = center_of(&s, c1);
+    let (_, r2) = center_of(&s, c2);
+    let handles: Vec<String> = [&v1, &v2, &v3].iter().flat_map(|v| partno_handles(v)).map(|h| h.hex()).collect();
+    s.execute("partno.align", &json!({ "handles": handles, "mode": "horizontal" })).unwrap();
+    let (p1, _) = center_of(&s, c1);
+    let (p2, _) = center_of(&s, c2);
+    let (p3, _) = center_of(&s, c3);
+    // The first stays, the second is pushed just clear of it, the distant third is untouched.
+    assert!((p1.x - 10.0).abs() < 1e-9, "{p1:?}");
+    let min_gap = r1 + r2 + r1.max(r2) * 0.4;
+    assert!((p2.x - (10.0 + min_gap)).abs() < 1e-9, "{p2:?}");
+    assert!((p3 - Vec2::new(50.0, 2.0)).len() < 1e-9, "a balloon with room keeps its X: {p3:?}");
+    // Aligning again changes nothing: the balloons are already clear of one another.
+    let all: Vec<String> = [&v1, &v2, &v3].iter().flat_map(|v| partno_handles(v)).map(|h| h.hex()).collect();
+    s.execute("partno.align", &json!({ "handles": all, "mode": "horizontal" })).unwrap();
+    assert!((center_of(&s, c1).0 - p1).len() < 1e-9);
+    assert!((center_of(&s, c2).0 - p2).len() < 1e-9);
+    assert!((center_of(&s, c3).0 - p3).len() < 1e-9);
 }

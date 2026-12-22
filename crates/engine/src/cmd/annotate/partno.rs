@@ -151,7 +151,7 @@ impl Interactive for PartNoM {
 }
 
 /// How `partno.align` lines up the balloons: `Horizontal` gives every balloon circle one Y (X
-/// stays); `Vertical` gives them one X (Y stays).
+/// spreads them along the line); `Vertical` gives them one X (Y spreads them along the line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AlignMode {
     Horizontal,
@@ -190,6 +190,23 @@ impl AlignMode {
         match self {
             Self::Horizontal => Vec2::new(p.x, v),
             Self::Vertical => Vec2::new(v, p.y),
+        }
+    }
+
+    /// The coordinate along the line (X for horizontal, Y for vertical): where neighbouring
+    /// balloons are kept apart.
+    fn along(self, p: Vec2) -> f64 {
+        match self {
+            Self::Horizontal => p.x,
+            Self::Vertical => p.y,
+        }
+    }
+
+    /// `p` with the along-the-line coordinate set to `v`.
+    fn with_along(self, p: Vec2, v: f64) -> Vec2 {
+        match self {
+            Self::Horizontal => Vec2::new(v, p.y),
+            Self::Vertical => Vec2::new(p.x, v),
         }
     }
 }
@@ -296,10 +313,29 @@ fn find_balloons(doc: &Drawing, handles: &[Handle]) -> Vec<Balloon> {
 /// Line up `handles`' balloons along `mode` at `at` (else at the mean of their centres). The
 /// circles and number texts move by the same offset; each leader keeps its arrow end fixed and
 /// meets the moved circle's rim again.
+///
+/// Since every circle ends on one line, balloons that were near each other along that line would
+/// land on top of each other. They are pushed apart just far enough: each neighbouring pair keeps
+/// `r_prev + r_curr + max(r_prev, r_curr) * 0.4` between centres (the two radii plus a small gap),
+/// moving only the balloons that are too close and only forward along the line, so balloons that
+/// already had room stay where they were.
 fn apply_align(s: &mut Session, handles: &[Handle], mode: AlignMode, at: Option<Vec2>) -> Result<Value> {
-    let balloons = {
+    let (balloons, arrow_along) = {
         let doc = s.doc()?;
-        find_balloons(doc, handles)
+        let balloons = find_balloons(doc, handles);
+        // The arrow point's coordinate along the line, for a deterministic order on ties.
+        let arrow_along: Vec<f64> = balloons
+            .iter()
+            .map(|b| {
+                b.leader
+                    .and_then(|lh| match doc.entity(lh).map(|e| &e.kind) {
+                        Some(EntityKind::Leader(l)) => l.vertices.first().map(|v| mode.along(v.xy())),
+                        _ => None,
+                    })
+                    .unwrap_or(f64::INFINITY)
+            })
+            .collect();
+        (balloons, arrow_along)
     };
     if balloons.is_empty() {
         return Err(bad("partno.align", "no part-number balloons in the selection"));
@@ -311,9 +347,33 @@ fn apply_align(s: &mut Session, handles: &[Handle], mode: AlignMode, at: Option<
             sum / balloons.len() as f64
         }
     };
+    // Visit the balloons in order along the line; equal positions are broken by the arrow point's
+    // coordinate and then the circle handle, so the result never depends on selection order.
+    let mut order: Vec<usize> = (0..balloons.len()).collect();
+    order.sort_by(|&i, &j| {
+        mode.along(balloons[i].center)
+            .total_cmp(&mode.along(balloons[j].center))
+            .then_with(|| arrow_along[i].total_cmp(&arrow_along[j]))
+            .then_with(|| balloons[i].circle.cmp(&balloons[j].circle))
+    });
+    let radius = |b: &Balloon| if b.radius.is_finite() && b.radius > 0.0 { b.radius } else { 0.0 };
+    let mut along = vec![0.0; balloons.len()];
+    for (k, &i) in order.iter().enumerate() {
+        let want = mode.along(balloons[i].center);
+        along[i] = if k == 0 {
+            want
+        } else {
+            let p = order[k - 1];
+            let r_prev = radius(&balloons[p]);
+            let r_cur = radius(&balloons[i]);
+            let min_gap = r_prev + r_cur + r_prev.max(r_cur) * 0.4;
+            let prev = along[p];
+            if want - prev < min_gap { prev + min_gap } else { want }
+        };
+    }
     let doc = s.doc_mut()?;
-    for b in &balloons {
-        let new_center = mode.with_axis(b.center, reference);
+    for (i, b) in balloons.iter().enumerate() {
+        let new_center = mode.with_along(mode.with_axis(b.center, reference), along[i]);
         let delta = new_center - b.center;
         if delta.len() <= 1e-12 {
             continue;
