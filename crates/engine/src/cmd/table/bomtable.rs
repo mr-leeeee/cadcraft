@@ -63,6 +63,8 @@ pub(crate) struct PartTableSpec {
     pub(crate) data: Vec<Vec<String>>,
     pub(crate) col_widths: Option<Vec<f64>>,
     pub(crate) row_height: Option<f64>,
+    /// Per-row heights; rows past this list keep `row_height` (or the default).
+    pub(crate) row_heights: Option<Vec<f64>>,
     pub(crate) text_height: Option<f64>,
     pub(crate) col_aligns: Vec<ColAlign>,
     pub(crate) at: Vec2,
@@ -76,13 +78,13 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             // dialog route still opens Part Table for a typed PT.
             .alias(&["bom"])
             .params(
-                "{data: [[text...]], col_widths?: [w...] (or colWidths), row_height?: h (or rowHeight), text_height?: h (or textHeight), col_aligns?: [left|center|right...] (or colAligns), at: [x,y]} → {handle, rows, cols}; without parameters (typed, menu) the app opens the Part Table dialog",
+                "{data: [[text...]], col_widths?: [w...] (or colWidths), row_height?: h (or rowHeight), row_heights?: [h...] (or rowHeights), text_height?: h (or textHeight), col_aligns?: [left|center|right...] (or colAligns), at: [x,y]} → {handle, rows, cols}; without parameters (typed, menu) the app opens the Part Table dialog",
             ),
         CommandSpec::new("bomtable.insert", "Insert Part Table", run_insert).params(
-            "{data: [[text...]], col_widths?: [w...], row_height?: h, text_height?: h, col_aligns?: [left|center|right...], at: [x,y]} → {handle, rows, cols}",
+            "{data: [[text...]], col_widths?: [w...], row_height?: h, row_heights?: [h...], text_height?: h, col_aligns?: [left|center|right...], at: [x,y]} → {handle, rows, cols}",
         ),
         CommandSpec::new("bomtable.update", "Update Part Table", run_update).params(
-            "{handle, data: [[text...]], col_widths?: [w...], row_height?: h, text_height?: h, col_aligns?: [left|center|right...], at?: [x,y]} → {handle, rows, cols}",
+            "{handle, data: [[text...]], col_widths?: [w...], row_height?: h, row_heights?: [h...], text_height?: h, col_aligns?: [left|center|right...], at?: [x,y]} → {handle, rows, cols}",
         ),
     ]
 }
@@ -146,6 +148,20 @@ fn parse_col_widths(p: &Value, cols: usize) -> std::result::Result<Option<Vec<f6
     Ok(Some(out))
 }
 
+fn parse_row_heights(p: &Value, rows: usize) -> std::result::Result<Option<Vec<f64>>, String> {
+    let Some(v) = get_any(p, &["row_heights", "rowHeights"]) else { return Ok(None) };
+    let arr = v.as_array().ok_or("`row_heights` must be an array of positive numbers")?;
+    let mut out = Vec::with_capacity(rows.min(arr.len()));
+    for (i, item) in arr.iter().take(rows).enumerate() {
+        let h = item
+            .as_f64()
+            .filter(|x| x.is_finite() && *x > 0.0 && *x <= 1e9)
+            .ok_or_else(|| format!("`row_heights[{i}]` must be a positive number"))?;
+        out.push(h);
+    }
+    Ok(Some(out))
+}
+
 fn parse_col_aligns(p: &Value, cols: usize) -> std::result::Result<Vec<ColAlign>, String> {
     let mut out = vec![ColAlign::Left; cols];
     let Some(v) = get_any(p, &["col_aligns", "colAligns"]) else { return Ok(out) };
@@ -164,6 +180,7 @@ fn parse_spec(p: &Value, require_at: bool) -> std::result::Result<PartTableSpec,
     let cols = data.first().map_or(1, Vec::len);
     let col_widths = parse_col_widths(p, cols)?;
     let row_height = parse_size(p, &["row_height", "rowHeight"], "row_height")?;
+    let row_heights = parse_row_heights(p, data.len())?;
     let text_height = parse_size(p, &["text_height", "textHeight"], "text_height")?;
     let col_aligns = parse_col_aligns(p, cols)?;
     let at = if require_at {
@@ -174,7 +191,7 @@ fn parse_spec(p: &Value, require_at: bool) -> std::result::Result<PartTableSpec,
             Some(_) => point_param(p, "at").ok_or_else(|| "`at` must be a point [x, y]".to_string())?,
         }
     };
-    Ok(PartTableSpec { data, col_widths, row_height, text_height, col_aligns, at })
+    Ok(PartTableSpec { data, col_widths, row_height, row_heights, text_height, col_aligns, at })
 }
 
 /// Build the table's cell grid, column widths, row heights and text height from `spec`.
@@ -191,6 +208,11 @@ pub(crate) fn build_part_table(doc: &Drawing, st: &TableStyle, at: Vec2, spec: &
     if let Some(h) = spec.row_height {
         for height in &mut t.row_heights {
             *height = h;
+        }
+    }
+    if let Some(heights) = &spec.row_heights {
+        for (i, h) in heights.iter().enumerate().take(t.row_heights.len()) {
+            t.row_heights[i] = *h;
         }
     }
     for (c, align) in spec.col_aligns.iter().enumerate().take(cols) {
@@ -305,6 +327,7 @@ pub fn part_table_params(doc: &Drawing, handle: Handle) -> std::result::Result<V
         "data": data,
         "col_widths": t.col_widths,
         "row_height": row_height,
+        "row_heights": t.row_heights,
         "text_height": text_height,
         "col_aligns": col_aligns,
         "at": [t.insert.x, t.insert.y],
@@ -319,13 +342,14 @@ fn parse_update_spec(p: &Value, existing_at: Vec2) -> std::result::Result<PartTa
     let cols = data.first().map_or(1, Vec::len);
     let col_widths = parse_col_widths(p, cols)?;
     let row_height = parse_size(p, &["row_height", "rowHeight"], "row_height")?;
+    let row_heights = parse_row_heights(p, data.len())?;
     let text_height = parse_size(p, &["text_height", "textHeight"], "text_height")?;
     let col_aligns = parse_col_aligns(p, cols)?;
     let at = match p.get("at") {
         None | Some(Value::Null) => existing_at,
         Some(_) => point_param(p, "at").ok_or_else(|| "`at` must be a point [x, y]".to_string())?,
     };
-    Ok(PartTableSpec { data, col_widths, row_height, text_height, col_aligns, at })
+    Ok(PartTableSpec { data, col_widths, row_height, row_heights, text_height, col_aligns, at })
 }
 
 /// Replace the table `handle` in place with the dialog's table: its cells, widths, row height,
@@ -477,6 +501,44 @@ mod tests {
         let g = cadcraft_render::table_geometry(d, &t);
         let at = |r: usize, c: usize| g.texts.iter().find(|tx| tx.row == r && tx.col == c).unwrap().attach;
         assert_eq!((at(0, 0), at(0, 1), at(0, 2)), (5, 4, 6));
+    }
+
+    #[test]
+    fn bomtable_insert_and_update_accept_per_row_heights() {
+        let mut s = Session::new();
+        let res = s
+            .execute(
+                "bomtable.insert",
+                &json!({
+                    "data": [["품번", "품명"], ["1", "볼트"], ["2", "너트"]],
+                    "row_height": 8.0,
+                    "row_heights": [10.0, 12.5, 7.0],
+                    "at": [0, 0]
+                }),
+            )
+            .unwrap();
+        let handle = Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        assert_eq!(table_of(&s, &res).row_heights, vec![10.0, 12.5, 7.0]);
+        // The dialog reads the per-row heights back.
+        let params = part_table_params(s.doc().unwrap(), handle).unwrap();
+        assert_eq!(params["row_heights"], json!([10.0, 12.5, 7.0]));
+        assert_eq!(params["row_height"], json!(10.0), "the first row gives the shared default");
+        // A shorter list keeps the shared row_height for the remaining rows.
+        let updated = s
+            .execute(
+                "bomtable.update",
+                &json!({
+                    "handle": handle.hex(),
+                    "data": [["품번", "품명"], ["1", "볼트"], ["2", "너트"]],
+                    "row_height": 9.0,
+                    "row_heights": [11.0],
+                }),
+            )
+            .unwrap();
+        assert_eq!(table_of(&s, &updated).row_heights, vec![11.0, 9.0, 9.0]);
+        // Invalid per-row heights are rejected.
+        let err = s.execute("bomtable.insert", &json!({ "data": [["A"]], "row_heights": [0.0], "at": [0, 0] })).unwrap_err().to_string();
+        assert!(err.contains("row_heights[0]"), "{err}");
     }
 
     #[test]

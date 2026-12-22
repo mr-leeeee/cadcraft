@@ -21,38 +21,38 @@ static BOMTABLE_GEN: AtomicU32 = AtomicU32::new(0);
 
 const STATE_KEY: &str = "bomtable_state";
 
-/// The BOM template's columns: header, default width at a 2.5 text height (mm), alignment.
-const BOM_COLUMNS: [(&str, f64, Align); 6] = [
-    ("품번", 15.0, Align::Center),
-    ("품명", 45.0, Align::Left),
-    ("재질", 20.0, Align::Center),
-    ("규격", 35.0, Align::Left),
-    ("수량", 12.0, Align::Center),
-    ("비고", 30.0, Align::Left),
-];
+/// The BOM template's columns: header and alignment. Column widths are auto-fitted to the text.
+const BOM_COLUMNS: [(&str, Align); 6] =
+    [("품번", Align::Center), ("품명", Align::Left), ("재질", Align::Center), ("규격", Align::Left), ("수량", Align::Center), ("비고", Align::Left)];
 /// Empty data rows the BOM template starts with (under its header row).
 const BOM_DATA_ROWS: usize = 3;
 const MAX_ROWS: usize = 500;
 const MAX_COLS: usize = 50;
 
-/// Screen pixels per millimetre for the grid cells (the scale the dialog has always used:
-/// a 15 mm column is 60 px wide).
+/// Screen pixels per millimetre for the grid cells. The same linear scale for every column and
+/// row, so the grid's proportions match the table drawn in the drawing (`col_widths` in mm).
 const GRID_PX_PER_MM: f32 = 4.0;
-/// The on-screen cell size limits: a very narrow column or short row stays usable.
-const GRID_MIN_COL_PX: f32 = 32.0;
-const GRID_MAX_COL_PX: f32 = 640.0;
-const GRID_MIN_ROW_PX: f32 = 18.0;
-const GRID_MAX_ROW_PX: f32 = 800.0;
-/// Width of the row-number column that carries the row height drag handle.
-const ROW_NUMBER_W: f32 = 28.0;
-const GRID_HEADER_H: f32 = 22.0;
-/// Width of the invisible strip on a column's right edge that starts a width drag.
-const COL_RESIZE_HIT_PX: f32 = 8.0;
 /// Limits for resizing by dragging a column edge or a row number.
 const MIN_COL_WIDTH_MM: f64 = 5.0;
 const MAX_COL_WIDTH_MM: f64 = 500.0;
 const MIN_ROW_HEIGHT_MM: f64 = 4.0;
 const MAX_ROW_HEIGHT_MM: f64 = 200.0;
+/// The on-screen cell size limits, in the same px/mm scale as the drawing's mm limits.
+const GRID_MIN_COL_PX: f32 = MIN_COL_WIDTH_MM as f32 * GRID_PX_PER_MM;
+const GRID_MAX_COL_PX: f32 = MAX_COL_WIDTH_MM as f32 * GRID_PX_PER_MM;
+const GRID_MIN_ROW_PX: f32 = MIN_ROW_HEIGHT_MM as f32 * GRID_PX_PER_MM;
+const GRID_MAX_ROW_PX: f32 = MAX_ROW_HEIGHT_MM as f32 * GRID_PX_PER_MM;
+/// Width of the row-number column that carries the row height drag handle.
+const ROW_NUMBER_W: f32 = 28.0;
+const GRID_HEADER_H: f32 = 22.0;
+/// Width of the invisible strip on a column's right edge that starts a width drag.
+const COL_RESIZE_HIT_PX: f32 = 8.0;
+/// Estimated drawn width of a full-width (CJK / Hangul / fullwidth) character, in text heights.
+const WIDE_CHAR_FACTOR: f64 = 1.0;
+/// Estimated drawn width of a half-width (ASCII) character, in text heights.
+const NARROW_CHAR_FACTOR: f64 = 0.6;
+/// Cell padding around the text, in text heights (0.6 on each side).
+const CELL_PADDING_FACTOR: f64 = 1.2;
 
 /// A column's text alignment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,7 +90,11 @@ pub(crate) struct State {
     data: Vec<Vec<String>>,
     col_widths: Vec<f64>,
     col_aligns: Vec<Align>,
+    /// Shared row height (mm): the default for new rows, and what the Row height field sets on
+    /// every row at once.
     row_height: f64,
+    /// Per-row heights (mm), one per data row: dragging a row number changes only that row.
+    row_heights: Vec<f64>,
     text_height: f64,
     /// Row and column counts the Empty Table button builds.
     empty_rows: usize,
@@ -113,6 +117,11 @@ impl State {
 
     fn rows(&self) -> usize {
         self.data.len()
+    }
+
+    /// The height (mm) of row `r`: its own height, else the shared row height.
+    fn row_height_of(&self, r: usize) -> f64 {
+        self.row_heights.get(r).copied().filter(|h| h.is_finite() && *h > 0.0).unwrap_or(self.row_height)
     }
 }
 
@@ -151,6 +160,7 @@ fn default_state(generation: u32, uid: Option<u64>, doc: Option<&Drawing>) -> St
         col_widths: Vec::new(),
         col_aligns: Vec::new(),
         row_height,
+        row_heights: Vec::new(),
         text_height: th,
         empty_rows: 3,
         empty_cols: 4,
@@ -167,20 +177,59 @@ fn default_state(generation: u32, uid: Option<u64>, doc: Option<&Drawing>) -> St
 }
 
 /// Load the BOM template: `품번 | 품명 | 재질 | 규격 | 수량 | 비고` with a header row and empty
-/// data rows. Widths follow the current text height (the defaults are for 2.5).
+/// data rows. Column widths are auto-fitted to the longest text in each column (the header).
 fn apply_bom_template(st: &mut State) {
-    let k = if st.text_height.is_finite() && st.text_height > 0.0 { st.text_height / 2.5 } else { 1.0 };
-    st.col_widths = BOM_COLUMNS.iter().map(|(_, w, _)| *w * k).collect();
-    st.col_aligns = BOM_COLUMNS.iter().map(|(_, _, a)| *a).collect();
+    st.col_aligns = BOM_COLUMNS.iter().map(|(_, a)| *a).collect();
     let cols = BOM_COLUMNS.len();
     let mut data: Vec<Vec<String>> = Vec::with_capacity(BOM_DATA_ROWS + 1);
-    data.push(BOM_COLUMNS.iter().map(|(h, _, _)| (*h).to_string()).collect());
+    data.push(BOM_COLUMNS.iter().map(|(h, _)| (*h).to_string()).collect());
     for _ in 0..BOM_DATA_ROWS {
         data.push(vec![String::new(); cols]);
     }
+    st.col_widths = auto_fit_col_widths(&data, st.text_height);
+    st.row_heights = vec![st.row_height; data.len()];
     st.data = data;
     st.focus = None;
     st.error = None;
+}
+
+/// Estimated drawn width (mm) of `text` as a table column at `text_height`: the widest line's
+/// characters (full-width CJK about 1.0 × text height, ASCII about 0.6 ×) plus cell padding
+/// (0.6 × text height on each side), clamped to the allowed column widths.
+fn estimate_text_width_mm(text: &str, text_height: f64) -> f64 {
+    let th = if text_height.is_finite() && text_height > 0.0 { text_height } else { 2.5 };
+    let widest_line: f64 = text
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .map(|line| line.chars().map(|c| if is_wide_char(c) { th * WIDE_CHAR_FACTOR } else { th * NARROW_CHAR_FACTOR }).sum::<f64>())
+        .fold(0.0, f64::max);
+    (widest_line + th * CELL_PADDING_FACTOR).clamp(MIN_COL_WIDTH_MM, MAX_COL_WIDTH_MM)
+}
+
+/// Whether `c` is a full-width character (Hangul syllables and jamo, CJK ideographs and kana,
+/// and full-width forms): drawn about one text height wide in the drawing.
+fn is_wide_char(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x3FFFD)
+}
+
+/// Column widths (mm) that fit each column to its longest text (header and every row).
+fn auto_fit_col_widths(rows: &[Vec<String>], text_height: f64) -> Vec<f64> {
+    let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..cols)
+        .map(|c| rows.iter().filter_map(|row| row.get(c)).map(|text| estimate_text_width_mm(text, text_height)).fold(MIN_COL_WIDTH_MM, f64::max))
+        .collect()
 }
 
 /// The dialog state for editing the existing table `handle`: its cells, column widths and
@@ -212,6 +261,11 @@ fn state_for_table(generation: u32, uid: Option<u64>, handle: Handle, doc: &Draw
         })
         .unwrap_or_default();
     let at = params["at"].as_array();
+    let row_height = params["row_height"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(8.0);
+    let row_heights: Vec<f64> = params["row_heights"]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.as_f64().filter(|h| h.is_finite() && *h > 0.0).unwrap_or(row_height)).collect())
+        .unwrap_or_default();
     let mut st = State {
         generation,
         uid,
@@ -219,7 +273,8 @@ fn state_for_table(generation: u32, uid: Option<u64>, handle: Handle, doc: &Draw
         data,
         col_widths,
         col_aligns,
-        row_height: params["row_height"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(8.0),
+        row_height,
+        row_heights,
         text_height: params["text_height"].as_f64().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(2.5),
         empty_rows: 3,
         empty_cols: 4,
@@ -239,15 +294,23 @@ fn state_for_table(generation: u32, uid: Option<u64>, handle: Handle, doc: &Draw
 fn apply_empty_template(st: &mut State) {
     let cols = st.empty_cols.clamp(1, MAX_COLS);
     let rows = st.empty_rows.clamp(1, MAX_ROWS);
-    let k = if st.text_height.is_finite() && st.text_height > 0.0 { st.text_height / 2.5 } else { 1.0 };
-    st.col_widths = vec![20.0 * k; cols];
-    st.col_aligns = vec![Align::Left; cols];
     st.data = vec![vec![String::new(); cols]; rows];
+    st.col_widths = auto_fit_col_widths(&st.data, st.text_height);
+    st.col_aligns = vec![Align::Left; cols];
+    st.row_heights = vec![st.row_height; rows];
     st.focus = None;
     st.error = None;
 }
 
-/// Keep every row as wide as the column lists after adding or removing columns.
+/// Set the shared row height and apply it to every row.
+fn set_row_height_all(st: &mut State, height: f64) {
+    st.row_height = height;
+    st.row_heights.resize(st.data.len(), height);
+    st.row_heights.fill(height);
+}
+
+/// Keep every row as wide as the column lists after adding or removing columns, and every row
+/// with its own height after adding or removing rows.
 fn normalize(st: &mut State) {
     let cols = st.col_widths.len().max(1);
     st.col_widths.resize(cols, 20.0);
@@ -257,6 +320,13 @@ fn normalize(st: &mut State) {
     }
     if st.data.is_empty() {
         st.data.push(vec![String::new(); cols]);
+    }
+    let fallback = if st.row_height.is_finite() && st.row_height > 0.0 { st.row_height } else { 8.0 };
+    st.row_heights.resize(st.data.len(), fallback);
+    for h in &mut st.row_heights {
+        if !(h.is_finite() && *h > 0.0) {
+            *h = fallback;
+        }
     }
     if let Some((r, c)) = st.focus
         && (r >= st.data.len() || c >= cols)
@@ -271,6 +341,7 @@ fn add_row(st: &mut State) {
     }
     let cols = st.cols();
     st.data.push(vec![String::new(); cols]);
+    st.row_heights.push(st.row_height);
     st.error = None;
 }
 
@@ -280,6 +351,9 @@ fn delete_row(st: &mut State) {
     }
     let r = st.focus.map_or(st.data.len() - 1, |(r, _)| r).min(st.data.len() - 1);
     st.data.remove(r);
+    if r < st.row_heights.len() {
+        st.row_heights.remove(r);
+    }
     if let Some((fr, _)) = &mut st.focus {
         if *fr > r {
             *fr -= 1;
@@ -358,10 +432,12 @@ fn insert_params(st: &State) -> Result<Value, String> {
     let cols = st.cols();
     let data: Vec<Vec<String>> = st.data.iter().map(|row| (0..cols).map(|c| row.get(c).cloned().unwrap_or_default()).collect()).collect();
     let aligns: Vec<&str> = st.col_aligns.iter().map(|a| a.json()).collect();
+    let row_heights: Vec<f64> = (0..st.data.len()).map(|r| st.row_height_of(r)).collect();
     Ok(json!({
         "data": data,
         "col_widths": st.col_widths,
         "row_height": st.row_height,
+        "row_heights": row_heights,
         "text_height": st.text_height,
         "col_aligns": aligns,
         "at": [st.at_x, st.at_y],
@@ -522,9 +598,13 @@ fn draw_format(ui: &mut egui::Ui, st: &mut State) {
         ui.add(egui::DragValue::new(&mut st.text_height).speed(0.1).range(0.001..=1e6).max_decimals(4).update_while_editing(false))
             .labelled_by(th_label.id);
         let rh_label = ui.label(crate::tl!("Row height"));
-        ui.add(egui::DragValue::new(&mut st.row_height).speed(0.1).range(0.001..=1e6).max_decimals(4).update_while_editing(false))
+        let rh = ui
+            .add(egui::DragValue::new(&mut st.row_height).speed(0.1).range(0.001..=1e6).max_decimals(4).update_while_editing(false))
             .labelled_by(rh_label.id);
-        // A changed row height applies to every row of this simple table.
+        // A changed shared row height applies to every row; dragging a row number resizes one row.
+        if rh.changed() {
+            set_row_height_all(st, st.row_height);
+        }
         ui.label(RichText::new(crate::tl!("(applies to all rows)")).weak());
     });
 }
@@ -576,6 +656,10 @@ fn draw_grid_tools(ui: &mut egui::Ui, st: &mut State) {
         {
             fill_part_numbers(&mut st.data);
         }
+        if ui.button(crate::tl!("Auto-Fit Column Widths")).on_hover_text(crate::tl!("Fit each column width to its longest text")).clicked() {
+            st.col_widths = auto_fit_col_widths(&st.data, st.text_height);
+            st.error = None;
+        }
     });
 }
 
@@ -592,27 +676,34 @@ fn drag_column_width(current_mm: f64, delta_px: f32) -> f64 {
     drag_adjusted_mm(current_mm, delta_px, MIN_COL_WIDTH_MM, MAX_COL_WIDTH_MM)
 }
 
-/// The shared row height (mm) after dragging a row number by `delta_px` screen pixels.
+/// The row's height (mm) after dragging its row number by `delta_px` screen pixels.
 fn drag_row_height(current_mm: f64, delta_px: f32) -> f64 {
     drag_adjusted_mm(current_mm, delta_px, MIN_ROW_HEIGHT_MM, MAX_ROW_HEIGHT_MM)
 }
 
-/// On-screen width of a grid cell for a column width in millimetres.
+/// On-screen width of a grid cell for a column width in millimetres: the same linear px/mm
+/// scale as the drawing's table, so the grid's column proportions match the drawn table.
 fn col_cell_width_px(width_mm: f64) -> f32 {
     let mm = if width_mm.is_finite() { width_mm } else { 20.0 } as f32;
     (mm * GRID_PX_PER_MM).clamp(GRID_MIN_COL_PX, GRID_MAX_COL_PX)
 }
 
-/// On-screen height of a grid row for the shared row height in millimetres.
+/// On-screen height of a grid row for a row height in millimetres (same linear px/mm scale).
 fn row_cell_height_px(row_height_mm: f64) -> f32 {
     let mm = if row_height_mm.is_finite() { row_height_mm } else { 8.0 } as f32;
     (mm * GRID_PX_PER_MM).clamp(GRID_MIN_ROW_PX, GRID_MAX_ROW_PX)
 }
 
+/// On-screen font size (px) for cell text at `text_height` (mm): text height × the grid's
+/// px/mm scale, so the text fills the same share of its cell as in the drawn table.
+fn cell_font_px(text_height: f64) -> f32 {
+    let th = if text_height.is_finite() && text_height > 0.0 { text_height } else { 2.5 } as f32;
+    (th * GRID_PX_PER_MM).clamp(8.0, 48.0)
+}
+
 fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
     egui::ScrollArea::both().id_salt("bomtable_grid").max_height(240.0).auto_shrink([false, false]).show(ui, |ui| {
         let tokens = Tokens::get();
-        let row_h = row_cell_height_px(st.row_height);
         let mut col_handles: Vec<(usize, egui::Rect)> = Vec::new();
         egui::Grid::new("bomtable_grid_cells").spacing([4.0, 4.0]).show(ui, |ui| {
             let cols = st.cols();
@@ -631,7 +722,8 @@ fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
             }
             ui.end_row();
             for r in 0..st.data.len() {
-                // The row number is the row height drag handle.
+                let row_h = row_cell_height_px(st.row_height_of(r));
+                // The row number is that row's height drag handle.
                 let num = ui.allocate_response(egui::vec2(ROW_NUMBER_W, row_h), egui::Sense::drag());
                 ui.painter().text(
                     num.rect.center(),
@@ -642,16 +734,26 @@ fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
                 );
                 let num = num.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text(crate::tl!("Drag to change the row height"));
                 if num.dragged() {
-                    st.row_height = drag_row_height(st.row_height, num.drag_delta().y);
+                    let h = drag_row_height(st.row_height_of(r), num.drag_delta().y);
+                    if r < st.row_heights.len() {
+                        st.row_heights[r] = h;
+                    } else {
+                        st.row_height = h;
+                    }
                 }
                 if num.hovered() || num.dragged() {
                     ui.painter().rect_stroke(num.rect.shrink(1.0), 2.0, egui::Stroke::new(1.0, tokens.accent), egui::StrokeKind::Inside);
                 }
+                // Cell text is drawn at the text height's share of the grid scale, like the table on canvas.
+                let font = egui::FontId::proportional(cell_font_px(st.text_height));
                 for c in 0..cols {
                     let w = col_cell_width_px(st.col_widths.get(c).copied().unwrap_or(20.0));
                     let name = format!("{} {} · {} {}", crate::tl!("Row"), r + 1, crate::tl!("Column"), c + 1);
                     let resp = ui
-                        .add_sized([w, row_h], egui::TextEdit::singleline(&mut st.data[r][c]).id(ui.make_persistent_id(("bomtable_cell", r, c))))
+                        .add_sized(
+                            [w, row_h],
+                            egui::TextEdit::singleline(&mut st.data[r][c]).id(ui.make_persistent_id(("bomtable_cell", r, c))).font(font.clone()),
+                        )
                         .accessible_name(name);
                     if resp.has_focus() {
                         st.focus = Some((r, c));
@@ -726,9 +828,7 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
             draw_column_settings(ui, &mut st);
             ui.separator();
             draw_grid_tools(ui, &mut st);
-            ui.label(
-                RichText::new(crate::tl!("Drag a column header's right edge to resize the column, or a row number to change the row height")).weak(),
-            );
+            ui.label(RichText::new(crate::tl!("Drag a column header's right edge to resize the column, or a row number to resize that row")).weak());
             draw_grid(ui, &mut st);
             ui.separator();
             if let Some(err) = &st.error {
@@ -817,7 +917,12 @@ mod tests {
         assert_eq!(st.col_aligns, vec![Align::Center, Align::Left, Align::Center, Align::Left, Align::Center, Align::Left]);
         assert_eq!(st.cols(), 6);
         assert_eq!(st.rows(), BOM_DATA_ROWS + 1);
-        assert!(st.col_widths[1] > st.col_widths[0], "the part name column is wider than the part number column");
+        // Default widths are auto-fitted to the longest text in each column (the header,
+        // since the data rows start empty).
+        assert_eq!(st.col_widths, auto_fit_col_widths(&st.data, st.text_height));
+        let header_width = estimate_text_width_mm("품번", st.text_height);
+        assert!(st.col_widths.iter().all(|w| (*w - header_width).abs() < 1e-9));
+        assert_eq!(st.row_heights, vec![st.row_height; st.rows()]);
         assert!(st.text_height > 0.0 && st.row_height > st.text_height);
 
         st.empty_rows = 2;
@@ -826,6 +931,8 @@ mod tests {
         assert_eq!((st.rows(), st.cols()), (2, 3));
         assert!(st.data.iter().all(|r| r.len() == 3 && r.iter().all(String::is_empty)));
         assert!(st.col_aligns.iter().all(|a| *a == Align::Left));
+        assert!(st.col_widths.iter().all(|w| *w == MIN_COL_WIDTH_MM), "an empty column keeps the minimum width");
+        assert_eq!(st.row_heights, vec![st.row_height; 2]);
     }
 
     #[test]
@@ -836,10 +943,17 @@ mod tests {
         add_row(&mut st);
         assert_eq!(st.rows(), before_rows + 1);
         assert!(st.data.last().is_some_and(|r| r.len() == 6));
-        // Delete Row removes the focused row (row 1: the first data row).
+        assert_eq!(st.row_heights.len(), st.rows(), "a new row starts at the shared row height");
+        assert_eq!(st.row_height_of(before_rows), st.row_height);
+        // Delete Row removes the focused row (row 1: the first data row) and its height.
+        st.row_heights[1] = 12.0;
+        let last_height = st.row_heights[before_rows];
         st.focus = Some((1, 1));
         delete_row(&mut st);
         assert_eq!(st.rows(), before_rows);
+        assert_eq!(st.row_heights.len(), before_rows);
+        assert_eq!(st.row_heights, vec![st.row_height; before_rows]);
+        assert_eq!(*st.row_heights.last().unwrap(), last_height, "the added row keeps its height");
         assert_eq!(st.focus, None);
 
         st.focus = Some((1, 2));
@@ -885,7 +999,8 @@ mod tests {
         let mut st = default_state(1, drawing_uid(&app), app.session.doc().ok());
         st.data[1] = vec!["1".into(), "볼트".into(), "S45C".into(), "M8x20".into(), "4".into(), "도금".into()];
         st.text_height = 3.0;
-        st.row_height = 9.0;
+        set_row_height_all(&mut st, 9.0);
+        st.row_heights[1] = 12.0;
         st.col_widths[0] = 18.0;
         st.col_aligns[2] = Align::Right;
         st.at_x = 120.0;
@@ -895,7 +1010,7 @@ mod tests {
         let t = table_of(&app);
         assert_eq!(t.insert.xy(), cadcraft_geom::Vec2::new(120.0, 45.0));
         assert_eq!(t.text_height, 3.0);
-        assert_eq!(t.row_heights, vec![9.0; st.rows()]);
+        assert_eq!(t.row_heights, vec![9.0, 12.0, 9.0, 9.0]);
         assert_eq!(t.col_widths[0], 18.0);
         assert_eq!(t.col_widths[1], st.col_widths[1]);
         assert_eq!(t.cells[1][1].text, "볼트");
@@ -1083,11 +1198,13 @@ mod tests {
         assert_eq!(crate::i18n::tr("ko", "Insert into Drawing"), "도면에 넣기");
         assert_eq!(crate::i18n::tr("ko", "Pick Point on Canvas"), "캔버스에서 위치 찍기");
         assert_eq!(crate::i18n::tr("ko", "Auto-Fill Part Numbers (1, 2, 3...)"), "품번 자동 채우기 (1, 2, 3...)");
+        assert_eq!(crate::i18n::tr("ko", "Auto-Fit Column Widths"), "열 너비 자동 맞춤");
+        assert_eq!(crate::i18n::tr("ko", "Fit each column width to its longest text"), "가장 긴 텍스트에 맞춰 각 열의 너비를 자동으로 맞춥니다");
         assert_eq!(crate::i18n::tr("ko", "Drag to change the column width"), "드래그해서 열 너비 조절");
         assert_eq!(crate::i18n::tr("ko", "Drag to change the row height"), "드래그해서 행 높이 조절");
         assert_eq!(
-            crate::i18n::tr("ko", "Drag a column header's right edge to resize the column, or a row number to change the row height"),
-            "열 머리글의 오른쪽 경계를 드래그하면 열 너비가, 행 번호를 위아래로 드래그하면 행 높이가 바뀝니다"
+            crate::i18n::tr("ko", "Drag a column header's right edge to resize the column, or a row number to resize that row"),
+            "열 머리글의 오른쪽 경계를 드래그하면 열 너비가, 행 번호를 위아래로 드래그하면 그 행의 높이가 바뀝니다"
         );
     }
 
@@ -1130,6 +1247,120 @@ mod tests {
         assert_eq!(row_cell_height_px(1.0), GRID_MIN_ROW_PX);
         assert_eq!(row_cell_height_px(1000.0), GRID_MAX_ROW_PX);
         assert_eq!(row_cell_height_px(f64::NAN), 32.0, "fallback height");
+        // One linear px/mm scale: the pixel widths keep the millimetre proportions.
+        for (w1, w2) in [(8.0, 18.5), (18.5, 45.0), (5.0, 500.0)] {
+            let mm_ratio = (w2 / w1) as f32;
+            let px_ratio = col_cell_width_px(w2) / col_cell_width_px(w1);
+            assert!((mm_ratio - px_ratio).abs() < 1e-4, "{mm_ratio} vs {px_ratio}");
+        }
+        // Cell text is sized at the same px/mm scale as the drawing's text height.
+        assert_eq!(cell_font_px(2.5), 10.0);
+        assert_eq!(cell_font_px(5.0), 20.0);
+        assert_eq!(cell_font_px(f64::NAN), 10.0);
+        assert_eq!(cell_font_px(100.0), 48.0);
+    }
+
+    #[test]
+    fn text_width_estimates_full_width_and_ascii_characters() {
+        // Empty text keeps the minimum column width (padding only).
+        assert_eq!(estimate_text_width_mm("", 2.5), MIN_COL_WIDTH_MM);
+        // Two full-width Hangul characters at 2.5 mm: 2 × 2.5 + 1.2 × 2.5 padding = 8 mm.
+        assert!((estimate_text_width_mm("품번", 2.5) - 8.0).abs() < 1e-9);
+        // Five half-width characters: 5 × 0.6 × 2.5 + 3 = 10.5 mm.
+        assert!((estimate_text_width_mm("M8x20", 2.5) - 10.5).abs() < 1e-9);
+        assert!(estimate_text_width_mm("품번", 2.5) < estimate_text_width_mm("M8x20", 2.5));
+        // Mixed text adds both widths.
+        assert!((estimate_text_width_mm("볼트 M8", 2.5) - 12.5).abs() < 1e-9);
+        // Full-width forms count as wide characters too.
+        assert!((estimate_text_width_mm("Ａ", 2.5) - 5.5).abs() < 1e-9);
+        // Multi-line text uses its widest line, not the sum.
+        let multi = estimate_text_width_mm("짧음\n더 긴 줄", 2.5);
+        assert!((multi - estimate_text_width_mm("더 긴 줄", 2.5)).abs() < 1e-9);
+        assert!((multi - 13.5).abs() < 1e-9);
+        // Widths scale with the text height.
+        assert!((estimate_text_width_mm("품번", 5.0) - 16.0).abs() < 1e-9);
+        // Very long text clamps to the maximum; bad text heights fall back to 2.5.
+        assert_eq!(estimate_text_width_mm(&"가".repeat(1000), 2.5), MAX_COL_WIDTH_MM);
+        assert!((estimate_text_width_mm("품번", f64::NAN) - 8.0).abs() < 1e-9);
+        assert!((estimate_text_width_mm("품번", 0.0) - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn auto_fit_col_widths_fits_the_longest_cell_in_each_column() {
+        let rows = vec![
+            vec!["품번".to_string(), "품명".into(), "비고".into(), String::new()],
+            vec!["1".into(), "긴 부품 이름".into(), String::new(), String::new()],
+            vec!["2".into(), "M8x20".into(), String::new(), String::new()],
+        ];
+        let widths = auto_fit_col_widths(&rows, 2.5);
+        assert_eq!(widths.len(), 4);
+        assert!((widths[0] - 8.0).abs() < 1e-9, "the header 품번 (8 mm) is the longest text");
+        assert!((widths[1] - estimate_text_width_mm("긴 부품 이름", 2.5)).abs() < 1e-9);
+        assert!(widths[1] > widths[0], "the long part name widens its column");
+        assert_eq!(widths[2], 8.0, "the header 비고 is the longest text in its column");
+        assert_eq!(widths[3], MIN_COL_WIDTH_MM, "an empty column keeps the minimum width");
+        // Every column is clamped to the allowed widths.
+        let wide = vec![vec!["가".repeat(1000), String::new()]];
+        assert_eq!(auto_fit_col_widths(&wide, 2.5), vec![MAX_COL_WIDTH_MM, MIN_COL_WIDTH_MM]);
+        // Ragged rows: the column count comes from the widest row.
+        assert_eq!(auto_fit_col_widths(&[vec!["A".to_string()], vec!["B".into(), "BB".into()]], 2.5).len(), 2);
+    }
+
+    #[test]
+    fn default_bom_widths_match_the_drawn_table_proportions() {
+        let mut app = app_new();
+        let mut st = default_state(1, drawing_uid(&app), app.session.doc().ok());
+        st.text_height = 2.5;
+        set_row_height_all(&mut st, 8.0);
+        apply_bom_template(&mut st);
+        assert_eq!(st.col_widths, vec![8.0; 6], "the default form auto-fits its two-character headers");
+        // Fill in typical BOM rows, auto-fit again and insert the table.
+        st.data[1] = vec!["1".into(), "베어링 하우징".into(), "S45C".into(), "M8x20".into(), "4".into(), "도금".into()];
+        st.data[2] = vec!["2".into(), "볼트".into(), "STS304".into(), "M6x16".into(), "12".into(), String::new()];
+        st.col_widths = auto_fit_col_widths(&st.data, st.text_height);
+        assert_eq!(st.col_widths, vec![8.0, 19.5, 12.0, 10.5, 8.0, 8.0]);
+        assert!(insert_into_drawing(&mut app, &mut st));
+        let t = table_of(&app);
+        assert_eq!(t.col_widths, st.col_widths, "the drawn table uses the dialog's col_widths");
+        // The grid's pixel widths are exactly the drawn table's ratios (one linear px/mm scale).
+        for c in 0..st.cols() {
+            let px = col_cell_width_px(st.col_widths[c]);
+            assert!((px - st.col_widths[c] as f32 * GRID_PX_PER_MM).abs() < 1e-3, "column {}: {px} px", c + 1);
+        }
+        let total_px: f32 = st.col_widths.iter().map(|w| col_cell_width_px(*w)).sum();
+        let px_share = col_cell_width_px(st.col_widths[0]) / total_px;
+        let mm_share = (st.col_widths[0] / t.col_widths.iter().sum::<f64>()) as f32;
+        assert!((px_share - mm_share).abs() < 1e-4, "{px_share} vs {mm_share}");
+    }
+
+    #[test]
+    fn opening_a_table_with_per_row_heights_keeps_and_updates_them() {
+        let mut app = app_new();
+        app.run(
+            "bomtable.insert",
+            json!({
+                "data": [["품번", "품명"], ["1", "볼트"], ["2", "너트"]],
+                "col_widths": [15.0, 40.0],
+                "row_height": 9.0,
+                "row_heights": [8.0, 10.0, 12.0],
+                "text_height": 2.5,
+                "col_aligns": ["center", "left"],
+                "at": [0.0, 0.0]
+            }),
+        )
+        .unwrap();
+        let handle = app.session.selection()[0];
+        let mut st = state_for_table(1, drawing_uid(&app), handle, app.session.doc().unwrap()).unwrap();
+        assert_eq!(st.row_heights, vec![8.0, 10.0, 12.0]);
+        assert_eq!(st.row_height, 8.0);
+        // Dragging row 2's number 16 px down makes only that row 4 mm taller.
+        st.row_heights[1] = drag_row_height(st.row_height_of(1), 16.0);
+        assert_eq!(st.row_heights, vec![8.0, 14.0, 12.0]);
+        assert!(insert_into_drawing(&mut app, &mut st));
+        assert_eq!(table_of(&app).row_heights, vec![8.0, 14.0, 12.0]);
+        // The shared Row height field applies its value to every row.
+        set_row_height_all(&mut st, 7.0);
+        assert_eq!((st.row_height, st.row_heights.clone()), (7.0, vec![7.0; 3]));
     }
 
     #[test]
@@ -1141,7 +1372,7 @@ mod tests {
         st.text_height = 2.5;
         st.row_height = 8.0;
         apply_bom_template(&mut st);
-        assert_eq!(st.col_widths[0], 15.0);
+        assert_eq!(st.col_widths[0], 8.0, "the header 품번 auto-fits to 8 mm");
         let frame = |st: &mut State, events: Vec<egui::Event>| {
             let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut out = ctx.run_ui(raw, |ui| draw_grid(ui, st));
@@ -1179,18 +1410,20 @@ mod tests {
         let _ = frame(&mut st, vec![egui::Event::PointerMoved(moved)]);
         let _ = frame(&mut st, vec![button(moved, false)]);
         assert!((st.col_widths[0] - (before + 10.0)).abs() < 0.01, "a 40 px drag widens column 1 by 10 mm, got {}", st.col_widths[0]);
-        assert_eq!(st.col_widths[1], 45.0, "the other columns are left alone");
+        assert_eq!(st.col_widths[1], 8.0, "the other columns are left alone");
 
-        // Drag row 1's number 16 px down: the shared row height grows by 4 mm.
+        // Drag row 1's number 16 px down: only that row grows by 4 mm.
         let row_number_x = edges[0] - (ROW_NUMBER_W + 4.0 + col_cell_width_px(before) + 2.0) + ROW_NUMBER_W / 2.0;
-        let row_h = row_cell_height_px(st.row_height);
+        let row_h = row_cell_height_px(st.row_height_of(0));
         let num = egui::pos2(row_number_x, GRID_HEADER_H + 4.0 + row_h / 2.0);
-        let before = st.row_height;
+        let before = st.row_height_of(0);
         let _ = frame(&mut st, vec![egui::Event::PointerMoved(num)]);
         let _ = frame(&mut st, vec![button(num, true)]);
         let moved = num + egui::vec2(0.0, 16.0);
         let _ = frame(&mut st, vec![egui::Event::PointerMoved(moved)]);
         let _ = frame(&mut st, vec![button(moved, false)]);
-        assert!((st.row_height - (before + 4.0)).abs() < 0.01, "a 16 px downward drag makes the rows 4 mm taller, got {}", st.row_height);
+        assert!((st.row_heights[0] - (before + 4.0)).abs() < 0.01, "a 16 px downward drag makes the row 4 mm taller, got {}", st.row_heights[0]);
+        assert_eq!(st.row_heights[1], 8.0, "the other rows keep their height");
+        assert_eq!(st.row_height, 8.0, "the shared row height is unchanged");
     }
 }

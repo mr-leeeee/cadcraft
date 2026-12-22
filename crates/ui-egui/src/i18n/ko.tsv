@@ -1397,9 +1397,11 @@ menu	Util	유틸
 	Delete the column of the focused cell (else the last column)	선택한 셀의 열을 삭제합니다 (선택이 없으면 마지막 열)
 	Auto-Fill Part Numbers (1, 2, 3...)	품번 자동 채우기 (1, 2, 3...)
 	Number the first column 1, 2, 3 (skipping a header row)	첫 번째 열에 1, 2, 3 번호를 채웁니다 (머리글 행은 건너뜀)
+	Auto-Fit Column Widths	열 너비 자동 맞춤
+	Fit each column width to its longest text	가장 긴 텍스트에 맞춰 각 열의 너비를 자동으로 맞춥니다
 	Drag to change the column width	드래그해서 열 너비 조절
 	Drag to change the row height	드래그해서 행 높이 조절
-	Drag a column header's right edge to resize the column, or a row number to change the row height	열 머리글의 오른쪽 경계를 드래그하면 열 너비가, 행 번호를 위아래로 드래그하면 행 높이가 바뀝니다
+	Drag a column header's right edge to resize the column, or a row number to resize that row	열 머리글의 오른쪽 경계를 드래그하면 열 너비가, 행 번호를 위아래로 드래그하면 그 행의 높이가 바뀝니다
 	Row	행
 	Insertion point	삽입점
 	Insert into Drawing	도면에 넣기
