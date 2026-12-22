@@ -70,6 +70,40 @@
   <a href="#license-and-credits">License and credits</a>
 </p>
 
+## 추가 기능 (Fork Additions)
+
+> **"딱 10분만 써 보면, 멀티플롯과 빠른 줌 없는 CAD로 다시 못 돌아갑니다."**
+>
+> *Give multi-plot and quick zoom 10 minutes — you won't want to go back to a CAD without them.*
+
+**최신 실행파일 다운로드 (Download latest build): [cadcraft.exe — Releases](https://github.com/mr-leeeee/cadcraft/releases/latest)**
+
+### 빠른 줌 (Quick Zoom)
+
+| 조작 (Input) | 동작 (Action) |
+| --- | --- |
+| `Shift + 왼쪽 드래그` | **Zoom Window** (창 줌) |
+| `Shift + 왼쪽 더블클릭` | **Zoom Previous** (이전 줌, 일반 명령 중 점 입력 간섭 없음) |
+| `휠 더블클릭` | **Zoom Extents** (범위 줌) |
+
+### 멀티플롯 (Multi-Plot)
+- 도곽 자동 인식 — `paper` 레이어 또는 전체 레이어
+- 레이어 / 하이라이트 표시
+- 모델 도곽 PDF 병합
+- 50,000mm 이상 대형 도면 지원
+- 대화상자 안 `? 도움말` 안내
+
+### 품번 풍선 (Part-Number Balloon) — `partno` / `pn`
+- 연속 배치
+- 가로·세로 자동 정렬 (`pna`)
+- 원 겹침 방지
+
+### 부품표 모달 편집기 (Part Table Dialog) — `bomtable` / `bom`
+- 삽입 후 더블클릭으로 수정
+- 열 너비 자동 맞춤 (한글·영문 비율 반영)
+- 실제 도면 비율 동기화
+- 열·행별 마우스 드래그 조절
+
 ## Screenshots
 
 <table>
