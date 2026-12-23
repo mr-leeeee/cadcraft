@@ -3,6 +3,10 @@
 //! branch pipe), type its dimensions, see the live 2D flat pattern and the dimension summary,
 //! and insert it into the drawing at 1:1 — at a typed point, or by clicking the canvas.
 //!
+//! The right-hand preview has two tabs: the flat pattern development (`Flat Pattern`, default)
+//! and the finished-part dimension schematic (`Finished Part Diagram`), which draws the
+//! fabricated shape with every dimension symbol and its live value (`H1 = 300`, `h1 = 100`, …).
+//!
 //! A second tab shows the current KS material table (KS D 3503, KS D 3515, KS D 3705/3698,
 //! KS D 4101, KS D 4301) and the KDS 14 30 10 allowable stress formulas (Ft = 0.6 Fy,
 //! Fv = 0.4 Fy, Fb = 0.66 Fy, 1.33× for short-term loads).
@@ -23,8 +27,15 @@ use serde_json::{Map, Value, json};
 use super::{CadApp, no_drawing, set_temp, temp};
 use crate::theme::Tokens;
 
+mod diagram;
+
 /// Bumped each time SHEETMETAL opens its dialog, so it starts fresh.
 static SHEETMETAL_GEN: AtomicU32 = AtomicU32::new(0);
+
+/// Serialises the tests that open or draw the dialog: `SHEETMETAL_GEN` is process-wide, so a
+/// test opening the dialog while another renders stored state would reset that state.
+#[cfg(test)]
+pub(crate) static DIALOG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const STATE_KEY: &str = "sheetmetal_state";
 
@@ -137,6 +148,14 @@ enum Tab {
     Ks,
 }
 
+/// Which preview the right-hand pane shows: the flat pattern development (default) or the
+/// finished-part dimension schematic.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PreviewView {
+    Flat,
+    Finished,
+}
+
 /// Per-shape dimensions (the common thickness, neutral option and division count live on
 /// [`State`]).
 #[derive(Clone)]
@@ -144,6 +163,8 @@ struct State {
     generation: u32,
     uid: Option<u64>,
     tab: Tab,
+    /// Right-hand preview tab; kept while switching shapes.
+    preview_view: PreviewView,
     t: f64,
     neutral: bool,
     divisions: u32,
@@ -207,6 +228,7 @@ impl State {
             generation,
             uid,
             tab: Tab::Shape(Shape::Elbow),
+            preview_view: PreviewView::Flat,
             t: 0.0,
             neutral: true,
             divisions: 24,
@@ -780,6 +802,219 @@ fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D, max_h: f32) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Finished-part dimension schematic preview
+// ---------------------------------------------------------------------------------------------
+
+/// Paint a finished-part schematic: outline strokes, dimension lines with arrowheads,
+/// extension lines and value labels, all clipped to the preview rectangle and fitted inside a
+/// margin that leaves room for the labels.
+fn draw_sketch(ui: &mut egui::Ui, sk: &diagram::Sketch, max_h: f32) {
+    let tokens = Tokens::get();
+    let avail = ui.available_size();
+    let h = avail.y.min(max_h).clamp(180.0, 540.0);
+    let size = egui::vec2(avail.x.max(300.0), h);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    // Strictly clip to the preview rect (intersected with the dialog's clip rect) so no stroke
+    // or label can leak outside the preview box.
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, tokens.field);
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, tokens.border), egui::StrokeKind::Inside);
+
+    let Some((bmin, bmax)) = sk.bounds() else { return };
+    let bw = bmax.x - bmin.x;
+    let bh = bmax.y - bmin.y;
+    if !(bw.is_finite() && bh.is_finite()) || bw < 0.0 || bh < 0.0 {
+        return;
+    }
+    // Reserve room for dimension lines and labels around the fitted geometry.
+    let pad_x = 82.0_f32.min(rect.width() * 0.25);
+    let pad_top = 42.0_f32.min(rect.height() * 0.20);
+    let pad_bottom = 64.0_f32.min(rect.height() * 0.25);
+    let inner = egui::Rect::from_min_max(rect.min + egui::vec2(pad_x, pad_top), rect.max - egui::vec2(pad_x, pad_bottom));
+    let iw = inner.width().max(20.0) as f64;
+    let ih = inner.height().max(20.0) as f64;
+    let mut scale = (iw / bw.max(1e-9)).min(ih / bh.max(1e-9));
+    if !scale.is_finite() || scale <= 0.0 {
+        scale = 1.0;
+    }
+    let scale = scale.min(400.0) as f32;
+    let center = Vec2::new((bmin.x + bmax.x) * 0.5, (bmin.y + bmax.y) * 0.5);
+    let mid = inner.center();
+    let to_screen = |p: Vec2| egui::pos2(mid.x + (p.x - center.x) as f32 * scale, mid.y - (p.y - center.y) as f32 * scale);
+
+    let outline = egui::Stroke::new(1.8, tokens.text);
+    let thin = egui::Stroke::new(1.0, tokens.text_dim);
+    let center_line = egui::Stroke::new(1.0, egui::Color32::from_rgb(220, 100, 100));
+    let dim_color = egui::Color32::from_rgb(110, 210, 140);
+    for path in &sk.paths {
+        if path.pts.len() < 2 {
+            continue;
+        }
+        let mut pts: Vec<egui::Pos2> = path.pts.iter().map(|p| to_screen(*p)).collect();
+        if path.closed {
+            pts.push(pts[0]);
+        }
+        match path.kind {
+            diagram::SkLine::Outline => {
+                painter.add(egui::Shape::line(pts, outline));
+            }
+            diagram::SkLine::Thin => {
+                painter.add(egui::Shape::line(pts, thin));
+            }
+            diagram::SkLine::Center => {
+                painter.extend(egui::Shape::dashed_line(&pts, center_line, 8.0, 4.0));
+            }
+            diagram::SkLine::Dim => {
+                painter.extend(egui::Shape::dashed_line(&pts, egui::Stroke::new(1.0, dim_color), 6.0, 4.0));
+            }
+        }
+    }
+
+    let dim_stroke = egui::Stroke::new(1.1, dim_color);
+    let ext_stroke = egui::Stroke::new(1.0, dim_color.gamma_multiply(0.7));
+    let value_color = egui::Color32::from_rgb(245, 214, 80);
+    let note_color = tokens.text_dim;
+    let bg = tokens.field;
+    let mut placed: Vec<egui::Rect> = Vec::new();
+    let mut note_y = rect.top() + 6.0;
+    for note in &sk.notes {
+        let galley = painter.layout_no_wrap(note.clone(), egui::FontId::proportional(11.0), note_color);
+        let r = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, note_y), galley.size());
+        placed.push(r.expand(1.5));
+        painter.galley(r.min, galley, note_color);
+        note_y += 13.0;
+    }
+
+    for d in &sk.dims {
+        let sa = to_screen(d.a);
+        let sb = to_screen(d.b);
+        let delta = sb - sa;
+        let len = delta.length();
+        let (n, horizontal, u) = if len > 1e-3 {
+            let u = delta / len;
+            // Screen-space left normal: rotating a screen vector 90° counter-clockwise (y down).
+            let n = egui::vec2(u.y, -u.x);
+            (n, delta.x.abs() >= delta.y.abs(), u)
+        } else {
+            (egui::vec2(0.0, -1.0), true, egui::Vec2::ZERO)
+        };
+        let p0 = sa + n * d.offset;
+        let p1 = sb + n * d.offset;
+        let dir = if d.offset < 0.0 { -n } else { n };
+        if (d.offset.abs() > 0.01 || d.ext.is_some()) && len > 1e-3 {
+            let (e0, e1) = d.ext.map_or((sa, sb), |(a, b)| (to_screen(a), to_screen(b)));
+            let over = if d.offset.abs() > 0.01 { 4.0 } else { 0.0 };
+            for (e, p) in [(e0, p0), (e1, p1)] {
+                let end = p + dir * over;
+                if e.distance(end) > 1.0 {
+                    painter.add(egui::Shape::line(vec![e, end], ext_stroke));
+                }
+            }
+        } else if len <= 1e-3 && d.offset.abs() > 0.01 {
+            // A zero-width span still gets its two (coincident) extension stubs.
+            let (e0, e1) = d.ext.map_or((sa, sb), |(a, b)| (to_screen(a), to_screen(b)));
+            for (e, p) in [(e0, p0), (e1, p1)] {
+                if e.distance(p) > 1.0 {
+                    painter.add(egui::Shape::line(vec![e, p], ext_stroke));
+                }
+            }
+        }
+        if len > 0.3 {
+            painter.add(egui::Shape::line(vec![p0, p1], dim_stroke));
+            if len >= 8.0 {
+                let alen = (len * 0.30).clamp(5.0, 8.0);
+                let half = 3.0;
+                let perp = egui::vec2(-u.y, u.x);
+                for (tip, into) in [(p0, u), (p1, -u)] {
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![tip, tip + into * alen + perp * half, tip + into * alen - perp * half],
+                        dim_color,
+                        egui::Stroke::NONE,
+                    ));
+                }
+            }
+        }
+        // Value label outside the dimension line, aligned with the line direction.
+        let midpoint = p0 + (p1 - p0) * 0.5;
+        let (anchor, align) = if horizontal {
+            (midpoint + dir * 11.0, egui::Align2::CENTER_CENTER)
+        } else if dir.x >= 0.0 {
+            (midpoint + egui::vec2(9.0, 0.0), egui::Align2::LEFT_CENTER)
+        } else {
+            (midpoint - egui::vec2(9.0, 0.0), egui::Align2::RIGHT_CENTER)
+        };
+        draw_sketch_label(&painter, rect, &mut placed, &d.text, anchor, align, value_color, 12.5, bg);
+    }
+
+    for l in &sk.labels {
+        let anchor = to_screen(l.at) + egui::vec2(l.dx, l.dy);
+        draw_sketch_label(&painter, rect, &mut placed, &l.text, anchor, l.align, value_color, 12.5, bg);
+    }
+}
+
+/// Lay out one schematic text label at `anchor` with `align`, keeping it inside the preview
+/// rectangle and nudging it away from labels already placed. A small field-coloured backing
+/// keeps the value legible where it crosses a stroke.
+#[allow(clippy::too_many_arguments)]
+fn draw_sketch_label(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    placed: &mut Vec<egui::Rect>,
+    text: &str,
+    anchor: egui::Pos2,
+    align: egui::Align2,
+    color: egui::Color32,
+    px: f32,
+    bg: egui::Color32,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(px), color);
+    let size = galley.size();
+    let keep_inside = |r: egui::Rect| -> egui::Rect {
+        let dx = if r.left() < rect.left() + 3.0 {
+            rect.left() + 3.0 - r.left()
+        } else if r.right() > rect.right() - 3.0 {
+            rect.right() - 3.0 - r.right()
+        } else {
+            0.0
+        };
+        let dy = if r.top() < rect.top() + 3.0 {
+            rect.top() + 3.0 - r.top()
+        } else if r.bottom() > rect.bottom() - 3.0 {
+            rect.bottom() - 3.0 - r.bottom()
+        } else {
+            0.0
+        };
+        r.translate(egui::vec2(dx, dy))
+    };
+    const NUDGES: [(f32, f32); 13] = [
+        (0.0, 0.0),
+        (0.0, -18.0),
+        (0.0, 18.0),
+        (16.0, 0.0),
+        (-16.0, 0.0),
+        (16.0, -18.0),
+        (-16.0, -18.0),
+        (16.0, 18.0),
+        (-16.0, 18.0),
+        (0.0, -36.0),
+        (0.0, 36.0),
+        (32.0, 0.0),
+        (-32.0, 0.0),
+    ];
+    let mut chosen = keep_inside(align.anchor_size(anchor, size));
+    for (dx, dy) in NUDGES {
+        let candidate = keep_inside(align.anchor_size(anchor + egui::vec2(dx, dy), size));
+        if !placed.iter().any(|p| p.expand(1.5).intersects(candidate)) {
+            chosen = candidate;
+            break;
+        }
+    }
+    placed.push(chosen.expand(1.5));
+    painter.rect_filled(chosen.expand(2.0), 2.0, bg);
+    painter.galley(chosen.min, galley, color);
+}
+
+// ---------------------------------------------------------------------------------------------
 // KS material table tab
 // ---------------------------------------------------------------------------------------------
 
@@ -941,12 +1176,30 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             );
                         });
                         ui.separator();
-                        ui.vertical(|ui| match &computed {
-                            Some(Ok(pat)) => draw_preview(ui, pat, body_max_h),
-                            Some(Err(e)) => {
-                                ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut st.preview_view, PreviewView::Flat, crate::i18n::t("Flat Pattern"))
+                                    .on_hover_text(crate::i18n::t("Live 2D flat pattern development"));
+                                ui.selectable_value(&mut st.preview_view, PreviewView::Finished, crate::i18n::t("Finished Part Diagram"))
+                                    .on_hover_text(crate::i18n::t("Finished part schematic showing each dimension symbol and its current value"));
+                            });
+                            ui.add_space(2.0);
+                            match st.preview_view {
+                                PreviewView::Flat => match &computed {
+                                    Some(Ok(pat)) => draw_preview(ui, pat, body_max_h),
+                                    Some(Err(e)) => {
+                                        ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
+                                    }
+                                    None => {}
+                                },
+                                PreviewView::Finished => {
+                                    let sk = diagram::sketch(st.shape(), &st);
+                                    draw_sketch(ui, &sk, body_max_h);
+                                    if let Some(Err(e)) = &computed {
+                                        ui.label(RichText::new(e.as_str()).color(Tokens::get().warn));
+                                    }
+                                }
                             }
-                            None => {}
                         });
                     });
                 }

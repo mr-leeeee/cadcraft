@@ -1467,6 +1467,10 @@ menu	Util	유틸
 	Main pipe diameter D (mm)	모관 지름 D (mm)
 	Pattern Results	전개 결과
 	Insert the 1:1 flat pattern at the insertion point	전개도를 삽입점에 1:1 실치수로 넣습니다
+	Flat Pattern	전개도
+	Finished Part Diagram	완제품 치수 도식
+	Live 2D flat pattern development	실시간 2D 전개도
+	Finished part schematic showing each dimension symbol and its current value	완제품 치수 기호와 현재 값을 표시한 도식
 	KS Standard	KS 규격
 	Grade	강종
 	Thickness (mm)	두께 구간

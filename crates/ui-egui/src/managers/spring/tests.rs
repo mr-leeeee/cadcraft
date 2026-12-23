@@ -378,6 +378,7 @@ fn spring_dialog_window_fits_the_screen_with_room_for_title_bar_and_bottom_butto
 
 #[test]
 fn opening_the_sheetmetal_dialog_cancels_a_running_spring_preview() {
+    let _serial = super::super::sheetmetal::DIALOG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     let mut app = app_new();

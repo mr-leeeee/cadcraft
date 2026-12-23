@@ -1564,6 +1564,10 @@ menu	Util	实用工具
 	BOM Template	BOM 模板
 	Empty Table	空表
 	Insert into Drawing	插入图纸
+	Flat Pattern	展开图
+	Finished Part Diagram	成品尺寸示意图
+	Live 2D flat pattern development	实时二维展开图
+	Finished part schematic showing each dimension symbol and its current value	显示各尺寸符号与当前值的成品示意图
 	Pick Point on Canvas	在画布上选择点
 	Auto-Fill Part Numbers (1, 2, 3...)	自动填充零件编号 (1, 2, 3...)
 	Sheet Metal Patterns...	板金·管件展开图...
