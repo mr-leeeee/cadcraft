@@ -15,8 +15,10 @@
 //! Units: the calculation is done in SI (mm, N, MPa, GPa); `kgf`, `kgf/mm` and `kgf/mm²` are
 //! shown alongside every value (`1 kgf = 9.80665 N`). [`SpringInput::compute`] is a pure
 //! function returning a [`SpringResult`] with the numbers, verdict checks, summary rows and a
-//! 1:1 side-view drawing (`SPRING_OUTLINE`, `SPRING_CENTER`, `SPRING_TEXT`).
-//! [`Session::start_spring_placement`] places a computed drawing at a picked point.
+//! 1:1 drawing (`SPRING_OUTLINE`, `SPRING_DIM`, `SPRING_CENTER`, `SPRING_TEXT`): a realistic
+//! solid-wire helical side view (or KS half section) dimensioned with `L`, `Hs`, `ØD2`, `ØD1`,
+//! `ØD`, `d` and `p`. [`Session::start_spring_placement`] places a computed drawing at a picked
+//! point.
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, HAlign, Handle, VAlign};
@@ -32,7 +34,9 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 pub const LAYER_OUTLINE: &str = "SPRING_OUTLINE";
 /// Centre line layer (red, CENTER linetype when the drawing has it).
 pub const LAYER_CENTER: &str = "SPRING_CENTER";
-/// Dimension and summary-table text layer (yellow).
+/// Dimension lines, arrowheads, leaders and section hatch (thin green).
+pub const LAYER_DIM: &str = "SPRING_DIM";
+/// Dimension labels and summary-table text layer (yellow).
 pub const LAYER_TEXT: &str = "SPRING_TEXT";
 
 /// Newtons in one kilogram-force.
@@ -266,6 +270,49 @@ impl Verdict {
 }
 
 // ---------------------------------------------------------------------------------------------
+// View mode
+// ---------------------------------------------------------------------------------------------
+
+/// How the spring drawing is represented.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpringView {
+    /// External side view of the whole coil.
+    #[default]
+    Side,
+    /// KS half section: the left half is cut through the wire (hatched cross-section circles with
+    /// the back coils running into them) and the right half stays an external view.
+    HalfSection,
+}
+
+impl SpringView {
+    /// The JSON `view_mode` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            SpringView::Side => "side",
+            SpringView::HalfSection => "half_section",
+        }
+    }
+
+    /// Parse a view-mode key.
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        Some(match k.as_str() {
+            "side" | "external" | "outline" | "side_view" | "외형도" => SpringView::Side,
+            "half_section" | "section" | "half" | "ks" | "반단면도" => SpringView::HalfSection,
+            _ => return None,
+        })
+    }
+
+    /// Korean label of the view.
+    pub fn label(self) -> &'static str {
+        match self {
+            SpringView::Side => "외형도",
+            SpringView::HalfSection => "반단면도 (KS)",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------------------------
 
@@ -286,6 +333,8 @@ pub struct SpringInput {
     pub free_length: f64,
     /// Ground (flattened) ends.
     pub ground_ends: bool,
+    /// Drawing view (external side view or KS half section).
+    pub view_mode: SpringView,
     /// Allowable-stress condition.
     pub stress_mode: StressMode,
     /// Allowable-stress ratio overriding the mode default (when `tau_allow_mpa` is `None`).
@@ -313,6 +362,7 @@ impl SpringInput {
             n_total,
             free_length,
             ground_ends: true,
+            view_mode: SpringView::Side,
             stress_mode: StressMode::Static,
             stress_ratio: None,
             tau_allow_mpa: None,
@@ -416,20 +466,25 @@ pub struct SpringText {
     pub text: String,
     /// Text height (mm).
     pub height: f64,
+    /// Rotation in radians, counter-clockwise from the +x axis (0 horizontal, π/2 vertical
+    /// reading bottom to top).
+    pub rotation: f64,
 }
 
-/// The 1:1 spring side view, its dimension helper lines and the summary text block.
+/// The 1:1 spring drawing, its dimension lines and the summary text block.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpringDrawing {
-    /// Polylines on `SPRING_OUTLINE`: silhouette, flat ends, coil strokes, dimension helpers.
+    /// Polylines on `SPRING_OUTLINE`: wire silhouette, ground faces, section circles.
     pub outline: Vec<Vec<Vec2>>,
+    /// Polylines on `SPRING_DIM`: dimension and extension lines, arrowheads, leader, hatch.
+    pub dims: Vec<Vec<Vec2>>,
     /// Polylines on `SPRING_CENTER`: the coil axis.
     pub centerlines: Vec<Vec<Vec2>>,
-    /// Dimension labels beside the spring (`L`, `Hs`).
+    /// Dimension labels around the spring (`L`, `Hs`, `ØD2`, `ØD1`, `ØD`, `d`, `p`).
     pub labels: Vec<SpringText>,
     /// The summary table text block to the right of the spring.
     pub table: Vec<SpringText>,
-    /// Bounding box of everything (spring, labels and table).
+    /// Bounding box of everything (spring, dimensions, labels and table).
     pub bounds: Bounds2,
     /// Bounding box of the spring and its dimension labels (the dialog preview).
     pub preview_bounds: Bounds2,
@@ -439,8 +494,9 @@ impl SpringDrawing {
     /// Whether every coordinate, text height and bound is finite.
     pub fn check_finite(&self) -> std::result::Result<(), String> {
         let ok = |p: Vec2| p.is_finite();
-        let pts_ok = self.outline.iter().chain(self.centerlines.iter()).all(|l| l.iter().all(|p| ok(*p)));
-        let text_ok = self.labels.iter().chain(self.table.iter()).all(|t| ok(t.at) && t.height.is_finite() && t.height > 0.0);
+        let pts_ok = self.outline.iter().chain(self.dims.iter()).chain(self.centerlines.iter()).all(|l| l.iter().all(|p| ok(*p)));
+        let text_ok =
+            self.labels.iter().chain(self.table.iter()).all(|t| ok(t.at) && t.height.is_finite() && t.height > 0.0 && t.rotation.is_finite());
         if pts_ok && text_ok && ok(self.bounds.min) && ok(self.bounds.max) && ok(self.preview_bounds.min) && ok(self.preview_bounds.max) {
             Ok(())
         } else {
@@ -474,6 +530,8 @@ pub struct SpringResult {
     pub free_length: f64,
     /// Ground ends.
     pub ground_ends: bool,
+    /// Drawing view that was rendered.
+    pub view_mode: SpringView,
     /// Solid height `Hs = (Nt + 1) d` (mm).
     pub solid_height: f64,
     /// Solid height with ground ends `Nt · d` (mm), shown alongside.
@@ -759,6 +817,7 @@ pub fn compute(inp: &SpringInput) -> std::result::Result<SpringResult, String> {
         n_total: nt,
         free_length: l,
         ground_ends: inp.ground_ends,
+        view_mode: inp.view_mode,
         solid_height: solid,
         solid_height_ground: solid_ground,
         index: c,
@@ -783,6 +842,7 @@ pub fn compute(inp: &SpringInput) -> std::result::Result<SpringResult, String> {
         rows,
         drawing: SpringDrawing {
             outline: Vec::new(),
+            dims: Vec::new(),
             centerlines: Vec::new(),
             labels: Vec::new(),
             table: Vec::new(),
@@ -874,225 +934,25 @@ fn build_rows(
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1:1 side-view drawing
+// 1:1 drawing
 // ---------------------------------------------------------------------------------------------
 
-/// Estimated text width in mm for left-aligned CAD text of height `h`.
-fn text_width(text: &str, h: f64) -> f64 {
-    text.chars().map(|c| if c.is_ascii() { 0.62 } else { 1.0 }).sum::<f64>() * h
-}
+mod drawing;
+use drawing::build_drawing;
 
-/// Bounding box accumulator.
-struct Bb {
-    min: Vec2,
-    max: Vec2,
-    any: bool,
-}
-
-impl Bb {
-    fn new() -> Self {
-        Bb { min: Vec2::new(f64::INFINITY, f64::INFINITY), max: Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY), any: false }
-    }
-
-    fn add(&mut self, p: Vec2) {
-        self.min = self.min.min(p);
-        self.max = self.max.max(p);
-        self.any = true;
-    }
-
-    fn add_line(&mut self, line: &[Vec2]) {
-        for p in line {
-            self.add(*p);
-        }
-    }
-
-    fn add_text(&mut self, t: &SpringText) {
-        let w = text_width(&t.text, t.height);
-        self.add(t.at);
-        self.add(t.at + Vec2::new(w, t.height));
-    }
-
-    fn bounds(&self) -> Bounds2 {
-        Bounds2 { min: self.min, max: self.max }
-    }
-}
-
-/// Build the 1:1 side view: outer silhouette with slanted coil strokes and flat ends, the
-/// centre line, `L` and `Hs` dimension helpers, and the summary table to the right.
-fn build_drawing(res: &SpringResult) -> SpringDrawing {
-    let d = res.d;
-    let d2 = res.d_outer;
-    let dm = res.d_mean;
-    let l = res.free_length;
-    let hs = res.solid_height;
-    let half = d2 / 2.0;
-    let gap = (0.08 * d2).max(3.0);
-    let text_h = (0.032 * l).clamp(1.8, 4.0);
-    let title_h = text_h * 1.3;
-    let dead = d;
-    let y_bot = dead;
-    let y_top = l - dead;
-
-    let mut outline: Vec<Vec<Vec2>> = Vec::new();
-    let mut centerlines: Vec<Vec<Vec2>> = Vec::new();
-    let mut labels: Vec<SpringText> = Vec::new();
-    let mut table: Vec<SpringText> = Vec::new();
-
-    // Silhouette.
-    outline.push(vec![Vec2::new(-half, 0.0), Vec2::new(-half, l)]);
-    outline.push(vec![Vec2::new(half, 0.0), Vec2::new(half, l)]);
-    outline.push(vec![Vec2::new(-half, 0.0), Vec2::new(half, 0.0)]);
-    outline.push(vec![Vec2::new(-half, l), Vec2::new(half, l)]);
-    if res.ground_ends {
-        outline.push(vec![Vec2::new(-half, dead), Vec2::new(half, dead)]);
-        outline.push(vec![Vec2::new(-half, l - dead), Vec2::new(half, l - dead)]);
-    }
-
-    // Slanted coil strokes: a zigzag between the mean-radius sides with its wire-thickness
-    // edge d below (two parallel strokes per half turn).
-    if y_top > y_bot {
-        let segs = (2.0 * res.n_active).round().clamp(2.0, 2.0 * MAX_TURNS) as usize;
-        let rise = (y_top - y_bot) / segs as f64;
-        let mut upper = Vec::with_capacity(segs + 1);
-        let mut lower = Vec::with_capacity(segs + 1);
-        for k in 0..=segs {
-            let x = if k % 2 == 0 { -dm / 2.0 } else { dm / 2.0 };
-            let y = y_bot + rise * k as f64;
-            upper.push(Vec2::new(x, y));
-            lower.push(Vec2::new(x, (y - d).max(0.0)));
-        }
-        outline.push(upper);
-        outline.push(lower);
-    }
-
-    // Centre axis.
-    let ext = (0.08 * l).clamp(2.5, 8.0);
-    centerlines.push(vec![Vec2::new(0.0, -ext), Vec2::new(0.0, l + ext)]);
-
-    // Free length L dimension on the left.
-    let x_l = -half - gap;
-    outline.push(vec![Vec2::new(-half, 0.0), Vec2::new(x_l - 0.8, 0.0)]);
-    outline.push(vec![Vec2::new(-half, l), Vec2::new(x_l - 0.8, l)]);
-    outline.push(vec![Vec2::new(x_l, 0.0), Vec2::new(x_l, l)]);
-    outline.push(vec![Vec2::new(x_l - 0.7, -0.7), Vec2::new(x_l + 0.7, 0.7)]);
-    outline.push(vec![Vec2::new(x_l - 0.7, l - 0.7), Vec2::new(x_l + 0.7, l + 0.7)]);
-    let l_text = format!("L={}", format_number(l));
-    let w_l = text_width(&l_text, text_h);
-    labels.push(SpringText { at: Vec2::new(x_l - 0.8 - w_l, l * 0.5 - text_h * 0.4), text: l_text, height: text_h });
-
-    // Solid height Hs dimension on the right.
-    let x_h = half + gap;
-    outline.push(vec![Vec2::new(half, 0.0), Vec2::new(x_h + 0.8, 0.0)]);
-    outline.push(vec![Vec2::new(half, hs), Vec2::new(x_h + 0.8, hs)]);
-    outline.push(vec![Vec2::new(x_h, 0.0), Vec2::new(x_h, hs)]);
-    outline.push(vec![Vec2::new(x_h - 0.7, -0.7), Vec2::new(x_h + 0.7, 0.7)]);
-    outline.push(vec![Vec2::new(x_h - 0.7, hs - 0.7), Vec2::new(x_h + 0.7, hs + 0.7)]);
-    let hs_text = if res.ground_ends {
-        format!("Hs={} (연마 {})", format_number(hs), format_number(res.solid_height_ground))
-    } else {
-        format!("Hs={}", format_number(hs))
-    };
-    let w_hs = text_width(&hs_text, text_h);
-    labels.push(SpringText { at: Vec2::new(x_h + 0.8, hs * 0.5 - text_h * 0.4), text: hs_text, height: text_h });
-
-    // Summary table to the right of the dimensions.
-    let x0 = x_h + 0.8 + w_hs + text_h * 2.0;
-    let mut y = l;
-    let mut line = |text: String, h: f64| {
-        table.push(SpringText { at: Vec2::new(x0, y), text, height: h });
-        y -= h * 1.7;
-    };
-    line("압축코일스프링 설계 (KS B 2402 / Wahl)".into(), title_h);
-    line(
-        format!("재질: {}  G={} GPa ({} kgf/mm²)", res.material_label, format_number(res.g_mpa / 1000.0), format_number(res.g_mpa / KGF_TO_N)),
-        text_h,
-    );
-    line(
-        format!("선경 d={}  외경 D2={}  평균 D={}  내경 D1={}", format_number(d), format_number(d2), format_number(dm), format_number(res.d_inner)),
-        text_h,
-    );
-    line(format!("유효권수 Na={}  총권수 Nt={}  자유장 L={}", format_number(res.n_active), format_number(res.n_total), format_number(l)), text_h);
-    line(
-        format!(
-            "밀착장 Hs={} (보수적 (Nt+1)·d; 연마 Nt·d={})  피치 p={} (L/Na={})",
-            format_number(hs),
-            format_number(res.solid_height_ground),
-            format_number(res.pitch),
-            format_number(res.pitch_simple)
-        ),
-        text_h,
-    );
-    line(format!("스프링 지수 C={}  Wahl K={}  L/D={}", format_number(res.index), format_number(res.wahl_k), format_number(res.slenderness)), text_h);
-    line(format!("스프링상수 k={} N/mm ({} kgf/mm)", format_number(res.rate_n_mm), format_number(res.rate_kgf_mm)), text_h);
-    line(
-        format!(
-            "σb={} MPa ({} kgf/mm²)  τ_allow={} MPa ({} σb)",
-            format_number(res.sigma_b_mpa),
-            format_number(res.sigma_b_mpa / KGF_TO_N),
-            format_number(res.tau_allow_mpa),
-            format_number(res.stress_ratio)
-        ),
-        text_h,
-    );
-    line("---- 하중 단계 (±5%) ----".into(), text_h);
-    for st in &res.stages {
-        line(
-            format!(
-                "{}차: B={} δ={} P={} N ({} kgf) τ={} MPa {}",
-                st.index,
-                format_number(st.length),
-                format_number(st.deflection),
-                format_number(st.load_n),
-                format_number(st.load_kgf),
-                format_number(st.shear_mpa),
-                st.verdict.label()
-            ),
-            text_h,
-        );
-    }
-    line(
-        format!(
-            "밀착: Hs={} δ={} P={} N  τ_solid={} MPa {}",
-            format_number(hs),
-            format_number(res.solid_deflection),
-            format_number(res.solid_load_n),
-            format_number(res.tau_solid_mpa),
-            res.checks.iter().find(|c| c.id == "solid").map_or("OK", |c| c.verdict.label())
-        ),
-        text_h,
-    );
-    line(format!("종합 판정: {}", res.verdict.label()), title_h * 0.9);
-
-    // Bounds: preview covers the spring and its dimension labels; the full bounds add the table.
-    let mut pb = Bb::new();
-    for line in &outline {
-        pb.add_line(line);
-    }
-    for line in &centerlines {
-        pb.add_line(line);
-    }
-    for t in &labels {
-        pb.add_text(t);
-    }
-    let mut bb = Bb::new();
-    for line in &outline {
-        bb.add_line(line);
-    }
-    for line in &centerlines {
-        bb.add_line(line);
-    }
-    for t in labels.iter().chain(table.iter()) {
-        bb.add_text(t);
-    }
-    SpringDrawing { outline, centerlines, labels, table, bounds: bb.bounds(), preview_bounds: pb.bounds() }
+/// Estimated text width in mm of a spring drawing label of height `h` (the preview uses it to
+/// place rotated labels the same way the CAD text entities place them).
+pub fn spring_text_width(text: &str, h: f64) -> f64 {
+    drawing::text_width(text, h)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Drawing insertion
 // ---------------------------------------------------------------------------------------------
 
-/// Create the three Spring layers when the drawing has none of them: `SPRING_OUTLINE`
-/// (continuous), `SPRING_CENTER` (red, CENTER when available) and `SPRING_TEXT` (yellow).
+/// Create the four Spring layers when the drawing has none of them: `SPRING_OUTLINE`
+/// (continuous), `SPRING_DIM` (green, dimension and extension lines, arrows, leader and
+/// section hatch), `SPRING_CENTER` (red, CENTER when available) and `SPRING_TEXT` (yellow).
 fn ensure_layers(s: &mut Session) -> Result<()> {
     let d = s.doc()?;
     let need_center = d.linetype("CENTER").is_none();
@@ -1119,6 +979,13 @@ fn ensure_layers(s: &mut Session) -> Result<()> {
             l.linetype = if center { "CENTER".into() } else { "Continuous".into() };
         }
     }
+    if d.layer(LAYER_DIM).is_none() {
+        d.ensure_layer(LAYER_DIM);
+        if let Some(l) = d.layer_mut(LAYER_DIM) {
+            l.color = Color::Index(3);
+            l.linetype = "Continuous".into();
+        }
+    }
     if d.layer(LAYER_TEXT).is_none() {
         d.ensure_layer(LAYER_TEXT);
         if let Some(l) = d.layer_mut(LAYER_TEXT) {
@@ -1139,12 +1006,17 @@ fn spring_entities(s: &Session, draw: &SpringDrawing, at: Vec2) -> Vec<(EntityKi
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
     let mut out: Vec<(EntityKind, &'static str)> = Vec::new();
     for t in draw.labels.iter().chain(draw.table.iter()) {
-        let text = make_text(s, &style, t.at + at, &t.text, t.height, 0.0, (HAlign::Left, VAlign::Baseline));
+        let text = make_text(s, &style, t.at + at, &t.text, t.height, t.rotation, (HAlign::Left, VAlign::Baseline));
         out.push((text, LAYER_TEXT));
     }
     for line in &draw.outline {
         if line.len() >= 2 {
             out.push((poly_kind(line, at), LAYER_OUTLINE));
+        }
+    }
+    for line in &draw.dims {
+        if line.len() >= 2 {
+            out.push((poly_kind(line, at), LAYER_DIM));
         }
     }
     for line in &draw.centerlines {
@@ -1155,7 +1027,7 @@ fn spring_entities(s: &Session, draw: &SpringDrawing, at: Vec2) -> Vec<(EntityKi
     out
 }
 
-/// Insert the spring side view on the three Spring layers, translated by `at`.
+/// Insert the spring drawing on the four Spring layers, translated by `at`.
 pub fn insert_spring(s: &mut Session, res: &SpringResult, at: Vec2) -> Result<Vec<Handle>> {
     ensure_layers(s)?;
     let entities = spring_entities(s, &res.drawing, at);
@@ -1211,6 +1083,10 @@ pub fn parse_input(p: &Value) -> std::result::Result<SpringInput, String> {
         None => true,
         Some(v) => v.as_bool().ok_or_else(|| "`ground_ends`은(는) true/false여야 합니다".to_string())?,
     };
+    let view_mode = match get(p, &["view_mode", "view", "viewMode"]) {
+        None => SpringView::Side,
+        Some(v) => v.as_str().and_then(SpringView::from_key).ok_or_else(|| format!("알 수 없는 도면 표시 `{v}`: side, half_section"))?,
+    };
     let stress_mode = match get(p, &["stress_mode", "mode"]) {
         None => StressMode::Static,
         Some(v) => v.as_str().and_then(StressMode::from_key).ok_or_else(|| format!("알 수 없는 허용응력 조건 `{v}`: static, dynamic, custom"))?,
@@ -1263,6 +1139,7 @@ pub fn parse_input(p: &Value) -> std::result::Result<SpringInput, String> {
         n_total: nt,
         free_length,
         ground_ends,
+        view_mode,
         stress_mode,
         stress_ratio,
         tau_allow_mpa: tau_allow,
@@ -1282,7 +1159,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "Compression Spring..."])
             .alias(&["cspring"])
             .params(
-                "{material?: swp_b|swp_a|swc|sus304_wpb|sup9|sup10|pbw|custom (default swp_b), d: wire diameter (mm), D?: mean diameter (mm) or D2?: outer / D1?: inner, Na: effective turns, Nt?: total turns (default Na), L: free length (mm), ground_ends?: true, stress_mode?: static|dynamic|custom, stress_ratio?: ratio, tau_allow?: MPa, G?: GPa, sigma_b?: MPa, B?: [B1..B5] compression lengths (mm), at?: [x, y]} → {title, material, d, D, D2, D1, Na, Nt, L, Hs, p, C, wahlK, k_Nmm, k_kgfmm, verdict: ok|warn|ng, checks: [{id, label, verdict, message}], stages: [{index, B, delta, P_N, P_kgf, P_high_N, P_low_N, tau_MPa, tau_kgfmm2, verdict}], tauSolid_MPa, summary: [{symbol, label, text}], notes, bounds, handles}: inserts the 1:1 spring side view with its summary table on SPRING_OUTLINE, SPRING_CENTER and SPRING_TEXT; without parameters the app opens the Compression Spring dialog",
+                "{material?: swp_b|swp_a|swc|sus304_wpb|sup9|sup10|pbw|custom (default swp_b), d: wire diameter (mm), D?: mean diameter (mm) or D2?: outer / D1?: inner, Na: effective turns, Nt?: total turns (default Na), L: free length (mm), ground_ends?: true, view_mode?: side|half_section (default side), stress_mode?: static|dynamic|custom, stress_ratio?: ratio, tau_allow?: MPa, G?: GPa, sigma_b?: MPa, B?: [B1..B5] compression lengths (mm), at?: [x, y]} → {title, material, d, D, D2, D1, Na, Nt, L, Hs, p, C, wahlK, k_Nmm, k_kgfmm, viewMode, verdict: ok|warn|ng, checks: [{id, label, verdict, message}], stages: [{index, B, delta, P_N, P_kgf, P_high_N, P_low_N, tau_MPa, tau_kgfmm2, verdict}], tauSolid_MPa, summary: [{symbol, label, text}], notes, bounds, handles}: inserts the 1:1 spring drawing (solid-wire coil view or KS half section, dimensioned with L, Hs, ØD2, ØD1, ØD, d and p) and its summary table on SPRING_OUTLINE, SPRING_DIM, SPRING_CENTER and SPRING_TEXT; without parameters the app opens the Compression Spring dialog",
             ),
     ]
 }
@@ -1341,6 +1218,7 @@ fn result_json(res: &SpringResult, handles: &[Handle]) -> Value {
     put("Nt", json!(res.n_total));
     put("L", json!(res.free_length));
     put("groundEnds", json!(res.ground_ends));
+    put("viewMode", json!(res.view_mode.key()));
     put("Hs", json!(res.solid_height));
     put("HsGround", json!(res.solid_height_ground));
     put("p", json!(res.pitch));
@@ -1373,6 +1251,7 @@ fn result_json(res: &SpringResult, handles: &[Handle]) -> Value {
         "counts",
         json!({
             "outline": res.drawing.outline.len(),
+            "dims": res.drawing.dims.len(),
             "center": res.drawing.centerlines.len(),
             "text": res.drawing.labels.len() + res.drawing.table.len(),
         }),

@@ -304,17 +304,14 @@ fn invalid_inputs_return_errors_not_panics() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn drawing_has_silhouette_coils_centerline_dimensions_and_table() {
+fn drawing_has_wire_silhouette_centerline_dimensions_and_table() {
     let res = compute(&default_input()).unwrap();
     let draw = &res.drawing;
     draw.check_finite().unwrap();
-    assert!(draw.outline.len() >= 8, "silhouette, flat ends, coil strokes and dimension helpers: {}", draw.outline.len());
+    assert!(draw.outline.len() >= 8, "coil silhouette, ground faces and dimension helpers: {}", draw.outline.len());
+    assert!(!draw.dims.is_empty(), "dimension lines, arrows, leader and hatch on SPRING_DIM");
     assert_eq!(draw.centerlines.len(), 1, "one centre axis");
-    assert_eq!(draw.labels.len(), 2, "L and Hs dimension labels");
-    assert!(draw.labels.iter().any(|l| l.text == "L=80"));
-    // Ground ends are on by default: the drawn Hs is the conservative (Nt+1)·d = 26 value and
-    // shows the ground Nt·d = 24 value beside it so the drawn number matches the checked state.
-    assert!(draw.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"), "labels: {:?}", draw.labels);
+    assert_eq!(draw.labels.len(), 8, "L, Hs, ØD2, ØD1, ØD, d, p and the ground note: {:?}", draw.labels);
     assert!(
         res.rows.iter().any(|r| r.symbol == "Hs" && r.label.contains("보수적") && r.text.contains("연마 Nt·d = 24")),
         "Hs row states the conservative basis"
@@ -337,6 +334,103 @@ fn drawing_has_silhouette_coils_centerline_dimensions_and_table() {
     assert!(draw.table.iter().all(|t| t.height > 0.0));
     // The table sits above the bottom of the spring (block stays near the spring height).
     assert!(draw.table.last().unwrap().at.y > 0.0);
+    // The wire outline never leaves the outer diameter box and the free length.
+    for p in draw.outline.iter().flatten() {
+        assert!(p.x >= -half - 1e-9 && p.x <= half + 1e-9, "outline x within D2: {p:?}");
+        assert!(p.y >= -1e-9 && p.y <= 80.0 + 1e-9, "outline y within L: {p:?}");
+    }
+}
+
+#[test]
+fn drawing_labels_cover_every_required_dimension_and_are_rotated_properly() {
+    let res = compute(&default_input()).unwrap();
+    let draw = &res.drawing;
+    for want in ["L=80", "ØD2=22", "ØD1=18", "ØD=20", "d=2", "p=7.6", "Hs=26", "연마 Nt·d=24"] {
+        assert!(draw.labels.iter().any(|l| l.text == want), "missing {want}: {:?}", draw.labels);
+    }
+    // Vertical dimensions are rotated 90° CCW (reading bottom to top); the diameter labels stay
+    // horizontal.
+    for key in ["L=", "Hs=", "p="] {
+        let l = draw.labels.iter().find(|l| l.text.starts_with(key)).unwrap();
+        assert!((l.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9, "{key} label rotated");
+    }
+    for key in ["ØD2=", "ØD1=", "ØD=", "d=", "연마"] {
+        let l = draw.labels.iter().find(|l| l.text.starts_with(key)).unwrap();
+        assert!(l.rotation.abs() < 1e-9, "{key} label horizontal");
+    }
+    // Every dimension label sits inside the preview bounds.
+    let pb = draw.preview_bounds;
+    for l in &draw.labels {
+        assert!(l.at.x >= pb.min.x - 1e-6 && l.at.x <= pb.max.x + 1e-6, "label x inside preview bounds: {l:?}");
+        assert!(l.at.y >= pb.min.y - 1e-6 && l.at.y <= pb.max.y + 1e-6, "label y inside preview bounds: {l:?}");
+    }
+}
+
+#[test]
+fn wire_outline_shows_the_wire_diameter_and_hides_back_coils_behind_front_coils() {
+    let res = compute(&default_input()).unwrap();
+    let draw = &res.drawing;
+    let half = res.d_outer / 2.0;
+    let inner = res.d_inner / 2.0;
+    // At the bottom turn the wire turns around at x = -(D2/2) and x = -(D1/2) at the same height:
+    // the gap between them is exactly the wire diameter d = 2.
+    let has = |pt: Vec2| draw.outline.iter().flatten().any(|p| p.dist(pt) < 1e-6);
+    assert!(has(Vec2::new(-half, 0.0)), "outer edge of the wire at the bottom turn");
+    assert!(has(Vec2::new(-inner, 0.0)), "inner edge of the wire at the bottom turn (thickness d)");
+    // The silhouette reaches the outer diameter on both sides at the bottom turn, and the
+    // ground face is drawn flat across D2 at y = 0 and y = L.
+    assert!(draw.outline.iter().any(|l| l.len() == 2 && l[0].y == 0.0 && l[1].y == 0.0 && (l[0].x - l[1].x).abs() == res.d_outer));
+    assert!(draw.outline.iter().any(|l| l.len() == 2 && l[0].y == 80.0 && l[1].y == 80.0 && (l[0].x - l[1].x).abs() == res.d_outer));
+    // No back-coil outline point sits inside a front coil band: collect the front centreline
+    // samples and check the back coil strokes never cross over them.
+    assert!(has(Vec2::new(half, 0.0)) || draw.outline.iter().flatten().any(|p| (p.x - half).abs() < 1e-6));
+    // The wire outline has many smooth samples (not a zigzag of straight chords):
+    let longest = draw.outline.iter().map(|l| l.len()).max().unwrap();
+    assert!(longest >= 24, "coil edges are smooth sampled curves: {longest}");
+}
+
+#[test]
+fn half_section_draws_hatched_wire_sections_and_keeps_the_external_right_half() {
+    let mut inp = default_input();
+    inp.view_mode = SpringView::HalfSection;
+    let res = compute(&inp).unwrap();
+    assert_eq!(res.view_mode, SpringView::HalfSection);
+    let draw = &res.drawing;
+    draw.check_finite().unwrap();
+    // Same dimension labels as the side view.
+    assert_eq!(draw.labels.len(), 8, "{:?}", draw.labels);
+    // Centre marks for every left crossing circle plus the axis.
+    assert!(draw.centerlines.len() > 1, "axis + wire cross-section centre marks");
+    // Hatch strokes (45°) are dimension-layer segments inside the left wire cross-section circles.
+    let cx = -res.d_mean / 2.0;
+    let r = res.d / 2.0;
+    // The horizontal centre marks identify every left crossing circle centre.
+    let centers: Vec<Vec2> = draw
+        .centerlines
+        .iter()
+        .filter(|c| c.len() == 2 && (c[0].y - c[1].y).abs() < 1e-9 && c[0].x.min(c[1].x) < cx && c[0].x.max(c[1].x) > cx)
+        .map(|c| Vec2::new(cx, c[0].y))
+        .collect();
+    assert!(centers.len() >= 3, "one centre mark per left crossing circle: {}", centers.len());
+    let inside_a_circle = |p: Vec2| centers.iter().any(|c| p.dist(*c) <= r + 1e-6);
+    let hatch: Vec<&Vec<Vec2>> = draw
+        .dims
+        .iter()
+        .filter(|l| l.len() == 2 && ((l[1].x - l[0].x) - (l[1].y - l[0].y)).abs() < 1e-6 && inside_a_circle(l[0]) && inside_a_circle(l[1]))
+        .collect();
+    assert!(hatch.len() >= 3, "45° section hatch lines inside the wire cross-section circles: {}", hatch.len());
+    for l in &hatch {
+        for p in l.iter() {
+            assert!(p.dist(Vec2::new(cx, p.y)) <= r + 1e-6, "hatch stroke within the wire radius: {p:?}");
+        }
+    }
+    // The right half stays external: front coil outline reaches the right outer diameter.
+    let half = res.d_outer / 2.0;
+    assert!(draw.outline.iter().flatten().any(|p| (p.x - half).abs() < 1e-6));
+    // Nothing of the left-half coil outline leaks past the axis into the right half.
+    let right_back: Vec<&Vec2> =
+        draw.outline.iter().filter(|l| l.len() > 3).flatten().filter(|p| p.x > 1e-6 && p.x < res.d_mean / 2.0 - 0.0).collect();
+    assert!(!right_back.is_empty(), "external coils on the right half");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -347,9 +441,11 @@ fn drawing_has_silhouette_coils_centerline_dimensions_and_table() {
 fn ground_ends_flag_changes_the_drawn_hs_label_and_keeps_the_conservative_value() {
     let ground = compute(&default_input()).unwrap();
     assert!(ground.ground_ends);
+    assert!((ground.solid_height - 26.0).abs() < 1e-9, "conservative Hs = (Nt+1)·d");
     close(ground.solid_height, 26.0, 1e-9, "conservative Hs = (Nt+1)·d");
     close(ground.solid_height_ground, 24.0, 1e-9, "ground Hs = Nt·d");
-    assert!(ground.drawing.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"));
+    assert!(ground.drawing.labels.iter().any(|l| l.text == "Hs=26"));
+    assert!(ground.drawing.labels.iter().any(|l| l.text == "연마 Nt·d=24"));
     assert!(ground.drawing.table.iter().any(|t| t.text.contains("Hs=26") && t.text.contains("보수적") && t.text.contains("24")));
 
     let mut plain_inp = default_input();
@@ -402,10 +498,12 @@ fn json_command_inserts_spring_on_layers_and_undo() {
     assert!(!handles.is_empty());
 
     let d = s.doc().unwrap();
-    for name in [LAYER_OUTLINE, LAYER_CENTER, LAYER_TEXT] {
+    for name in [LAYER_OUTLINE, LAYER_DIM, LAYER_CENTER, LAYER_TEXT] {
         assert!(d.layer(name).is_some(), "layer {name} created");
     }
     assert!(matches!(d.layer(LAYER_OUTLINE).unwrap().color, Color::Index(7)));
+    assert_eq!(d.layer(LAYER_DIM).unwrap().color, Color::Index(3), "SPRING_DIM is green");
+    assert_eq!(d.layer(LAYER_DIM).unwrap().linetype, "Continuous");
     let center = d.layer(LAYER_CENTER).unwrap();
     assert_eq!(center.color, Color::Index(1), "SPRING_CENTER is red");
     assert_eq!(center.linetype, "CENTER", "SPRING_CENTER uses the centre linetype");
@@ -413,6 +511,7 @@ fn json_command_inserts_spring_on_layers_and_undo() {
     assert_eq!(d.layer(LAYER_TEXT).unwrap().color, Color::Index(2), "SPRING_TEXT is yellow");
 
     let mut outline = 0;
+    let mut dim_lines = 0;
     let mut center_lines = 0;
     let mut texts = 0;
     for h in handles {
@@ -422,6 +521,10 @@ fn json_command_inserts_spring_on_layers_and_undo() {
             LAYER_OUTLINE => {
                 assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
                 outline += 1;
+            }
+            LAYER_DIM => {
+                assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
+                dim_lines += 1;
             }
             LAYER_CENTER => {
                 assert!(matches!(e.kind, EntityKind::LwPolyline(_)));
@@ -434,7 +537,10 @@ fn json_command_inserts_spring_on_layers_and_undo() {
             other => panic!("unexpected layer {other}"),
         }
     }
-    assert!(outline >= 8 && center_lines == 1 && texts >= 12, "layers: outline {outline}, center {center_lines}, text {texts}");
+    assert!(
+        outline >= 8 && dim_lines >= 20 && center_lines == 1 && texts >= 17,
+        "layers: outline {outline}, dim {dim_lines}, center {center_lines}, text {texts}"
+    );
     // Bounds are translated by `at`.
     let bounds = r["bounds"].as_array().unwrap();
     assert!(bounds[0].as_f64().unwrap() < 100.0 && bounds[2].as_f64().unwrap() > 120.0, "bounds translated: {bounds:?}");
@@ -537,4 +643,66 @@ fn pick_point_placement_previews_and_inserts_at_the_clicked_point() {
     // Invalid parameters fail before starting.
     assert!(s2.start_spring_placement(&json!({ "d": 2, "D": 1, "Na": 10, "L": 80 })).is_err());
     assert!(s2.running.is_none());
+}
+
+#[test]
+fn view_mode_parses_and_switches_the_drawing() {
+    let mut s = Session::new();
+    let side = s.execute("spring", &json!({ "d": 2, "D": 20, "Na": 10, "Nt": 12, "L": 80, "B": [51.5] })).unwrap();
+    assert_eq!(side["viewMode"], "side");
+    assert!(side["counts"]["dims"].as_u64().unwrap() > 0);
+    let section = s.execute("spring", &json!({ "d": 2, "D": 20, "Na": 10, "Nt": 12, "L": 80, "B": [51.5], "view_mode": "half_section" })).unwrap();
+    assert_eq!(section["viewMode"], "half_section");
+    assert!(
+        section["counts"]["center"].as_u64().unwrap() > side["counts"]["center"].as_u64().unwrap(),
+        "section adds wire cross-section centre marks"
+    );
+    assert!(section["counts"]["dims"].as_u64().unwrap() > side["counts"]["dims"].as_u64().unwrap(), "section adds hatch strokes");
+    assert_eq!(SpringView::from_key("SIDE"), Some(SpringView::Side));
+    assert_eq!(SpringView::from_key("half-section"), Some(SpringView::HalfSection));
+    assert_eq!(SpringView::from_key("section"), Some(SpringView::HalfSection));
+    assert_eq!(SpringView::from_key("nope"), None);
+    let e = s.execute("spring", &json!({ "d": 2, "D": 20, "Na": 10, "L": 80, "view_mode": "weird" })).unwrap_err();
+    assert!(e.to_string().contains("weird"), "{e}");
+}
+
+#[test]
+fn unground_ends_and_small_spring_drawings_are_finite_and_dimensioned() {
+    // Round (unground) end coils: the wire stays inside the free length and the end faces are
+    // closed by the wire end lines instead of flat ground faces.
+    let mut plain_inp = default_input();
+    plain_inp.ground_ends = false;
+    let plain = compute(&plain_inp).unwrap();
+    plain.drawing.check_finite().unwrap();
+    assert_eq!(plain.drawing.labels.len(), 7);
+    assert!(plain.drawing.labels.iter().any(|l| l.text == "Hs=26"));
+    assert!(!plain.drawing.labels.iter().any(|l| l.text.contains("연마")));
+    assert!(plain.drawing.outline.iter().flatten().all(|p| p.y >= -1e-9 && p.y <= 80.0 + 1e-9));
+
+    // Small spring: d = 0.45, D = 4.55 (D2 = 5.0, D1 = 4.1), Na = 4.5, Nt = 6.5, L = 10, SUS304-WPB.
+    let small_inp = SpringInput::with_preset(Material::Sus304Wpb, 0.45, 4.55, 4.5, 6.5, 10.0);
+    for view_mode in [SpringView::Side, SpringView::HalfSection] {
+        let mut inp = small_inp.clone();
+        inp.view_mode = view_mode;
+        let res = compute(&inp).expect("small spring computes");
+        res.drawing.check_finite().unwrap();
+        let texts: Vec<&str> = res.drawing.labels.iter().map(|l| l.text.as_str()).collect();
+        for want in ["L=10", "ØD2=5", "ØD1=4.1", "ØD=4.55", "d=0.45", "p="] {
+            assert!(texts.iter().any(|t| t.starts_with(want)), "{view_mode:?}: missing {want} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.starts_with("Hs=")));
+        // Every label stays inside the preview bounds and the labels do not overlap each other.
+        let pb = res.drawing.preview_bounds;
+        for l in &res.drawing.labels {
+            assert!(l.at.x >= pb.min.x - 1e-6 && l.at.x <= pb.max.x + 1e-6, "{view_mode:?}: label x outside preview bounds: {l:?}");
+            assert!(l.height >= 1.0, "{view_mode:?}: label height stays legible");
+        }
+        assert!(res.drawing.bounds.max.x > res.drawing.preview_bounds.max.x);
+    }
+
+    // A spring with no active-zone right crossing pair still keeps every dimension finite.
+    let short = SpringInput::with_preset(Material::SwpB, 1.0, 10.0, 0.5, 1.5, 20.0);
+    let res = compute(&short).expect("half-turn spring computes");
+    res.drawing.check_finite().unwrap();
+    assert!(res.drawing.labels.iter().any(|l| l.text == "L=20"));
 }

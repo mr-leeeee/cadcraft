@@ -140,7 +140,7 @@ fn insert_button_action_inserts_the_spring_and_reports_invalid_dimensions() {
     assert!(st.error.is_none());
     assert!(!app.session.doc().unwrap().model.is_empty());
     let layers: Vec<&str> = app.session.doc().unwrap().layers.iter().map(|l| l.name.as_str()).collect();
-    for name in ["SPRING_OUTLINE", "SPRING_CENTER", "SPRING_TEXT"] {
+    for name in ["SPRING_OUTLINE", "SPRING_DIM", "SPRING_CENTER", "SPRING_TEXT"] {
         assert!(layers.contains(&name), "layer {name} created");
     }
 
@@ -274,6 +274,9 @@ fn spring_menu_and_korean_labels_are_translated() {
         ("Overall verdict", "종합 판정"),
         ("Design checks", "설계 검사"),
         ("Spring Preview", "스프링 미리보기"),
+        ("Drawing view", "도면 보기"),
+        ("Side view (external)", "외형도"),
+        ("Half section (KS)", "반단면도 (KS)"),
         ("Insert into Drawing", "도면에 넣기"),
         ("Pick Point on Canvas", "캔버스에서 위치 찍기"),
         ("Close", "닫기"),
@@ -295,7 +298,44 @@ fn results_label_and_ground_ends_help_are_translated_to_korean() {
     let st = State::new(SPRING_GEN.load(Ordering::Relaxed), None);
     assert!(st.ground_ends);
     let res = compute(&st.input()).unwrap();
-    assert!(res.drawing.labels.iter().any(|l| l.text == "Hs=26 (연마 24)"), "labels: {:?}", res.drawing.labels);
+    assert!(res.drawing.labels.iter().any(|l| l.text == "Hs=26"), "labels: {:?}", res.drawing.labels);
+    assert!(res.drawing.labels.iter().any(|l| l.text == "연마 Nt·d=24"), "labels: {:?}", res.drawing.labels);
+}
+
+#[test]
+fn view_mode_round_trips_through_the_dialog_params_and_renders_both_views() {
+    let app = app_new();
+    let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+    assert_eq!(st.view_mode, SpringView::Side);
+    assert_eq!(st.params(true)["view_mode"], json!("side"));
+    st.view_mode = SpringView::HalfSection;
+    assert_eq!(st.params(false)["view_mode"], json!("half_section"));
+    let parsed = parse_input(&st.params(false)).expect("params parse");
+    assert_eq!(parsed.view_mode, SpringView::HalfSection);
+    let res = compute(&parsed).expect("half section computes");
+    assert_eq!(res.view_mode, SpringView::HalfSection);
+    assert!(res.drawing.labels.iter().any(|l| l.text == "ØD2=22"));
+    assert!(res.drawing.labels.iter().any(|l| l.text == "d=2"));
+    assert!(!res.drawing.dims.is_empty());
+
+    // Both views paint headlessly in the dialog without panicking.
+    for view in [SpringView::Side, SpringView::HalfSection] {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = app_new();
+        open(&mut app);
+        let mut st = State::new(SPRING_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+        st.view_mode = view;
+        set_temp(&ctx, STATE_KEY, st);
+        let mut open_flag = true;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            dialog(&mut app, ui.ctx(), &mut open_flag);
+        });
+        out.textures_delta.clear();
+        assert!(open_flag);
+        let kept = state_of(&ctx);
+        assert_eq!(kept.view_mode, view);
+    }
 }
 
 #[test]

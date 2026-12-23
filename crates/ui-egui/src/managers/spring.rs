@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::sheetmetal::format_number;
 use cadcraft_engine::cmd::spring::{
-    KGF_TO_N, MATERIALS, MAX_STAGES, Material, SpringInput, SpringResult, StressMode, Verdict, compute, default_stage_lengths,
+    KGF_TO_N, MATERIALS, MAX_STAGES, Material, SpringInput, SpringResult, SpringView, StressMode, Verdict, compute, default_stage_lengths,
+    spring_text_width,
 };
 use cadcraft_geom::Vec2;
 use egui::RichText;
@@ -39,6 +40,7 @@ struct State {
     n_total: f64,
     free_length: f64,
     ground_ends: bool,
+    view_mode: SpringView,
     stress_mode: StressMode,
     stress_ratio: f64,
     tau_allow_custom: f64,
@@ -80,6 +82,7 @@ impl State {
             n_total,
             free_length,
             ground_ends: true,
+            view_mode: SpringView::Side,
             stress_mode: StressMode::Static,
             stress_ratio: 0.45,
             tau_allow_custom: 0.45 * sigma_b_mpa,
@@ -125,6 +128,7 @@ impl State {
             n_total: self.n_total,
             free_length: self.free_length,
             ground_ends: self.ground_ends,
+            view_mode: self.view_mode,
             stress_mode: self.stress_mode,
             stress_ratio,
             tau_allow_mpa,
@@ -144,6 +148,7 @@ impl State {
         put(&mut m, "Nt", self.n_total);
         put(&mut m, "L", self.free_length);
         m.insert("ground_ends".into(), json!(self.ground_ends));
+        m.insert("view_mode".into(), json!(self.view_mode.key()));
         m.insert("stress_mode".into(), json!(self.stress_mode.key()));
         match self.stress_mode {
             StressMode::Custom => put(&mut m, "tau_allow_mpa", self.tau_allow_custom),
@@ -187,6 +192,14 @@ fn stress_mode_ui_name(m: StressMode) -> &'static str {
         StressMode::Static => "Static (τ_allow = 0.45 σb)",
         StressMode::Dynamic => "Dynamic / repeated (τ_allow = 0.30 σb)",
         StressMode::Custom => "Direct input (τ_allow)",
+    }
+}
+
+/// English UI names of the drawing views.
+fn view_ui_name(v: SpringView) -> &'static str {
+    match v {
+        SpringView::Side => "Side view (external)",
+        SpringView::HalfSection => "Half section (KS)",
     }
 }
 
@@ -294,6 +307,18 @@ fn dim_row(ui: &mut egui::Ui, label: &str, value: &mut f64, speed: f64, range: s
 }
 
 fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
+    // Drawing view: external side view or KS half section.
+    ui.horizontal(|ui| {
+        ui.label(crate::i18n::t("Drawing view"));
+        egui::ComboBox::from_id_salt("spring_view_mode").selected_text(crate::i18n::t(view_ui_name(st.view_mode))).width(220.0).show_ui(ui, |ui| {
+            for v in [SpringView::Side, SpringView::HalfSection] {
+                if ui.selectable_label(st.view_mode == v, crate::i18n::t(view_ui_name(v))).clicked() {
+                    st.view_mode = v;
+                }
+            }
+        });
+    });
+
     // Material preset.
     let mut mat_changed = false;
     ui.horizontal(|ui| {
@@ -547,8 +572,9 @@ fn draw_results(ui: &mut egui::Ui, res: &Result<SpringResult, String>, max_heigh
 // Preview painter
 // ---------------------------------------------------------------------------------------------
 
-/// Paint the spring side view (silhouette, slanted coils, centre line, L / Hs dimension helpers
-/// and their labels), fitted to the drawing's preview bounds.
+/// Paint the spring drawing: dimension lines / arrows / hatch (thin green), the wire outline
+/// (crisp white), the dashed centre line (red) and the rotated dimension labels (yellow), all
+/// fitted inside the drawing's preview bounds.
 fn draw_preview(ui: &mut egui::Ui, res: &SpringResult, max_h: f32) {
     let tokens = Tokens::get();
     let avail = ui.available_size();
@@ -565,13 +591,24 @@ fn draw_preview(ui: &mut egui::Ui, res: &SpringResult, max_h: f32) {
     if !(b.width().is_finite() && b.height().is_finite()) || b.width() <= 0.0 || b.height() <= 0.0 {
         return;
     }
-    let pad = 22.0_f32;
+    let pad = 18.0_f32;
     let scale = ((rect.width() - 2.0 * pad).max(20.0) / b.width() as f32).min((rect.height() - 2.0 * pad).max(20.0) / b.height() as f32);
     let c = b.center();
     let mid = rect.center();
     let to_screen = |p: Vec2| egui::pos2(mid.x + (p.x - c.x) as f32 * scale, mid.y - (p.y - c.y) as f32 * scale);
 
-    let outline_stroke = egui::Stroke::new(1.6, tokens.text);
+    // Dimension lines, extension lines, arrowheads, leader and section hatch.
+    let dim_color = egui::Color32::from_rgb(110, 210, 130);
+    let dim_stroke = egui::Stroke::new((0.22 * scale).clamp(0.9, 1.4), dim_color);
+    for line in &res.drawing.dims {
+        if line.len() < 2 {
+            continue;
+        }
+        let pts: Vec<egui::Pos2> = line.iter().map(|p| to_screen(*p)).collect();
+        painter.add(egui::Shape::line(pts, dim_stroke));
+    }
+    // Wire outline and section circles.
+    let outline_stroke = egui::Stroke::new(1.5, tokens.text);
     for line in &res.drawing.outline {
         if line.len() < 2 {
             continue;
@@ -579,6 +616,7 @@ fn draw_preview(ui: &mut egui::Ui, res: &SpringResult, max_h: f32) {
         let pts: Vec<egui::Pos2> = line.iter().map(|p| to_screen(*p)).collect();
         painter.add(egui::Shape::line(pts, outline_stroke));
     }
+    // Centre line (dashed).
     let center_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(220, 90, 90));
     for line in &res.drawing.centerlines {
         if line.len() < 2 {
@@ -587,10 +625,29 @@ fn draw_preview(ui: &mut egui::Ui, res: &SpringResult, max_h: f32) {
         let pts: Vec<egui::Pos2> = line.iter().map(|p| to_screen(*p)).collect();
         painter.extend(egui::Shape::dashed_line(&pts, center_stroke, 10.0, 5.0));
     }
-    let text_color = egui::Color32::from_rgb(230, 200, 60);
+    // Dimension labels (rotated labels read bottom to top like the CAD text entities).
+    let text_color = egui::Color32::from_rgb(240, 208, 70);
     for l in &res.drawing.labels {
         let px = ((l.height as f32) * scale).clamp(9.0, 18.0);
-        painter.text(to_screen(l.at), egui::Align2::LEFT_BOTTOM, l.text.as_str(), egui::FontId::proportional(px), text_color);
+        let font = egui::FontId::proportional(px);
+        if l.rotation.abs() < 1e-6 {
+            painter.text(to_screen(l.at), egui::Align2::LEFT_BOTTOM, l.text.as_str(), font, text_color);
+        } else {
+            let w = spring_text_width(&l.text, l.height);
+            let dir = Vec2::new(l.rotation.cos(), l.rotation.sin());
+            let up = Vec2::new(-l.rotation.sin(), l.rotation.cos());
+            let center = l.at + dir * (w / 2.0) + up * (l.height / 2.0);
+            let cs = to_screen(center);
+            let galley = painter.layout_no_wrap(l.text.clone(), font, text_color);
+            let sz = galley.size();
+            // egui rotates clockwise radians about the top-left `pos`; a world CCW rotation
+            // stays CCW on screen (y is flipped), so the angle is -rotation.
+            let angle = -(l.rotation as f32);
+            let (sa, ca) = angle.sin_cos();
+            let half = egui::vec2(sz.x * 0.5, sz.y * 0.5);
+            let off = egui::vec2(half.x * ca - half.y * sa, half.x * sa + half.y * ca);
+            painter.add(egui::epaint::TextShape::new(cs - off, galley, text_color).with_angle(angle));
+        }
     }
 }
 

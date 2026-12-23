@@ -1536,3 +1536,6 @@ menu	Util	유틸
 	Insert the 1:1 spring side view at the insertion point	스프링 측면도와 요약표를 삽입점에 1:1 실치수로 넣습니다
 	±5% (N)	±5% (N)
 	τ MPa (%)	τ MPa (허용 대비 %)
+	Drawing view	도면 보기
+	Side view (external)	외형도
+	Half section (KS)	반단면도 (KS)
