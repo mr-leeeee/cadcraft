@@ -1546,3 +1546,5 @@ menu	Util	유틸
 	Title Block	표제란
 	Replace Existing	기존 교체
 	Turn off to add several KS sheets side by side in model space	끄면 모델 공간에 여러 규격 도곽을 나란히 추가합니다
+	Drawing Frame	도면
+	Turn off to apply only the KS dimension style, layers and scale without a drawing frame	끄면 도곽 없이 KS 치수 스타일·도면층·척도만 적용합니다

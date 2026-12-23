@@ -256,9 +256,20 @@ fn dialog_window_fits_the_screen_with_room_for_title_bar_and_bottom_buttons() {
         assert!(rect.top() >= screen.top() - 0.5, "{w}x{h}: title bar stays on screen: {rect:?}");
         assert!(rect.bottom() <= screen.bottom() + 0.5, "{w}x{h}: bottom action bar stays on screen: {rect:?}");
         assert!(rect.left() >= screen.left() - 0.5 && rect.right() <= screen.right() + 0.5, "{w}x{h}: window stays on screen: {rect:?}");
-        // The limits helper never asks for more than the content rect minus the margin.
+        // The limits helper never asks for more than the content rect minus the margin, and the
+        // dialog is the smaller default size (880×576 vs the earlier 1040×680) filling at most
+        // 85% of the screen in either direction.
         let (constrain, max_size) = window_limits(&ctx);
         assert!(max_size.x <= constrain.width() && max_size.y <= constrain.height(), "{w}x{h}: limits within the content rect");
+        assert!(
+            max_size.x <= w * DIALOG_MAX_SCREEN_SHARE && max_size.y <= h * DIALOG_MAX_SCREEN_SHARE,
+            "{w}x{h}: limits cap the dialog at 85% of the screen: {max_size:?}"
+        );
+        assert!(rect.width() <= DIALOG_DEFAULT_SIZE.x + 0.5, "{w}x{h}: smaller default width: {rect:?}");
+        assert!(
+            rect.width() <= w * DIALOG_MAX_SCREEN_SHARE && rect.height() <= h * DIALOG_MAX_SCREEN_SHARE,
+            "{w}x{h}: dialog fills at most 85% of the screen: {rect:?}"
+        );
     }
 }
 

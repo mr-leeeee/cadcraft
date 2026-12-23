@@ -1571,3 +1571,5 @@ menu	Util	实用工具
 	KS Paper...	KS 规格纸张...
 	Replace Existing	替换现有
 	Turn off to add several KS sheets side by side in model space	取消勾选可在模型空间中并排添加多个 KS 规格图框
+	Drawing Frame	图框
+	Turn off to apply only the KS dimension style, layers and scale without a drawing frame	取消勾选后仅应用 KS 尺寸样式、图层与比例，不绘制图框

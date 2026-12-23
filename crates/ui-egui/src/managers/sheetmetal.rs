@@ -649,7 +649,7 @@ fn draw_summary(ui: &mut egui::Ui, pat: &Pattern2D, max_height: f32) {
     // Quantise the list height to whole rows (monospace line ~15 px + 3 px spacing) so the
     // scroll area never cuts a row in half.
     let row_pitch = 20.0_f32;
-    let raw = (max_height - 250.0).clamp(120.0, 460.0);
+    let raw = (max_height - 250.0).clamp(100.0, 400.0);
     let rows = ((raw / row_pitch).floor() as usize).max(4);
     let list_h = rows as f32 * row_pitch + 8.0;
     egui::ScrollArea::vertical().id_salt("sheetmetal_results").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
@@ -679,7 +679,7 @@ fn unit_of(pat: &Pattern2D, symbol: &str) -> &'static str {
 fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D, max_h: f32) {
     let tokens = Tokens::get();
     let avail = ui.available_size();
-    let h = avail.y.min(max_h).clamp(200.0, 640.0);
+    let h = avail.y.min(max_h).clamp(180.0, 540.0);
     let size = egui::vec2(avail.x.max(300.0), h);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     // Strictly clip to the preview rect (intersected with the dialog's clip rect) so no stroke
@@ -785,7 +785,7 @@ fn draw_preview(ui: &mut egui::Ui, pat: &Pattern2D, max_h: f32) {
 
 fn draw_ks_tab(ui: &mut egui::Ui, st: &mut State) {
     ui.label(RichText::new(crate::i18n::t("Current KS material table (MPa)")).strong());
-    egui::ScrollArea::vertical().id_salt("sheetmetal_ks_table").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("sheetmetal_ks_table").max_height(250.0).auto_shrink([false, true]).show(ui, |ui| {
         egui::Grid::new("sheetmetal_ks_grid").num_columns(6).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
             for head in ["KS Standard", "Grade", "Thickness (mm)", "Yield Fy (MPa)", "Tensile Fu (MPa)", "Note"] {
                 ui.label(RichText::new(crate::i18n::t(head)).strong());
@@ -854,15 +854,27 @@ fn draw_ks_tab(ui: &mut egui::Ui, st: &mut State) {
 // The dialog
 // ---------------------------------------------------------------------------------------------
 
+/// The dialog's default size (px), about 15% smaller than the earlier 1040×680 so it leaves
+/// breathing room on a 1280×720 / 1366×768 laptop screen.
+const DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::vec2(880.0, 576.0);
+/// Share of the screen the dialog may grow to when resized; the rest is a margin around it.
+const DIALOG_MAX_SCREEN_SHARE: f32 = 0.85;
+/// Left input column width (px) and the minimum content width (px).
+const LEFT_COLUMN_WIDTH: f32 = 320.0;
+const MIN_CONTENT_WIDTH: f32 = 800.0;
+
 /// Usable dialog size limits for the current screen: the window is capped to the content rect
 /// minus a small margin so its title bar and bottom action bar always stay fully visible (even
-/// on a standard Windows desktop with the taskbar).
+/// on a standard Windows desktop with the taskbar), and to 85% of the screen for breathing room.
 fn window_limits(ctx: &egui::Context) -> (egui::Rect, egui::Vec2) {
     let screen = ctx.content_rect();
     let constrain = screen.shrink(8.0);
     // egui measures the outer window a little larger than the requested size (frame margin and
     // title bar); leave a 40 px cushion on top of the 8 px margin so the outer rect still fits.
-    let max_size = egui::vec2((constrain.width() - 40.0).max(480.0), (constrain.height() - 40.0).max(320.0));
+    let max_size = egui::vec2(
+        ((constrain.width() - 40.0) * DIALOG_MAX_SCREEN_SHARE).max(480.0),
+        ((constrain.height() - 40.0) * DIALOG_MAX_SCREEN_SHARE).max(320.0),
+    );
     (constrain, max_size)
 }
 
@@ -887,9 +899,9 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut close_clicked = false;
 
     let (constrain, max_size) = window_limits(ctx);
-    let default_size = egui::vec2(1040.0_f32.min(max_size.x), 680.0_f32.min(max_size.y));
+    let default_size = egui::vec2(DIALOG_DEFAULT_SIZE.x.min(max_size.x), DIALOG_DEFAULT_SIZE.y.min(max_size.y));
     // Height left for the dialog body once the title bar, tabs and bottom action bar are placed.
-    let body_max_h = (max_size.y - 150.0).max(220.0);
+    let body_max_h = (max_size.y - 150.0).max(200.0);
 
     egui::Window::new(crate::i18n::t("Sheet Metal Patterns"))
         .id(egui::Id::unique("sheetmetal_window"))
@@ -902,7 +914,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(constrain.center())
         .show(ctx, |ui| {
-            ui.set_min_width(960.0_f32.min(max_size.x - 24.0));
+            ui.set_min_width(MIN_CONTENT_WIDTH.min(max_size.x - 24.0));
             draw_tabs(ui, &mut st);
             ui.separator();
             match st.tab {
@@ -910,7 +922,7 @@ pub(crate) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 Tab::Shape(_) => {
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
-                            ui.set_width(380.0);
+                            ui.set_width(LEFT_COLUMN_WIDTH);
                             egui::ScrollArea::vertical().id_salt("sheetmetal_left").max_height(body_max_h).auto_shrink([false, true]).show(
                                 ui,
                                 |ui| {

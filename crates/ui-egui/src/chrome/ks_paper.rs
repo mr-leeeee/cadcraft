@@ -1,6 +1,7 @@
 //! The KS paper strip beneath the menu bar: one click applies a KS sheet size (A1–A4) with the
 //! drawing scale, orientation, title block and replace/add mode chosen here, through the engine
-//! `kspaper` command.
+//! `kspaper` command. With `도면` (Drawing Frame) off, the call applies only the KS dimension
+//! style, layers and scale variables and leaves existing frames and the view alone.
 
 use egui::{Color32, RichText, Stroke, vec2};
 use serde::{Deserialize, Serialize};
@@ -35,11 +36,14 @@ pub struct KsPaperState {
     /// Replace the existing KS frame(s) when true; when false, add the new frame beside them
     /// (side-by-side in model space).
     pub replace_existing: bool,
+    /// Draw the KS frame (paper trim, inner border, centre marks, title block). When false, only
+    /// the KS dimension style, layers and scale variables are applied.
+    pub draw_frame: bool,
 }
 
 impl Default for KsPaperState {
     fn default() -> Self {
-        KsPaperState { size: "a4".into(), scale: 1.0, portrait: false, title_block: true, replace_existing: true }
+        KsPaperState { size: "a4".into(), scale: 1.0, portrait: false, title_block: true, replace_existing: true, draw_frame: true }
     }
 }
 
@@ -52,6 +56,7 @@ impl KsPaperState {
             "orientation": if self.portrait { "portrait" } else { "landscape" },
             "title_block": self.title_block,
             "replace_existing": self.replace_existing,
+            "draw_frame": self.draw_frame,
         })
     }
 
@@ -60,17 +65,28 @@ impl KsPaperState {
         SCALES.iter().find(|(s, _)| (*s - self.scale).abs() < 1e-9).map_or("1:1", |(_, label)| *label)
     }
 
-    /// Apply the current choices: run `kspaper` and fit the view to the new sheet.
+    /// Apply the current choices: run `kspaper` and fit the view to the new sheet. With the
+    /// frame off the view is left where it is, so applying the style does not jump the canvas.
     pub fn apply(&self, app: &mut CadApp) -> Result<Value, String> {
         let result = app.run("kspaper", self.params())?;
-        let _ = app.run("zoom.extents", json!({}));
+        if self.draw_frame {
+            let _ = app.run("zoom.extents", json!({}));
+        }
         Ok(result)
     }
 }
 
-/// Draw the KS paper strip: label, A1–A4 buttons, scale list, orientation toggle, title-block
-/// checkbox and replace/add checkbox. Any change re-applies `kspaper` (which replaces only its
-/// own earlier entities, or adds the new frame beside them when `Replace Existing` is off).
+/// Whether the `표제란` and `기존 교체` checkboxes accept changes: they apply only while the
+/// drawing frame is on. Their saved values stay in the state either way.
+fn frame_options_enabled(state: &KsPaperState) -> bool {
+    state.draw_frame
+}
+
+/// Draw the KS paper strip: label, A1–A4 buttons, scale list, orientation toggle, drawing-frame
+/// checkbox, title-block checkbox and replace/add checkbox. Any change re-applies `kspaper`
+/// (which replaces only its own earlier entities, or adds the new frame beside them when
+/// `Replace Existing` is off); with `도면` off the call applies only the KS dimension style,
+/// layers and scale, and the title-block and replace checkboxes are disabled.
 pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mut state = app.ui.ks_paper.clone();
@@ -116,15 +132,24 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                             state.portrait = !state.portrait;
                             changed = true;
                         }
-                        if ui.checkbox(&mut state.title_block, crate::tl!("Title Block")).changed() {
+                        if ui
+                            .checkbox(&mut state.draw_frame, crate::tl!("Drawing Frame"))
+                            .on_hover_text(crate::tl!("Turn off to apply only the KS dimension style, layers and scale without a drawing frame"))
+                            .changed()
+                        {
                             changed = true;
                         }
-                        let replace = ui
-                            .checkbox(&mut state.replace_existing, crate::tl!("Replace Existing"))
-                            .on_hover_text(crate::tl!("Turn off to add several KS sheets side by side in model space"));
-                        if replace.changed() {
-                            changed = true;
-                        }
+                        ui.add_enabled_ui(frame_options_enabled(&state), |ui| {
+                            if ui.checkbox(&mut state.title_block, crate::tl!("Title Block")).changed() {
+                                changed = true;
+                            }
+                            let replace = ui
+                                .checkbox(&mut state.replace_existing, crate::tl!("Replace Existing"))
+                                .on_hover_text(crate::tl!("Turn off to add several KS sheets side by side in model space"));
+                            if replace.changed() {
+                                changed = true;
+                            }
+                        });
                     });
                 },
             );
@@ -153,7 +178,11 @@ mod tests {
         assert_eq!(st.size, "a4");
         assert_eq!(st.scale_label(), "1:1");
         assert!(st.replace_existing, "replace mode is the default");
-        assert_eq!(st.params(), json!({ "size": "a4", "scale": 1.0, "orientation": "landscape", "title_block": true, "replace_existing": true }));
+        assert!(st.draw_frame, "drawing the frame is the default");
+        assert_eq!(
+            st.params(),
+            json!({ "size": "a4", "scale": 1.0, "orientation": "landscape", "title_block": true, "replace_existing": true, "draw_frame": true })
+        );
     }
 
     #[test]
@@ -164,6 +193,101 @@ mod tests {
         assert!(st.portrait);
         assert!(!st.title_block);
         assert!(st.replace_existing, "older saved preferences keep replace mode");
+        assert!(st.draw_frame, "older saved preferences without drawFrame keep drawing the frame");
+    }
+
+    #[test]
+    fn draw_frame_off_applies_style_layers_and_scales_without_a_frame_or_zoom() {
+        let mut app = app();
+        app.session.execute("line", &json!({ "points": [[40.0, 40.0], [90.0, 40.0]] })).unwrap();
+        let view_before = app.session.state().unwrap().view();
+        let limits_before = {
+            let d = app.session.doc().unwrap();
+            (d.header.point("LIMMIN").unwrap().xy(), d.header.point("LIMMAX").unwrap().xy())
+        };
+        let st = KsPaperState { size: "a3".into(), scale: 2.0, draw_frame: false, ..Default::default() };
+        let r = st.apply(&mut app).unwrap();
+        assert_eq!(r["drawFrame"], false);
+        assert_eq!(r["removed"], 0);
+        assert_eq!(r["handles"], json!([]));
+        assert_eq!(r["dimStyle"], "KS_DIM_A3_1_2");
+        assert_eq!(r["titleBlock"], false);
+        let d = app.session.doc().unwrap();
+        assert_eq!(d.model.iter().count(), 1, "only the user's line, no frame");
+        assert_eq!(d.header.str("DIMSTYLE", ""), "KS_DIM_A3_1_2");
+        assert_eq!(d.header.f64("DIMSCALE", 0.0), 2.0);
+        assert_eq!(d.header.f64("LTSCALE", 0.0), 2.0);
+        assert_eq!(d.header.f64("TEXTSIZE", 0.0), 5.0);
+        for name in ["01_외형선", "02_숨은선", "03_중심선", "04_치수선", "05_문자", "KS_BORDER", "paper"] {
+            assert!(d.layer(name).is_some(), "missing layer {name}");
+        }
+        assert_eq!(d.header.point("LIMMIN").unwrap().xy(), limits_before.0);
+        assert_eq!(d.header.point("LIMMAX").unwrap().xy(), limits_before.1);
+        assert_eq!(app.session.state().unwrap().view(), view_before, "the view is not refit when no frame is drawn");
+    }
+
+    #[test]
+    fn turning_the_frame_off_keeps_the_existing_frame_and_turning_it_on_replaces_it() {
+        let mut app = app();
+        let first = KsPaperState::default().apply(&mut app).unwrap();
+        let framed = first["handles"].as_array().unwrap().len();
+        let off = KsPaperState { size: "a3".into(), scale: 2.0, draw_frame: false, ..Default::default() };
+        let r = off.apply(&mut app).unwrap();
+        assert_eq!(r["removed"], 0);
+        assert_eq!(r["handles"], json!([]));
+        let ks_count = |app: &CadApp| {
+            app.session.doc().unwrap().model.iter().filter(|e| e.common.xdata.iter().any(|t| t.code == 1001 && t.value == "KS_PAPER")).count()
+        };
+        assert_eq!(ks_count(&app), framed, "the earlier KS frame stays untouched");
+        assert_eq!(app.session.doc().unwrap().header.str("DIMSTYLE", ""), "KS_DIM_A3_1_2");
+        // Turning the frame back on replaces the old frame with the new sheet.
+        let on = KsPaperState { size: "a3".into(), scale: 2.0, draw_frame: true, ..Default::default() };
+        let r = on.apply(&mut app).unwrap();
+        assert_eq!(r["drawFrame"], true);
+        assert_eq!(r["removed"], framed);
+        assert!(ks_count(&app) > 0);
+    }
+
+    #[test]
+    fn draw_frame_off_keeps_saved_title_block_and_replace_choices_but_disables_them() {
+        let off = KsPaperState { draw_frame: false, title_block: true, replace_existing: false, ..Default::default() };
+        assert!(!frame_options_enabled(&off), "title block and replace are disabled without the frame");
+        assert!(frame_options_enabled(&KsPaperState::default()), "enabled while the frame is drawn");
+        // The saved choices stay in the state and are passed unchanged; the engine ignores them.
+        assert!(off.title_block);
+        assert!(!off.replace_existing);
+        assert_eq!(off.params()["draw_frame"], false);
+        assert_eq!(off.params()["title_block"], true);
+        assert_eq!(off.params()["replace_existing"], false);
+    }
+
+    #[test]
+    fn toolbar_disables_title_block_and_replace_while_the_frame_is_off() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let mut app = app();
+        app.ui.ks_paper = KsPaperState { draw_frame: false, ..Default::default() };
+        // The strip's pre-existing scale ComboBox has no accessible name, so the harness's
+        // accessibility check is off; the checks below only need labels and clicks.
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(900.0, 60.0))
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| toolbar(app, ui), app);
+        h.run_steps(2);
+        // While 도면 is off the title-block and replace checkboxes are disabled: clicking them
+        // leaves their saved values as they were.
+        h.get_by_label("Title Block").click();
+        h.run_steps(2);
+        assert!(h.state().ui.ks_paper.title_block, "title block keeps its saved value while disabled");
+        h.get_by_label("Replace Existing").click();
+        h.run_steps(2);
+        assert!(h.state().ui.ks_paper.replace_existing, "replace keeps its saved value while disabled");
+        assert!(h.state().session.doc().unwrap().model.iter().count() == 0, "no frame drawn while off");
+        // The 도면 checkbox itself stays enabled: clicking it turns the frame back on and draws it.
+        h.get_by_label("Drawing Frame").click();
+        h.run_steps(2);
+        assert!(h.state().ui.ks_paper.draw_frame, "drawing frame toggles back on");
+        assert!(h.state().session.doc().unwrap().model.iter().any(|e| e.common.layer == "paper"), "the frame is drawn again");
     }
 
     #[test]
@@ -204,6 +328,7 @@ mod tests {
         assert_eq!(r["orientation"], "portrait");
         assert_eq!(r["scaleLabel"], "1:2");
         assert_eq!(r["titleBlock"], false);
+        assert_eq!(r["drawFrame"], true);
         let d = app.session.doc().unwrap();
         assert_eq!(d.header.f64("DIMSCALE", 0.0), 2.0);
         assert!(d.layer("01_외형선").is_some());

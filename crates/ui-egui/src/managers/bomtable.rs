@@ -748,7 +748,7 @@ fn draw_format(ui: &mut egui::Ui, st: &mut State) {
 
 fn draw_column_settings(ui: &mut egui::Ui, st: &mut State) {
     ui.label(RichText::new(crate::tl!("Column widths and alignment")).strong());
-    egui::ScrollArea::vertical().id_salt("bomtable_col_settings").max_height(110.0).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("bomtable_col_settings").max_height(COLUMN_SETTINGS_MAX_H).auto_shrink([false, true]).show(ui, |ui| {
         for c in 0..st.cols() {
             ui.horizontal(|ui| {
                 ui.label(format!("{} {}", crate::tl!("Column"), c + 1));
@@ -839,7 +839,7 @@ fn cell_font_px(text_height: f64) -> f32 {
 }
 
 fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
-    egui::ScrollArea::both().id_salt("bomtable_grid").max_height(240.0).auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::both().id_salt("bomtable_grid").max_height(GRID_MAX_H).auto_shrink([false, false]).show(ui, |ui| {
         let tokens = Tokens::get();
         let mut col_handles: Vec<(usize, egui::Rect)> = Vec::new();
         egui::Grid::new("bomtable_grid_cells").spacing([4.0, 4.0]).show(ui, |ui| {
@@ -928,6 +928,30 @@ fn draw_grid(ui: &mut egui::Ui, st: &mut State) {
     });
 }
 
+/// The Part Table dialog's default size (px), about 15% smaller than the earlier 780×560 so it
+/// leaves breathing room on a 1280×720 / 1366×768 laptop screen.
+const DIALOG_DEFAULT_SIZE: egui::Vec2 = egui::vec2(660.0, 476.0);
+/// Share of the screen the dialog may grow to when resized; the rest is a margin around it.
+const DIALOG_MAX_SCREEN_SHARE: f32 = 0.85;
+/// Minimum content width (px).
+const MIN_CONTENT_WIDTH: f32 = 580.0;
+/// Scroll area heights (px): the column settings list and the cell grid.
+const COLUMN_SETTINGS_MAX_H: f32 = 64.0;
+const GRID_MAX_H: f32 = 144.0;
+
+/// Usable dialog size limits for the current screen: the window is capped to the content rect
+/// minus a small margin so its title bar and bottom action buttons always stay fully visible
+/// (even on a standard Windows desktop with the taskbar), and to 85% of the screen.
+fn window_limits(ctx: &egui::Context) -> (egui::Rect, egui::Vec2) {
+    let screen = ctx.content_rect();
+    let constrain = screen.shrink(8.0);
+    let max_size = egui::vec2(
+        ((constrain.width() - 40.0) * DIALOG_MAX_SCREEN_SHARE).max(480.0),
+        ((constrain.height() - 40.0) * DIALOG_MAX_SCREEN_SHARE).max(320.0),
+    );
+    (constrain, max_size)
+}
+
 /// The Part Table dialog.
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let uid = drawing_uid(app);
@@ -948,16 +972,20 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     let mut close_clicked = false;
 
     let title = crate::tl!("Part Table").to_string();
+    let (constrain, max_size) = window_limits(ctx);
+    let default_size = egui::vec2(DIALOG_DEFAULT_SIZE.x.min(max_size.x), DIALOG_DEFAULT_SIZE.y.min(max_size.y));
     egui::Window::new(title)
         .id(egui::Id::unique("bomtable_window"))
         .open(open)
         .collapsible(false)
         .resizable(true)
-        .default_size(egui::vec2(780.0, 560.0))
+        .default_size(default_size)
+        .max_size(max_size)
+        .constrain_to(constrain)
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
+        .default_pos(constrain.center())
         .show(ctx, |ui| {
-            ui.set_min_width(700.0);
+            ui.set_min_width(MIN_CONTENT_WIDTH.min(max_size.x - 24.0));
             draw_templates(ui, &mut st, &mut app.bomtable_last);
             ui.separator();
             draw_format(ui, &mut st);
@@ -989,8 +1017,6 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
                         .on_hover_text(crate::tl!("Hide this dialog and click the insertion point in the drawing"))
                         .clicked();
                 }
-            });
-            ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close_clicked = ui.button(crate::tl!("Close")).clicked();
                 });
@@ -1045,6 +1071,44 @@ mod tests {
         app.ui.dialog = None;
         assert!(super::super::route(&mut app, "bomtable", &json!({ "data": [["A"]], "at": [0, 0] })).is_none());
         assert!(app.ui.dialog.is_none());
+    }
+
+    #[test]
+    fn dialog_window_fits_the_screen_with_room_for_title_bar_and_bottom_buttons() {
+        for (w, h) in [(1920.0_f32, 1040.0_f32), (1366.0, 700.0), (1280.0, 680.0)] {
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut app = app_new();
+            open(&mut app);
+            let mut open_flag = true;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(input.clone(), |ui| {
+                    dialog(&mut app, ui.ctx(), &mut open_flag);
+                });
+                out.textures_delta.clear();
+            }
+            assert!(open_flag, "{w}x{h}: dialog stays open");
+            let rect = ctx.memory(|m| m.area_rect(egui::Id::unique("bomtable_window"))).unwrap_or_else(|| panic!("{w}x{h}: window rect"));
+            assert!(rect.top() >= screen.top() - 0.5, "{w}x{h}: title bar stays on screen: {rect:?}");
+            assert!(rect.bottom() <= screen.bottom() + 0.5, "{w}x{h}: bottom action buttons stay on screen: {rect:?}");
+            assert!(rect.left() >= screen.left() - 0.5 && rect.right() <= screen.right() + 0.5, "{w}x{h}: window stays on screen: {rect:?}");
+            // The dialog is the smaller default size (660×476 vs the earlier 780×560) and fills at
+            // most 85% of the screen in either direction.
+            let (constrain, max_size) = window_limits(&ctx);
+            assert!(max_size.x <= constrain.width() && max_size.y <= constrain.height(), "{w}x{h}: limits within the content rect");
+            assert!(
+                max_size.x <= w * DIALOG_MAX_SCREEN_SHARE && max_size.y <= h * DIALOG_MAX_SCREEN_SHARE,
+                "{w}x{h}: limits cap the dialog at 85% of the screen: {max_size:?}"
+            );
+            assert!(rect.width() <= DIALOG_DEFAULT_SIZE.x + 0.5, "{w}x{h}: smaller default width: {rect:?}");
+            assert!(rect.height() <= DIALOG_DEFAULT_SIZE.y + 0.5, "{w}x{h}: smaller default height: {rect:?}");
+            assert!(
+                rect.width() <= w * DIALOG_MAX_SCREEN_SHARE && rect.height() <= h * DIALOG_MAX_SCREEN_SHARE,
+                "{w}x{h}: dialog fills at most 85% of the screen: {rect:?}"
+            );
+        }
     }
 
     #[test]
