@@ -1,5 +1,6 @@
 //! The KS paper strip beneath the menu bar: one click applies a KS sheet size (A1–A4) with the
-//! drawing scale, orientation and title block chosen here, through the engine `kspaper` command.
+//! drawing scale, orientation, title block and replace/add mode chosen here, through the engine
+//! `kspaper` command.
 
 use egui::{Color32, RichText, Stroke, vec2};
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,14 @@ pub struct KsPaperState {
     pub portrait: bool,
     /// Include the title block.
     pub title_block: bool,
+    /// Replace the existing KS frame(s) when true; when false, add the new frame beside them
+    /// (side-by-side in model space).
+    pub replace_existing: bool,
 }
 
 impl Default for KsPaperState {
     fn default() -> Self {
-        KsPaperState { size: "a4".into(), scale: 1.0, portrait: false, title_block: true }
+        KsPaperState { size: "a4".into(), scale: 1.0, portrait: false, title_block: true, replace_existing: true }
     }
 }
 
@@ -47,6 +51,7 @@ impl KsPaperState {
             "scale": self.scale,
             "orientation": if self.portrait { "portrait" } else { "landscape" },
             "title_block": self.title_block,
+            "replace_existing": self.replace_existing,
         })
     }
 
@@ -63,8 +68,9 @@ impl KsPaperState {
     }
 }
 
-/// Draw the KS paper strip: label, A1–A4 buttons, scale list, orientation toggle and title-block
-/// checkbox. Any change re-applies `kspaper` (which replaces only its own earlier entities).
+/// Draw the KS paper strip: label, A1–A4 buttons, scale list, orientation toggle, title-block
+/// checkbox and replace/add checkbox. Any change re-applies `kspaper` (which replaces only its
+/// own earlier entities, or adds the new frame beside them when `Replace Existing` is off).
 pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mut state = app.ui.ks_paper.clone();
@@ -113,6 +119,12 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         if ui.checkbox(&mut state.title_block, crate::tl!("Title Block")).changed() {
                             changed = true;
                         }
+                        let replace = ui
+                            .checkbox(&mut state.replace_existing, crate::tl!("Replace Existing"))
+                            .on_hover_text(crate::tl!("Turn off to add several KS sheets side by side in model space"));
+                        if replace.changed() {
+                            changed = true;
+                        }
                     });
                 },
             );
@@ -140,7 +152,38 @@ mod tests {
         let st = KsPaperState::default();
         assert_eq!(st.size, "a4");
         assert_eq!(st.scale_label(), "1:1");
-        assert_eq!(st.params(), json!({ "size": "a4", "scale": 1.0, "orientation": "landscape", "title_block": true }));
+        assert!(st.replace_existing, "replace mode is the default");
+        assert_eq!(st.params(), json!({ "size": "a4", "scale": 1.0, "orientation": "landscape", "title_block": true, "replace_existing": true }));
+    }
+
+    #[test]
+    fn saved_state_without_replace_existing_defaults_to_replace() {
+        let st: KsPaperState = serde_json::from_str(r#"{"size":"a3","scale":2.0,"portrait":true,"titleBlock":false}"#).unwrap();
+        assert_eq!(st.size, "a3");
+        assert_eq!(st.scale, 2.0);
+        assert!(st.portrait);
+        assert!(!st.title_block);
+        assert!(st.replace_existing, "older saved preferences keep replace mode");
+    }
+
+    #[test]
+    fn add_mode_keeps_the_first_frame_and_adds_the_next_beside_it() {
+        let mut app = app();
+        let a4 = KsPaperState::default().apply(&mut app).unwrap();
+        let st = KsPaperState { size: "a3".into(), replace_existing: false, ..Default::default() };
+        let a3 = st.apply(&mut app).unwrap();
+        assert_eq!(a3["removed"], 0);
+        assert_eq!(a3["origin"], json!([317.0, 0.0]));
+        assert_eq!(a3["dimStyle"], "KS_DIM_A3_1_1");
+        let d = app.session.doc().unwrap();
+        let ks = d.model.iter().filter(|e| e.common.xdata.iter().any(|t| t.code == 1001 && t.value == "KS_PAPER")).count();
+        assert_eq!(ks, a4["handles"].as_array().unwrap().len() + a3["handles"].as_array().unwrap().len());
+        let (books, skipped) = cadcraft_engine::cmd::frame_books_with_options(
+            d,
+            cadcraft_engine::cmd::FrameFindOptions { layer_filter: Some("paper".into()), ..cadcraft_engine::cmd::FrameFindOptions::flexible(1.0) },
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(books.iter().flatten().count(), 2);
     }
 
     #[test]
@@ -155,7 +198,7 @@ mod tests {
     #[test]
     fn apply_runs_kspaper_with_the_current_choices() {
         let mut app = app();
-        let st = KsPaperState { size: "a3".into(), scale: 2.0, portrait: true, title_block: false };
+        let st = KsPaperState { size: "a3".into(), scale: 2.0, portrait: true, title_block: false, ..Default::default() };
         let r = st.apply(&mut app).unwrap();
         assert_eq!(r["size"], "A3");
         assert_eq!(r["orientation"], "portrait");

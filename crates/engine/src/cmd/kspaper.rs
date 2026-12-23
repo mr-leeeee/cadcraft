@@ -1,10 +1,12 @@
 //! KS standard paper setup (`KSPAPER`, Util ▸ KS Paper...).
 //!
 //! One call configures a drawing for KS mechanical drafting on an A1–A4 sheet: paper limits and
-//! drawing scales (`LIMMIN`/`LIMMAX`, `DIMSCALE`, `LTSCALE`, `TEXTSIZE`), the five KS layer
-//! names (`01_외형선` … `05_문자`) with their colours and linetypes, the sheet trim line, the KS
-//! A 0005/0106 drawing border with its 25 mm binding margin and 10 mm other margins, four edge
-//! centre marks and an optional title block (`도명`, `척도`, `용지`, `날짜`, `작성`).
+//! drawing scales (`LIMMIN`/`LIMMAX`, `DIMSCALE`, `LTSCALE`, `TEXTSIZE`), a dedicated KS
+//! dimension style per sheet size and scale (`KS_DIM_A4_1_1`, `KS_DIM_A3_1_2`, …) with the KS
+//! A 0005 / KS B 0001 values, made current so new dimensions take that sheet's settings, the five
+//! KS layer names (`01_외형선` … `05_문자`) with their colours and linetypes, the sheet trim
+//! line, the KS A 0005/0106 drawing border with its 25 mm binding margin and 10 mm other margins,
+//! four edge centre marks and an optional title block (`도명`, `척도`, `용지`, `날짜`, `작성`).
 //!
 //! Everything this command inserts carries the xdata application [`XDATA_APP`], so a later call
 //! with `replace_existing` removes only what an earlier call made — never the user's own geometry
@@ -12,10 +14,18 @@
 //! and goes on layer `paper` (Multi-Plot's default frame layer), sized exactly to the sheet, so
 //! Multi-Plot's Find Frames lists the KS sheet at once with the right paper and a 1:1 sheet
 //! window. The inner drawing border is four open lines, so it is not counted as a second frame.
+//!
+//! With `replace_existing: false` the earlier KS frames stay untouched and the new frame is added
+//! beside them: to the right of the rightmost existing KS frame (bottom-aligned, with a gap of at
+//! least 20 mm on paper), unless `at: [x, y]` names the new sheet's bottom-left corner. Each frame
+//! is its own closed `paper` rectangle, so Multi-Plot finds every added sheet, and `LIMMIN`/
+//! `LIMMAX` expand to cover them all.
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Common, EntityKind, HAlign, HVal, Handle, Line, Lineweight, LwPolyline, RawTag, Space, VAlign, xdata_of};
-use cadcraft_geom::{PolyVertex, Vec2};
+use cadcraft_doc::{
+    Common, DimStyle, EntityKind, HAlign, HVal, Handle, Line, Lineweight, LwPolyline, RawTag, Space, VAlign, entity_bounds, xdata_of,
+};
+use cadcraft_geom::{Bounds2, PolyVertex, Vec2};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, bad};
@@ -48,8 +58,9 @@ pub const LAYER_PAPER: &str = "paper";
 pub const DEFAULT_BINDING_MARGIN: f64 = 25.0;
 /// Width of the top, right and bottom drawing margins (mm, KS A 0005/0106).
 pub const OTHER_MARGIN: f64 = 10.0;
-/// Default text height on paper (mm); the drawing variable is this times the scale.
-pub const TEXT_HEIGHT_MM: f64 = 3.5;
+/// Gap left between side-by-side KS frames when one is added to the right of existing ones
+/// (mm on paper; the drawing gap is this times the frame's scale).
+pub const MULTI_FRAME_GAP_MM: f64 = 20.0;
 /// Length of each edge centre mark on either side of the border (mm on paper).
 const CENTER_MARK_HALF: f64 = 5.0;
 
@@ -111,6 +122,19 @@ impl KsSize {
     pub fn large_title_block(self) -> bool {
         matches!(self, KsSize::A1 | KsSize::A2)
     }
+
+    /// KS A 0005 / KS B 0001 dimension values on paper (mm), before `DIMSCALE`: text height,
+    /// arrow size, baseline spacing (`DIMDLI`), extension beyond the dimension line (`DIMEXE`),
+    /// extension line offset from the origin (`DIMEXO`) and the gap around the text (`DIMGAP`).
+    /// A2 and A1 take the larger 3.5 mm lettering; A3 and A4 take 2.5 mm.
+    pub fn dim_metrics(self) -> (f64, f64, f64, f64, f64, f64) {
+        if self.large_title_block() { (3.5, 3.5, 10.0, 1.75, 0.875, 0.875) } else { (2.5, 2.5, 7.0, 1.25, 0.625, 0.625) }
+    }
+
+    /// Standard lettering height on paper (mm): 2.5 for A3 and A4, 3.5 for A2 and A1.
+    pub fn text_height_mm(self) -> f64 {
+        self.dim_metrics().0
+    }
 }
 
 /// The parsed parameters of one `KSPAPER` call.
@@ -122,6 +146,9 @@ pub struct KsPaperParams {
     pub title_block: bool,
     pub binding_margin: f64,
     pub replace_existing: bool,
+    /// Bottom-left corner of the new sheet in drawing units; `None` places it at the origin when
+    /// replacing or automatically to the right of existing KS frames when adding.
+    pub at: Option<[f64; 2]>,
 }
 
 impl Default for KsPaperParams {
@@ -133,6 +160,7 @@ impl Default for KsPaperParams {
             title_block: true,
             binding_margin: DEFAULT_BINDING_MARGIN,
             replace_existing: true,
+            at: None,
         }
     }
 }
@@ -165,6 +193,11 @@ pub fn parse_params(p: &Value) -> std::result::Result<KsPaperParams, String> {
     }
     if let Some(v) = p.get("replace_existing").filter(|v| !v.is_null()) {
         out.replace_existing = v.as_bool().ok_or_else(|| "`replace_existing`은(는) true 또는 false여야 합니다".to_string())?;
+    }
+    if let Some(v) = p.get("at").filter(|v| !v.is_null()) {
+        let arr = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| "`at`은(는) [x, y] 숫자 배열이어야 합니다".to_string())?;
+        let xy = |i: usize| arr[i].as_f64().filter(|x| x.is_finite()).ok_or_else(|| "`at` 좌표는 유한한 숫자여야 합니다".to_string());
+        out.at = Some([xy(0)?, xy(1)?]);
     }
     Ok(out)
 }
@@ -202,6 +235,8 @@ struct KsLayout {
     size: KsSize,
     portrait: bool,
     scale: f64,
+    /// Bottom-left corner of the sheet in drawing units.
+    origin: Vec2,
     /// Oriented paper width and height in mm (the sheet size, unscaled).
     paper_w: f64,
     paper_h: f64,
@@ -214,7 +249,7 @@ struct KsLayout {
 }
 
 impl KsLayout {
-    fn new(p: &KsPaperParams) -> std::result::Result<Self, String> {
+    fn new(p: &KsPaperParams, origin: Vec2) -> std::result::Result<Self, String> {
         let (w, h) = p.size.mm();
         let (paper_w, paper_h) = if p.portrait { (h, w) } else { (w, h) };
         if p.binding_margin + OTHER_MARGIN >= paper_w || 2.0 * OTHER_MARGIN >= paper_h {
@@ -229,11 +264,11 @@ impl KsLayout {
         let s = p.scale;
         let drawing_w = paper_w * s;
         let drawing_h = paper_h * s;
-        let left = p.binding_margin * s;
+        let left = origin.x + p.binding_margin * s;
         let other = OTHER_MARGIN * s;
-        let inner = [left, other, drawing_w - other, drawing_h - other];
+        let inner = [left, origin.y + other, origin.x + drawing_w - other, origin.y + drawing_h - other];
         let title = p.title_block.then(|| build_title_block(p, inner));
-        Ok(KsLayout { size: p.size, portrait: p.portrait, scale: s, paper_w, paper_h, drawing_w, drawing_h, inner, title })
+        Ok(KsLayout { size: p.size, portrait: p.portrait, scale: s, origin, paper_w, paper_h, drawing_w, drawing_h, inner, title })
     }
 }
 
@@ -272,13 +307,16 @@ fn build_title_block(p: &KsPaperParams, inner: [f64; 4]) -> TitleBlock {
     TitleBlock { x0, y0: y0b, x1, y1, xa, xb, xc, yb1, yb2, labels }
 }
 
-/// The paper trim as a closed four-corner rectangle from (0, 0) to (W·s, H·s): the one closed
-/// polyline `KSPAPER` draws, so CADCraft's Multi-Plot frame search finds exactly one sheet frame
-/// per drawing. Its size is the exact sheet (A4 = 297×210 at 1:1), so the frame's plot window is
-/// the whole sheet at 1:1 and Multi-Plot matches the paper exactly (`paper_for`).
+/// The paper trim as a closed four-corner rectangle from the sheet origin to the origin plus
+/// (W·s, H·s): the one closed polyline `KSPAPER` draws per sheet, so CADCraft's Multi-Plot frame
+/// search finds one frame per KS sheet. Its size is the exact sheet (A4 = 297×210 at 1:1), so the
+/// frame's plot window is the whole sheet at 1:1 and Multi-Plot matches the paper exactly
+/// (`paper_for`).
 fn trim_frame(l: &KsLayout) -> EntityKind {
     let (w, h) = (l.drawing_w, l.drawing_h);
-    let vertices = [Vec2::new(0.0, 0.0), Vec2::new(w, 0.0), Vec2::new(w, h), Vec2::new(0.0, h)].iter().map(|p| PolyVertex::new(*p)).collect();
+    let (ox, oy) = (l.origin.x, l.origin.y);
+    let corners = [Vec2::new(ox, oy), Vec2::new(ox + w, oy), Vec2::new(ox + w, oy + h), Vec2::new(ox, oy + h)];
+    let vertices = corners.iter().map(|p| PolyVertex::new(*p)).collect();
     EntityKind::LwPolyline(LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false })
 }
 
@@ -349,7 +387,7 @@ fn build_entities(s: &Session, layout: &KsLayout) -> Result<Vec<KsEntity>> {
         for (a, b) in title_lines(tb) {
             specs.push(KsEntity { layer: LAYER_BORDER, kind: line_entity(a, b), lineweight: mid });
         }
-        let height = TEXT_HEIGHT_MM * layout.scale;
+        let height = layout.size.text_height_mm() * layout.scale;
         for (at, text, h, v) in &tb.labels {
             let kind = make_text(s, &style, *at, text, height, 0.0, (*h, *v));
             specs.push(KsEntity { layer: LAYER_TEXT, kind, lineweight: None });
@@ -434,9 +472,102 @@ fn remove_ks_entities(d: &mut cadcraft_doc::Drawing) -> usize {
     removed
 }
 
+/// The KS dimension style name for a sheet size and drawing scale: `KS_DIM_A4_1_1` (A4, 1:1),
+/// `KS_DIM_A3_1_2` (A3, 1:2), `KS_DIM_A4_1_1_5` (A4, 1:1.5), `KS_DIM_A4_2_1` (A4, 2:1).
+pub fn dim_style_name(size: KsSize, scale: f64) -> String {
+    format!("KS_DIM_{}_{}", size.label(), scale_label(scale).replace(['.', ':'], "_"))
+}
+
+/// The KS A 0005 / KS B 0001 dimension variables of a sheet size at a drawing scale, keyed by
+/// their DIM* system variable names: paper-space mm sizes for A1/A2 (3.5) or A3/A4 (2.5) with
+/// `DIMSCALE = scale`, text above the line (DIMTAD 1), aligned text (DIMTIH/DIMTOH 0), green
+/// dimension and extension lines (DIMCLRD/DIMCLRE 3), yellow text (DIMCLRT 2), one decimal
+/// place (DIMDEC 1) and trailing zero suppression (DIMZIN 8).
+pub fn ks_dim_fields(size: KsSize, scale: f64) -> serde_json::Map<String, Value> {
+    let (txt, asz, dli, exe, exo, gap) = size.dim_metrics();
+    let mut fields = serde_json::Map::new();
+    for (var, value) in [("DIMTXT", txt), ("DIMASZ", asz), ("DIMDLI", dli), ("DIMEXE", exe), ("DIMEXO", exo), ("DIMGAP", gap), ("DIMSCALE", scale)] {
+        fields.insert(var.into(), json!(value));
+    }
+    for (var, value) in [("DIMTAD", 1), ("DIMTIH", 0), ("DIMTOH", 0), ("DIMCLRD", 3), ("DIMCLRE", 3), ("DIMCLRT", 2), ("DIMDEC", 1), ("DIMZIN", 8)] {
+        fields.insert(var.into(), json!(value));
+    }
+    fields
+}
+
+/// Create or update the KS dimension style for `layout` and make it current (`DIMSTYLE`), so
+/// dimensions drawn afterwards take the exact KS settings for that sheet; dimensions already
+/// drawn for another frame keep their own `KS_DIM_*` style. Editing an existing style clears the
+/// cached geometry of the dimensions that use it, so they are redrawn with the new values.
+fn apply_ks_dim_style(d: &mut cadcraft_doc::Drawing, layout: &KsLayout) -> Result<String> {
+    let name = dim_style_name(layout.size, layout.scale);
+    let mut style = DimStyle { name: name.clone(), ..DimStyle::default() };
+    let rejected = style.apply_fields(&ks_dim_fields(layout.size, layout.scale));
+    if !rejected.is_empty() {
+        return Err(bad(CMD, format!("KS 치수 스타일 변수를 적용하지 못했습니다: {}", rejected.join(", "))));
+    }
+    let before = d.dim_style(&name).cloned();
+    match d.dim_styles.by_name_mut(&name) {
+        Some(existing) => *existing = style,
+        None => d.dim_styles.push(style),
+    }
+    if before.as_ref() != d.dim_style(&name) {
+        super::props::regen_dims(d, |dm| dm.style.eq_ignore_ascii_case(&name))?;
+    }
+    d.header.set_str("DIMSTYLE", &name);
+    d.sync_dim_vars();
+    Ok(name)
+}
+
+/// Bounding boxes of the KS paper trim frames (closed `paper` polylines carrying the KS xdata)
+/// currently in model space.
+fn ks_frame_bounds(d: &cadcraft_doc::Drawing) -> Vec<Bounds2> {
+    d.model
+        .iter()
+        .filter(|e| is_ks_entity(e) && e.common.layer.eq_ignore_ascii_case(LAYER_PAPER) && matches!(&e.kind, EntityKind::LwPolyline(pl) if pl.closed))
+        .map(|e| entity_bounds(d, e, 0))
+        .filter(|b| !b.is_empty() && b.width().is_finite() && b.height().is_finite())
+        .collect()
+}
+
+/// Where a frame added with `replace_existing: false` goes when `at` is not given: to the right of
+/// the rightmost existing KS frame, bottom-aligned with it, leaving a gap of at least 20 mm on
+/// paper (`20 * scale` drawing units) or the wider gap already between two frames on the same row.
+fn auto_origin(d: &cadcraft_doc::Drawing, scale: f64) -> Vec2 {
+    let mut frames = ks_frame_bounds(d);
+    if frames.is_empty() {
+        return Vec2::ZERO;
+    }
+    frames.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(a.min.y.total_cmp(&b.min.y)));
+    let same_row = |a: &Bounds2, b: &Bounds2| (a.min.y - b.min.y).abs() <= 1e-6 * (1.0 + a.height().abs().max(b.height().abs()));
+    let existing_gap = frames
+        .windows(2)
+        .filter(|w| same_row(&w[0], &w[1]))
+        .map(|w| w[1].min.x - w[0].max.x)
+        .filter(|g| g.is_finite() && *g > 0.0)
+        .fold(0.0_f64, f64::max);
+    let gap = (MULTI_FRAME_GAP_MM * scale).max(existing_gap);
+    let mut rightmost = frames[0];
+    for frame in &frames[1..] {
+        if frame.max.x > rightmost.max.x {
+            rightmost = *frame;
+        }
+    }
+    Vec2::new(rightmost.max.x + gap, rightmost.min.y)
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let params = parse_params(p).map_err(|m| bad(CMD, m))?;
-    let layout = KsLayout::new(&params).map_err(|m| bad(CMD, m))?;
+    // Refused before the drawing is touched: an invalid sheet or margin leaves it as it was.
+    let _ = KsLayout::new(&params, Vec2::ZERO).map_err(|m| bad(CMD, m))?;
+    let origin = if let Some([x, y]) = params.at {
+        Vec2::new(x, y)
+    } else if params.replace_existing {
+        Vec2::ZERO
+    } else {
+        auto_origin(s.doc()?, params.scale)
+    };
+    let layout = KsLayout::new(&params, origin).map_err(|m| bad(CMD, m))?;
     let specs = build_entities(s, &layout)?;
     ensure_ks_layers(s)?;
     let d = s.doc_mut()?;
@@ -445,17 +576,29 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for sp in specs {
         handles.push(d.add(&Space::Model, ks_common(sp.layer, sp.lineweight), sp.kind)?);
     }
-    let [x0, y0, x1, y1] = layout.inner;
-    d.header.set("LIMMIN", HVal::Point(Vec2::ZERO.to3(0.0)));
-    d.header.set("LIMMAX", HVal::Point(Vec2::new(layout.drawing_w, layout.drawing_h).to3(0.0)));
     d.header.set_f64("DIMSCALE", layout.scale);
+    let dim_style = apply_ks_dim_style(d, &layout)?;
     d.header.set_f64("LTSCALE", layout.scale);
-    d.header.set_f64("TEXTSIZE", TEXT_HEIGHT_MM * layout.scale);
+    d.header.set_f64("TEXTSIZE", layout.size.text_height_mm() * layout.scale);
+    // LIMMIN/LIMMAX cover every KS frame in model space (the new one alone when replacing).
+    let single = Bounds2::new(origin, Vec2::new(origin.x + layout.drawing_w, origin.y + layout.drawing_h));
+    let bounds = ks_frame_bounds(d).into_iter().reduce(|a, b| a.union(&b)).unwrap_or(single);
+    d.header.set("LIMMIN", HVal::Point(bounds.min.to3(0.0)));
+    d.header.set("LIMMAX", HVal::Point(bounds.max.to3(0.0)));
+    let [x0, y0, x1, y1] = layout.inner;
     let orient = if layout.portrait { "세로" } else { "가로" };
-    let message = if params.title_block {
-        format!("{} ({:.0}×{:.0}) {} 용지 및 KS 표제란이 적용되었습니다.", layout.size.label(), layout.paper_w, layout.paper_h, orient)
+    let title = layout.size.label();
+    let (pw, ph) = (layout.paper_w, layout.paper_h);
+    let message = if params.replace_existing {
+        if params.title_block {
+            format!("{title} ({pw:.0}×{ph:.0}) {orient} 용지 및 KS 표제란이 적용되었습니다.")
+        } else {
+            format!("{title} ({pw:.0}×{ph:.0}) {orient} 용지가 적용되었습니다.")
+        }
+    } else if params.title_block {
+        format!("{title} ({pw:.0}×{ph:.0}) {orient} 용지 및 KS 표제란을 ({:.1}, {:.1})에 추가했습니다.", origin.x, origin.y)
     } else {
-        format!("{} ({:.0}×{:.0}) {} 용지가 적용되었습니다.", layout.size.label(), layout.paper_w, layout.paper_h, orient)
+        format!("{title} ({pw:.0}×{ph:.0}) {orient} 용지를 ({:.1}, {:.1})에 추가했습니다.", origin.x, origin.y)
     };
     Ok(json!({
         "size": layout.size.label(),
@@ -464,10 +607,13 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         "scale": layout.scale,
         "scaleLabel": scale_label(layout.scale),
         "paperMm": [layout.paper_w, layout.paper_h],
-        "limits": [[0.0, 0.0], [layout.drawing_w, layout.drawing_h]],
+        "origin": [origin.x, origin.y],
+        "limits": [[bounds.min.x, bounds.min.y], [bounds.max.x, bounds.max.y]],
         "innerBorder": [[x0, y0], [x1, y1]],
         "margins": [params.binding_margin, OTHER_MARGIN, OTHER_MARGIN, OTHER_MARGIN],
         "titleBlock": params.title_block,
+        "replaceExisting": params.replace_existing,
+        "dimStyle": dim_style,
         "removed": removed,
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": [LAYER_OUTLINE, LAYER_HIDDEN, LAYER_CENTER, LAYER_DIM, LAYER_TEXT, LAYER_BORDER, LAYER_PAPER],
@@ -482,7 +628,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "KS Paper..."])
             .alias(&["ksp"])
             .params(
-                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), binding_margin?: mm (default 25, other sides 10), replace_existing?: bool (default true)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, limits, innerBorder, margins, titleBlock, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자, and the paper trim frame on layer paper",
+                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), binding_margin?: mm (default 25, other sides 10), replace_existing?: bool (default true; false keeps existing KS frames and adds the new one beside them), at?: [x, y] (new sheet's bottom-left corner; default origin when replacing, to the right of existing KS frames when adding)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, origin, limits, innerBorder, margins, titleBlock, replaceExisting, dimStyle, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS_DIM_<size>_<scale> dimension style (KS A 0005 / KS B 0001) and makes it current, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자, and the paper trim frame on layer paper",
             ),
     ]
 }
@@ -516,7 +662,8 @@ mod tests {
         let d = s.doc().unwrap();
         assert_eq!(d.header.f64("DIMSCALE", 0.0), 1.0);
         assert_eq!(d.header.f64("LTSCALE", 0.0), 1.0);
-        assert_eq!(d.header.f64("TEXTSIZE", 0.0), 3.5);
+        assert_eq!(d.header.f64("TEXTSIZE", 0.0), 2.5);
+        assert_eq!(d.header.str("DIMSTYLE", ""), "KS_DIM_A4_1_1");
         assert_eq!(d.header.point("LIMMAX").unwrap().xy(), Vec2::new(297.0, 210.0));
         for name in [LAYER_OUTLINE, LAYER_HIDDEN, LAYER_CENTER, LAYER_DIM, LAYER_TEXT, LAYER_BORDER, LAYER_PAPER] {
             assert!(d.layer(name).is_some(), "missing layer {name}");
@@ -578,10 +725,12 @@ mod tests {
         assert_eq!(r["orientation"], "portrait");
         assert_eq!(r["scaleLabel"], "1:2");
         assert_eq!(r["limits"], json!([[0.0, 0.0], [594.0, 840.0]]));
+        assert_eq!(r["dimStyle"], "KS_DIM_A3_1_2");
         let d = s.doc().unwrap();
         assert_eq!(d.header.f64("DIMSCALE", 0.0), 2.0);
         assert_eq!(d.header.f64("LTSCALE", 0.0), 2.0);
-        assert_eq!(d.header.f64("TEXTSIZE", 0.0), 7.0);
+        assert_eq!(d.header.f64("TEXTSIZE", 0.0), 5.0);
+        assert_eq!(d.header.str("DIMSTYLE", ""), "KS_DIM_A3_1_2");
         // 297×420 portrait (297 wide, 420 high) at scale 2; margins scale by 2.
         assert_eq!(r["innerBorder"], json!([[50.0, 20.0], [574.0, 820.0]]));
         assert!(!r["handles"].as_array().unwrap().is_empty());
@@ -612,7 +761,7 @@ mod tests {
             .collect();
         let names: Vec<&str> = labels.iter().map(|(s, _, _)| s.as_str()).collect();
         assert_eq!(names, ["도명", "척도", "1:1", "용지", "A4", "날짜", "작성"]);
-        assert!(labels.iter().all(|(_, _, h)| (*h - 3.5).abs() < 1e-9));
+        assert!(labels.iter().all(|(_, _, h)| (*h - 2.5).abs() < 1e-9));
         // Every label sits inside the inner border (25,10)-(287,200) and the title block (187..287, 10..34).
         for (text, at, _) in &labels {
             assert!(at.x > 187.0 && at.x < 287.0 && at.y > 10.0 && at.y < 34.0, "label {text} at {at:?} leaves the title block");
@@ -658,6 +807,9 @@ mod tests {
         let first = run_ks(&mut s, json!({ "size": "a4" }));
         let second = run_ks(&mut s, json!({ "size": "a3", "replace_existing": false }));
         assert_eq!(second["removed"], 0);
+        // Auto-placed to the right of the A4 frame: 297 + 20 mm gap = 317.
+        assert_eq!(second["origin"], json!([317.0, 0.0]));
+        assert_eq!(second["innerBorder"], json!([[342.0, 10.0], [727.0, 287.0]]));
         let d = s.doc().unwrap();
         let count = first["handles"].as_array().unwrap().len() + second["handles"].as_array().unwrap().len();
         assert_eq!(d.model.iter().count(), count);
@@ -677,6 +829,10 @@ mod tests {
             json!({ "binding_margin": -1.0 }),
             json!({ "binding_margin": 290.0 }),
             json!({ "replace_existing": 1 }),
+            json!({ "at": [1.0] }),
+            json!({ "at": "0,0" }),
+            json!({ "at": [0.0, "x"] }),
+            json!({ "at": [0.0, null] }),
         ] {
             assert!(s.execute("kspaper", &p).is_err(), "{p} should be refused");
         }
@@ -729,11 +885,239 @@ mod tests {
         let mut s = session();
         let r = run_ks(&mut s, json!({ "scale": 0.5 }));
         assert_eq!(r["scaleLabel"], "2:1");
+        assert_eq!(r["dimStyle"], "KS_DIM_A4_2_1");
         assert_eq!(r["limits"], json!([[0.0, 0.0], [148.5, 105.0]]));
         let r = run_ks(&mut s, json!({ "scale": 100.0 }));
         assert_eq!(r["scaleLabel"], "1:100");
+        assert_eq!(r["dimStyle"], "KS_DIM_A4_1_100");
         assert_eq!(r["limits"], json!([[0.0, 0.0], [29700.0, 21000.0]]));
         let r = run_ks(&mut s, json!({ "scale": 2.5 }));
         assert_eq!(r["scaleLabel"], "1:2.5");
+        assert_eq!(r["dimStyle"], "KS_DIM_A4_1_2_5");
+    }
+
+    fn dim_of(s: &Session, handle: &str) -> cadcraft_doc::Dimension {
+        let h = Handle::parse_hex(handle).unwrap();
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Dimension(dm) => dm.clone(),
+            _ => panic!("not a dimension"),
+        }
+    }
+
+    #[test]
+    fn ks_dim_style_is_created_with_exact_ks_values_for_a4_and_a3() {
+        for (size, name) in [("a4", "KS_DIM_A4_1_1"), ("a3", "KS_DIM_A3_1_1")] {
+            let mut s = session();
+            let r = run_ks(&mut s, json!({ "size": size }));
+            assert_eq!(r["dimStyle"], name);
+            let d = s.doc().unwrap();
+            assert_eq!(d.header.str("DIMSTYLE", ""), name);
+            let st = d.dim_style(name).expect("KS dimension style");
+            assert_eq!(st.scale, 1.0, "{size} DIMSCALE");
+            assert_eq!(st.text_height, 2.5, "{size} DIMTXT");
+            assert_eq!(st.arrow_size, 2.5, "{size} DIMASZ");
+            assert_eq!(st.baseline_spacing, 7.0, "{size} DIMDLI");
+            assert_eq!(st.ext_extend, 1.25, "{size} DIMEXE");
+            assert_eq!(st.ext_offset, 0.625, "{size} DIMEXO");
+            assert_eq!(st.text_gap, 0.625, "{size} DIMGAP");
+            assert_eq!(st.text_above, 1, "{size} DIMTAD");
+            assert!(!st.text_inside_horizontal, "{size} DIMTIH");
+            assert!(!st.text_outside_horizontal, "{size} DIMTOH");
+            assert_eq!(st.dim_line_color, Color::Index(3), "{size} DIMCLRD");
+            assert_eq!(st.ext_line_color, Color::Index(3), "{size} DIMCLRE");
+            assert_eq!(st.text_color, Color::Index(2), "{size} DIMCLRT");
+            assert_eq!(st.decimals, 1, "{size} DIMDEC");
+            assert_eq!(st.zero_suppression, 8, "{size} DIMZIN");
+            assert_eq!(d.header.f64("TEXTSIZE", 0.0), 2.5, "{size} TEXTSIZE");
+            assert!(d.dim_overrides().is_empty(), "{size}: newly current style must not leave header overrides");
+        }
+    }
+
+    #[test]
+    fn a1_a2_use_larger_ks_dimension_values_and_text_height() {
+        for (size, name) in [("a1", "KS_DIM_A1_1_1"), ("a2", "KS_DIM_A2_1_1")] {
+            let mut s = session();
+            let r = run_ks(&mut s, json!({ "size": size }));
+            assert_eq!(r["dimStyle"], name);
+            let d = s.doc().unwrap();
+            let st = d.dim_style(name).unwrap();
+            assert_eq!(st.scale, 1.0, "{size} DIMSCALE");
+            assert_eq!(st.text_height, 3.5, "{size} DIMTXT");
+            assert_eq!(st.arrow_size, 3.5, "{size} DIMASZ");
+            assert_eq!(st.baseline_spacing, 10.0, "{size} DIMDLI");
+            assert_eq!(st.ext_extend, 1.75, "{size} DIMEXE");
+            assert_eq!(st.ext_offset, 0.875, "{size} DIMEXO");
+            assert_eq!(st.text_gap, 0.875, "{size} DIMGAP");
+            assert_eq!(st.text_above, 1);
+            assert_eq!(st.decimals, 1);
+            assert_eq!(st.zero_suppression, 8);
+            assert_eq!(d.header.f64("TEXTSIZE", 0.0), 3.5, "{size} TEXTSIZE");
+            // Title-block labels use the same 3.5 mm lettering.
+            let heights: Vec<f64> = d
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Text(t) if e.common.layer == LAYER_TEXT => Some(t.height),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(heights.len(), 7);
+            assert!(heights.iter().all(|h| (*h - 3.5).abs() < 1e-9), "{size}: {heights:?}");
+        }
+    }
+
+    #[test]
+    fn dim_style_name_sanitizes_scales_and_sets_dimscale() {
+        for (size, scale, name, dimscale, text) in [
+            ("a4", 1.5, "KS_DIM_A4_1_1_5", 1.5, 2.5),
+            ("a4", 0.5, "KS_DIM_A4_2_1", 0.5, 2.5),
+            ("a3", 2.0, "KS_DIM_A3_1_2", 2.0, 2.5),
+            ("a4", 2.5, "KS_DIM_A4_1_2_5", 2.5, 2.5),
+            ("a2", 5.0, "KS_DIM_A2_1_5", 5.0, 3.5),
+        ] {
+            let mut s = session();
+            let r = run_ks(&mut s, json!({ "size": size, "scale": scale }));
+            assert_eq!(r["dimStyle"], name);
+            let d = s.doc().unwrap();
+            let st = d.dim_style(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(st.scale, dimscale, "{name} DIMSCALE");
+            // Sizes stay paper-space mm; DIMSCALE does the scaling.
+            assert_eq!(st.text_height, text, "{name} DIMTXT");
+            assert_eq!(st.arrow_size, text, "{name} DIMASZ");
+            assert_eq!(d.header.f64("DIMSCALE", 0.0), dimscale);
+            assert_eq!(d.header.str("DIMSTYLE", ""), name);
+        }
+    }
+
+    #[test]
+    fn new_dimensions_take_the_ks_style_and_other_frames_keep_theirs() {
+        let mut s = session();
+        run_ks(&mut s, json!({ "size": "a4", "scale": 1.0 }));
+        let first = s.execute("dimlinear", &json!({ "p1": [50.0, 50.0], "p2": [150.0, 50.0], "at": [100.0, 70.0] })).unwrap();
+        let first_handle = first["handle"].as_str().unwrap().to_string();
+        {
+            let d = s.doc().unwrap();
+            let dm = dim_of(&s, &first_handle);
+            assert_eq!(dm.style, "KS_DIM_A4_1_1");
+            assert!(dm.overrides.is_empty(), "new dimension carries no overrides");
+            assert!(d.dim_overrides().is_empty());
+            // Rendered text height is DIMTXT x DIMSCALE = 2.5 x 1.
+            let st = d.dim_style(&dm.style).unwrap();
+            let geo = cadcraft_render::dimension_geometry(&dm, st, d.header.f64("DIMSCALE", 1.0));
+            assert!((geo.text_height - 2.5).abs() < 1e-9, "got {}", geo.text_height);
+        }
+
+        // Add an A3 1:2 frame beside it: DIMSTYLE switches to that frame's KS style.
+        run_ks(&mut s, json!({ "size": "a3", "scale": 2.0, "replace_existing": false }));
+        {
+            let d = s.doc().unwrap();
+            assert_eq!(d.header.str("DIMSTYLE", ""), "KS_DIM_A3_1_2");
+            let dm = dim_of(&s, &first_handle);
+            assert_eq!(dm.style, "KS_DIM_A4_1_1", "the earlier dimension keeps its own KS style");
+            assert!(dm.overrides.is_empty());
+            let st = d.dim_style(&dm.style).unwrap();
+            assert_eq!((st.scale, st.text_height), (1.0, 2.5));
+        }
+
+        // A dimension drawn now takes the A3 1:2 KS style (text height 2.5 x 2 = 5).
+        let second = s.execute("dimlinear", &json!({ "p1": [350.0, 50.0], "p2": [450.0, 50.0], "at": [400.0, 70.0] })).unwrap();
+        let dm2 = dim_of(&s, second["handle"].as_str().unwrap());
+        assert_eq!(dm2.style, "KS_DIM_A3_1_2");
+        let d = s.doc().unwrap();
+        let st2 = d.dim_style(&dm2.style).unwrap();
+        let geo = cadcraft_render::dimension_geometry(&dm2, st2, d.header.f64("DIMSCALE", 1.0));
+        assert!((geo.text_height - 5.0).abs() < 1e-9, "got {}", geo.text_height);
+    }
+
+    #[test]
+    fn add_mode_places_frames_side_by_side_and_multiplot_finds_both() {
+        let mut s = session();
+        let a4 = run_ks(&mut s, json!({ "size": "a4" }));
+        let a3 = run_ks(&mut s, json!({ "size": "a3", "replace_existing": false }));
+        assert_eq!(a4["origin"], json!([0.0, 0.0]));
+        assert_eq!(a3["origin"], json!([317.0, 0.0]));
+        assert_eq!(a3["replaceExisting"], false);
+        assert_eq!(a3["limits"], json!([[0.0, 0.0], [737.0, 297.0]]));
+        let d = s.doc().unwrap();
+        assert_eq!(d.header.point("LIMMIN").unwrap().xy(), Vec2::new(0.0, 0.0));
+        assert_eq!(d.header.point("LIMMAX").unwrap().xy(), Vec2::new(737.0, 297.0));
+        // Multi-Plot's default "Find Frames" filter (layer `paper`) lists both sheets in one row.
+        let opts = FrameFindOptions { layer_filter: Some("paper".into()), ..FrameFindOptions::flexible(1.0) };
+        let (books, skipped) = frame_books_with_options(d, opts);
+        assert_eq!(skipped, 0);
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].len(), 2);
+        assert!(books[0][0].paper.starts_with("ISO A4"), "got {}", books[0][0].paper);
+        let b4 = &books[0][0].window;
+        assert!(b4.min.x.abs() < 1e-9 && b4.min.y.abs() < 1e-9 && (b4.max.x - 297.0).abs() < 1e-9 && (b4.max.y - 210.0).abs() < 1e-9, "{b4:?}");
+        assert!(books[0][1].paper.starts_with("ISO A3"), "got {}", books[0][1].paper);
+        let b3 = &books[0][1].window;
+        assert!(
+            (b3.min.x - 317.0).abs() < 1e-9 && b3.min.y.abs() < 1e-9 && (b3.max.x - 737.0).abs() < 1e-9 && (b3.max.y - 297.0).abs() < 1e-9,
+            "{b3:?}"
+        );
+        // The frames do not overlap: the gap is 20 mm (20 drawing units at 1:1).
+        assert!((b3.min.x - b4.max.x - 20.0).abs() < 1e-9, "gap {}", b3.min.x - b4.max.x);
+        // Without the layer filter still exactly the two frames (the border is four open lines).
+        let (all, _) = frame_books_with_options(d, FrameFindOptions::flexible(1.0));
+        assert_eq!(all.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn add_mode_keeps_existing_gap_and_honours_explicit_at() {
+        let mut s = session();
+        run_ks(&mut s, json!({ "size": "a4" }));
+        // Place an A3 at an explicit position: the wider gap already between frames is kept.
+        let a3 = run_ks(&mut s, json!({ "size": "a3", "replace_existing": false, "at": [1000.0, 0.0] }));
+        assert_eq!(a3["origin"], json!([1000.0, 0.0]));
+        assert_eq!(a3["innerBorder"], json!([[1025.0, 10.0], [1410.0, 287.0]]));
+        let third = run_ks(&mut s, json!({ "size": "a4", "replace_existing": false }));
+        // Existing gap 1000 - 297 = 703 > 20: the new A4 goes 703 past the A3's right edge (1420).
+        assert_eq!(third["origin"], json!([2123.0, 0.0]));
+        {
+            let d = s.doc().unwrap();
+            assert_eq!(d.header.point("LIMMIN").unwrap().xy(), Vec2::new(0.0, 0.0));
+            assert_eq!(d.header.point("LIMMAX").unwrap().xy(), Vec2::new(2420.0, 297.0));
+            let opts = FrameFindOptions { layer_filter: Some("paper".into()), ..FrameFindOptions::flexible(1.0) };
+            let (books, skipped) = frame_books_with_options(d, opts);
+            assert_eq!(skipped, 0);
+            assert_eq!(books.iter().flatten().count(), 3);
+            // Ordered left to right and never overlapping.
+            let xs: Vec<(f64, f64)> = books[0].iter().map(|f| (f.window.min.x, f.window.max.x)).collect();
+            assert_eq!(xs.len(), 3);
+            for (got, want) in xs.iter().zip([(0.0, 297.0), (1000.0, 1420.0), (2123.0, 2420.0)]) {
+                assert!((got.0 - want.0).abs() < 1e-9 && (got.1 - want.1).abs() < 1e-9, "got {xs:?}");
+            }
+        }
+
+        // With replace_existing (the default) `at` places the single replacement frame there.
+        let moved = run_ks(&mut s, json!({ "size": "a4", "at": [500.0, 100.0] }));
+        assert_eq!(moved["origin"], json!([500.0, 100.0]));
+        assert_eq!(moved["limits"], json!([[500.0, 100.0], [797.0, 310.0]]));
+        assert_eq!(moved["innerBorder"], json!([[525.0, 110.0], [787.0, 300.0]]));
+        let d = s.doc().unwrap();
+        let (books, _) = frame_books_with_options(d, FrameFindOptions::flexible(1.0));
+        assert_eq!(books.iter().flatten().count(), 1);
+        let w = &books[0][0].window;
+        assert!(
+            (w.min.x - 500.0).abs() < 1e-9 && (w.min.y - 100.0).abs() < 1e-9 && (w.max.x - 797.0).abs() < 1e-9 && (w.max.y - 310.0).abs() < 1e-9,
+            "{w:?}"
+        );
+        assert!(books[0][0].paper.starts_with("ISO A4"));
+        assert_eq!(d.header.point("LIMMIN").unwrap().xy(), Vec2::new(500.0, 100.0));
+        assert_eq!(d.header.point("LIMMAX").unwrap().xy(), Vec2::new(797.0, 310.0));
+    }
+
+    #[test]
+    fn add_mode_on_an_empty_drawing_starts_at_the_origin() {
+        let mut s = session();
+        let r = run_ks(&mut s, json!({ "size": "a4", "replace_existing": false }));
+        assert_eq!(r["origin"], json!([0.0, 0.0]));
+        assert_eq!(r["limits"], json!([[0.0, 0.0], [297.0, 210.0]]));
+        assert_eq!(r["message"], "A4 (297×210) 가로 용지 및 KS 표제란을 (0.0, 0.0)에 추가했습니다.");
+        // A4 at 1:2 beside it: the gap scales with the new frame (20 mm on paper = 40 units).
+        let r = run_ks(&mut s, json!({ "size": "a4", "scale": 2.0, "replace_existing": false }));
+        assert_eq!(r["origin"], json!([337.0, 0.0]));
+        assert_eq!(r["limits"], json!([[0.0, 0.0], [931.0, 420.0]]));
     }
 }
