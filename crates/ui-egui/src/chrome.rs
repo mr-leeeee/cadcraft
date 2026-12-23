@@ -9,6 +9,7 @@ use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
 pub mod annoscale;
+pub mod ks_paper;
 
 const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
     &[

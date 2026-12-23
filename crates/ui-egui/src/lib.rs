@@ -115,6 +115,8 @@ pub struct UiState {
     pub show_toolsets: bool,
     pub show_palettes: bool,
     pub show_toolbar: bool,
+    /// The KS paper strip's remembered choices (sheet, scale, orientation, title block).
+    pub ks_paper: chrome::ks_paper::KsPaperState,
     pub show_file_tabs: bool,
     pub show_status_bar: bool,
     pub show_command_line: bool,
@@ -217,6 +219,7 @@ impl Default for UiState {
             show_toolsets: true,
             show_palettes: true,
             show_toolbar: true,
+            ks_paper: chrome::ks_paper::KsPaperState::default(),
             show_file_tabs: true,
             show_status_bar: true,
             show_command_line: true,
@@ -1382,6 +1385,9 @@ impl CadApp {
         chrome::title_and_toolbar(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
+        }
+        if self.ui.show_toolbar && !self.session.docs.is_empty() && !self.ui.start_tab {
+            chrome::ks_paper::toolbar(self, ui);
         }
         if self.ui.show_status_bar {
             chrome::status_bar(self, ui);
