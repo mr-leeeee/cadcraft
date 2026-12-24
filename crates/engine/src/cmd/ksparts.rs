@@ -1,0 +1,1402 @@
+//! KS 규격 기계요소·형강 라이브러리 (KSPARTS, 포크 `feat/multiplot-v2` 전용).
+//!
+//! 1차 패치 범위:
+//! - 체결류: 육각볼트(부분나사/전나사, KS B 1002 부속서·ISO 4014/4017), 육각너트(KS B 1012 부속서·ISO 4032),
+//!   평와샤(KS B 1326 부속서·ISO 7089), 스프링와샤(KS B 1324·DIN 127-A), 렌치볼트(KS B 1176·DIN 912/ISO 4762).
+//!   나사산은 KS 제도 표준 단순선(외형선 + 골지름 가는 실선)으로 그린다.
+//!   삽입 모드는 단품 / 세트 조립(볼트 + 평와샤 + 스프링와샤 + 너트, 판 두께 `T` 기준) 두 가지이며,
+//!   세트 조립에서는 조립 좌표와 최소 권장 길이(L = 조립 두께 + 2산)를 계산하고 부족을 경고한다.
+//! - 형강: KS D 3502 H형강(및 I형강) 122항목. 단면(필릿 `r` 원호 포함)과 선택적 길이 입면,
+//!   단위중량(kg/m) 및 길이 지정 시 총중량(kg)을 계산한다.
+//! - 데이터: `ksparts/data/fasteners.tsv`(320행)와 `ksparts/data/hbeam.tsv`(122행)를 `include_str!` 로 내장.
+//!   체결류 데이터 출처는 Longze Engineering *Fastener Standards Data* v1.1.0 (CC BY 4.0)이며,
+//!   형강 데이터는 <https://utilunit.com/ko/jis-h-beams/> (KS D 3502 / JIS G 3192 표, 2026-12-24 파싱)이다.
+//!   자세한 출처·열 정의는 `ksparts/data/README.md` 참조.
+//!
+//! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`])이고, 이 파일은 데이터 파싱,
+//! JSON 명령 실행(`ksparts`), 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
+
+use std::f64::consts::PI;
+use std::sync::OnceLock;
+
+use cadcraft_color::Color;
+use cadcraft_doc::{EntityKind, HAlign, VAlign};
+use cadcraft_geom::{PolyVertex, Vec2};
+use serde_json::{Map, Value, json};
+
+use super::sheetmetal::{Bounds2, format_number, text_width};
+use super::{CommandSpec, bad, point_param};
+use crate::cmd::draw::make_text;
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+
+mod drawing;
+pub use drawing::{KsDrawing, KsText};
+
+/// 외형선 레이어(흰색, 연속선).
+pub const LAYER_OUTLINE: &str = "KSP_OUTLINE";
+/// 가는 실선 레이어(회색): 나사산 골지름선·숨은선·해치.
+pub const LAYER_THIN: &str = "KSP_THIN";
+/// 중심선 레이어(빨강, CENTER 선종).
+pub const LAYER_CENTER: &str = "KSP_CENTER";
+/// 치수선·지시선·화살표 레이어(녹색).
+pub const LAYER_DIM: &str = "KSP_DIM";
+/// 치수 문자·표제 문자 레이어(노랑).
+pub const LAYER_TEXT: &str = "KSP_TEXT";
+
+/// 체결류 TSV 데이터 (CC BY 4.0, 출처는 `data/README.md`).
+pub const FASTENERS_TSV: &str = include_str!("ksparts/data/fasteners.tsv");
+/// H형강 TSV 데이터 (utilunit.com/ko/jis-h-beams/, 2026-12-24).
+pub const HBEAM_TSV: &str = include_str!("ksparts/data/hbeam.tsv");
+
+// ---------------------------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------------------------
+
+/// 체결류 부품 종류.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PartKind {
+    /// 육각볼트, 부분나사 (KS B 1002 부속서 = DIN 931 / ISO 4014).
+    HexBoltPartial,
+    /// 육각볼트, 전나사 (KS B 1002 부속서 = DIN 933 / ISO 4017).
+    HexBoltFull,
+    /// 육각너트 (KS B 1012 부속서 = DIN 934 / ISO 4032).
+    HexNut,
+    /// 평와샤 (KS B 1326 부속서 = DIN 125-A / ISO 7089).
+    PlainWasher,
+    /// 스프링와샤 (KS B 1324 = DIN 127-A).
+    SpringWasher,
+    /// 렌치볼트 / 육각구멍붙이 볼트 (KS B 1176 = DIN 912 / ISO 4762).
+    SocketScrew,
+}
+
+/// Every part kind, in dialog order.
+pub const KINDS: [PartKind; 6] =
+    [PartKind::HexBoltPartial, PartKind::HexBoltFull, PartKind::HexNut, PartKind::PlainWasher, PartKind::SpringWasher, PartKind::SocketScrew];
+
+impl PartKind {
+    /// JSON `kind` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            PartKind::HexBoltPartial => "hex_bolt_partial",
+            PartKind::HexBoltFull => "hex_bolt_full",
+            PartKind::HexNut => "hex_nut",
+            PartKind::PlainWasher => "plain_washer",
+            PartKind::SpringWasher => "spring_washer",
+            PartKind::SocketScrew => "socket_screw",
+        }
+    }
+
+    /// Parse a `kind` key (short aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        Some(match k.as_str() {
+            "hex_bolt_partial" | "hex_bolt" | "bolt" | "bolt_partial" | "육각볼트(부분나사)" => PartKind::HexBoltPartial,
+            "hex_bolt_full" | "bolt_full" | "tap_bolt" | "육각볼트(전나사)" => PartKind::HexBoltFull,
+            "hex_nut" | "nut" | "육각너트" => PartKind::HexNut,
+            "plain_washer" | "washer" | "flat_washer" | "평와샤" | "평와셔" => PartKind::PlainWasher,
+            "spring_washer" | "swasher" | "스프링와샤" | "스프링와셔" => PartKind::SpringWasher,
+            "socket_screw" | "socket" | "cap_screw" | "l_wrench_bolt" | "렌치볼트" => PartKind::SocketScrew,
+            _ => return None,
+        })
+    }
+
+    /// Korean dialog label.
+    pub fn label(self) -> &'static str {
+        match self {
+            PartKind::HexBoltPartial => "육각볼트 (부분나사)",
+            PartKind::HexBoltFull => "육각볼트 (전나사)",
+            PartKind::HexNut => "육각너트",
+            PartKind::PlainWasher => "평와샤",
+            PartKind::SpringWasher => "스프링와샤",
+            PartKind::SocketScrew => "렌치볼트 (육각구멍붙이)",
+        }
+    }
+
+    /// Standard name of this kind in `series`.
+    pub fn standard(self, series: Series) -> &'static str {
+        match (self, series) {
+            (PartKind::HexBoltPartial, Series::Ks) => "KS B 1002 부속서 (DIN 931)",
+            (PartKind::HexBoltPartial, Series::Iso) => "ISO 4014",
+            (PartKind::HexBoltFull, Series::Ks) => "KS B 1002 부속서 (DIN 933)",
+            (PartKind::HexBoltFull, Series::Iso) => "ISO 4017",
+            (PartKind::HexNut, Series::Ks) => "KS B 1012 부속서 (DIN 934)",
+            (PartKind::HexNut, Series::Iso) => "ISO 4032",
+            (PartKind::PlainWasher, Series::Ks) => "KS B 1326 부속서 (DIN 125-A)",
+            (PartKind::PlainWasher, Series::Iso) => "ISO 7089",
+            (PartKind::SpringWasher, _) => "KS B 1324 (DIN 127-A)",
+            (PartKind::SocketScrew, Series::Ks) => "KS B 1176 (DIN 912)",
+            (PartKind::SocketScrew, Series::Iso) => "ISO 4762",
+        }
+    }
+
+    /// Whether the part has a shank length `L` (bolt-like).
+    pub fn is_bolt_like(self) -> bool {
+        matches!(self, PartKind::HexBoltPartial | PartKind::HexBoltFull | PartKind::SocketScrew)
+    }
+
+    /// Whether a set assembly (bolt + plain washer + spring washer + nut) applies — hex bolts only.
+    pub fn supports_set(self) -> bool {
+        matches!(self, PartKind::HexBoltPartial | PartKind::HexBoltFull)
+    }
+}
+
+/// Standard series: KS annex (DIN family) or ISO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Series {
+    /// KS 부속서 (DIN 계열).
+    Ks,
+    /// ISO 대변.
+    Iso,
+}
+
+impl Series {
+    /// JSON `series` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Series::Ks => "ks",
+            Series::Iso => "iso",
+        }
+    }
+
+    /// Parse a series key.
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase();
+        Some(match k.as_str() {
+            "ks" | "ks_annex" | "din" | "부속서" | "ks 부속서" | "ks부속서" => Series::Ks,
+            "iso" | "iso_대변" => Series::Iso,
+            _ => return None,
+        })
+    }
+
+    /// Dialog label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Series::Ks => "KS 부속서",
+            Series::Iso => "ISO",
+        }
+    }
+}
+
+impl std::fmt::Display for Series {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Insertion mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertMode {
+    /// Single part.
+    Single,
+    /// Ball + plain washer + spring washer + nut assembly.
+    Set,
+}
+
+impl InsertMode {
+    /// JSON `mode` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            InsertMode::Single => "single",
+            InsertMode::Set => "set",
+        }
+    }
+
+    /// Parse a mode key.
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+        Some(match k.as_str() {
+            "single" | "part" | "단품" => InsertMode::Single,
+            "set" | "assembly" | "세트" | "세트조립" | "세트_조립" => InsertMode::Set,
+            _ => return None,
+        })
+    }
+
+    /// Dialog label.
+    pub fn label(self) -> &'static str {
+        match self {
+            InsertMode::Single => "단품",
+            InsertMode::Set => "세트 조립",
+        }
+    }
+}
+
+impl std::fmt::Display for PartKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Check verdict, ordered `Ok < Warn < Ng` so `max` combines them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Verdict {
+    /// Pass / information.
+    Ok,
+    /// Review recommended.
+    Warn,
+    /// Does not fit (e.g. bolt too short).
+    Ng,
+}
+
+impl Verdict {
+    /// JSON key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Verdict::Ok => "ok",
+            Verdict::Warn => "warn",
+            Verdict::Ng => "ng",
+        }
+    }
+
+    /// Badge label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Verdict::Ok => "OK",
+            Verdict::Warn => "주의",
+            Verdict::Ng => "NG",
+        }
+    }
+}
+
+/// H-beam family.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HBeamGroup {
+    /// Wide flange (광폭).
+    Hw,
+    /// Medium flange (중간폭).
+    Hm,
+    /// Narrow flange (협폭).
+    Hn,
+    /// I형강 (테이퍼 플랜지).
+    I,
+}
+
+/// Every H-beam group, in dialog order.
+pub const HBEAM_GROUPS: [HBeamGroup; 4] = [HBeamGroup::Hw, HBeamGroup::Hm, HBeamGroup::Hn, HBeamGroup::I];
+
+impl HBeamGroup {
+    /// Data `group` key and dialog label.
+    pub fn key(self) -> &'static str {
+        match self {
+            HBeamGroup::Hw => "HW",
+            HBeamGroup::Hm => "HM",
+            HBeamGroup::Hn => "HN",
+            HBeamGroup::I => "I",
+        }
+    }
+
+    /// Parse a group key.
+    pub fn from_key(s: &str) -> Option<Self> {
+        Some(match s.trim().to_ascii_uppercase().as_str() {
+            "HW" => HBeamGroup::Hw,
+            "HM" => HBeamGroup::Hm,
+            "HN" => HBeamGroup::Hn,
+            "I" | "I형강" => HBeamGroup::I,
+            _ => return None,
+        })
+    }
+
+    /// Korean dialog label.
+    pub fn label(self) -> &'static str {
+        match self {
+            HBeamGroup::Hw => "HW (광폭)",
+            HBeamGroup::Hm => "HM (중간폭)",
+            HBeamGroup::Hn => "HN (협폭)",
+            HBeamGroup::I => "I형강 (테이퍼 플랜지)",
+        }
+    }
+
+    /// Short Korean description of the section.
+    pub fn description(self) -> &'static str {
+        match self {
+            HBeamGroup::Hw => "광폭 H형강",
+            HBeamGroup::Hm => "중간폭 H형강",
+            HBeamGroup::Hn => "협폭 H형강",
+            HBeamGroup::I => "I형강",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static data
+// ---------------------------------------------------------------------------------------------
+
+/// One row of `fasteners.tsv` (dimensions in mm; `None` = not applicable).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fastener {
+    /// Part kind.
+    pub kind: PartKind,
+    /// Series (`ks` or `iso`).
+    pub series: Series,
+    /// Call size, e.g. `M12`.
+    pub size: String,
+    /// Nominal thread diameter (mm).
+    pub d: f64,
+    /// Pitch (mm).
+    pub p: Option<f64>,
+    /// Width across flats (head / nut) or hex socket width, mm.
+    pub s: Option<f64>,
+    /// Width across corners (min), mm.
+    pub e: Option<f64>,
+    /// Head height `k` (bolt/screw) or nut height `m`, mm.
+    pub k: Option<f64>,
+    /// Fillet radius under the head `r_min`, mm.
+    pub r: Option<f64>,
+    /// Max shank diameter `da_max`, mm.
+    pub da: Option<f64>,
+    /// Min bearing face diameter `dw_min`, mm.
+    pub dw: Option<f64>,
+    /// Socket screw head diameter `dk`, mm.
+    pub dk: Option<f64>,
+    /// Socket depth `w_min`, mm.
+    pub depth: Option<f64>,
+    /// Washer bore `d1`, mm.
+    pub d1: Option<f64>,
+    /// Washer outside diameter `d2`, mm.
+    pub d2: Option<f64>,
+    /// Washer thickness `h` (plain) or `s` (spring), mm.
+    pub h: Option<f64>,
+}
+
+/// One row of `hbeam.tsv`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HBeam {
+    /// Section designation, e.g. `H-200×200×8×12`.
+    pub name: String,
+    /// Family group.
+    pub group: HBeamGroup,
+    /// Overall depth `H` (mm).
+    pub h: f64,
+    /// Flange width `B` (mm).
+    pub b: f64,
+    /// Web thickness `t1` (mm).
+    pub t1: f64,
+    /// Flange thickness `t2` (mm).
+    pub t2: f64,
+    /// Fillet radius `r` (mm) — KS value when the source lists one, else JIS.
+    pub r: f64,
+    /// JIS fillet radius listed by the source, when present (mm).
+    pub r_jis: Option<f64>,
+    /// Cross-section area (cm²).
+    pub area_cm2: f64,
+    /// Unit mass (kg/m).
+    pub weight_kg_m: f64,
+    /// True when the unit mass was derived as `area × 0.785` (source listed neither weight).
+    pub weight_derived: bool,
+}
+
+fn opt_f(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if t.is_empty() { None } else { t.parse::<f64>().ok().filter(|v| v.is_finite()) }
+}
+
+fn parse_fastener_line(line: &str) -> Option<Fastener> {
+    let c: Vec<&str> = line.split('\t').collect();
+    if c.len() < 16 {
+        return None;
+    }
+    let kind = PartKind::from_key(c[0])?;
+    let series = Series::from_key(c[1])?;
+    let d = opt_f(c[3])?;
+    Some(Fastener {
+        kind,
+        series,
+        size: c[2].trim().to_string(),
+        d,
+        p: opt_f(c[4]),
+        s: opt_f(c[5]),
+        e: opt_f(c[6]),
+        k: opt_f(c[7]),
+        r: opt_f(c[8]),
+        da: opt_f(c[9]),
+        dw: opt_f(c[10]),
+        dk: opt_f(c[11]),
+        depth: opt_f(c[12]),
+        d1: opt_f(c[13]),
+        d2: opt_f(c[14]),
+        h: opt_f(c[15]),
+    })
+}
+
+fn parse_fasteners() -> Vec<Fastener> {
+    FASTENERS_TSV.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(parse_fastener_line).collect()
+}
+
+/// H-section area from the KS fillet radius: `2·B·t2 + (H − 2·t2)·t1 + (4 − π)·r²` in cm².
+pub fn hbeam_area_cm2(h: f64, b: f64, t1: f64, t2: f64, r: f64) -> f64 {
+    (2.0 * b * t2 + (h - 2.0 * t2) * t1 + (4.0 - PI) * r * r) / 100.0
+}
+
+fn parse_hbeam_line(line: &str) -> Option<HBeam> {
+    let c: Vec<&str> = line.split('\t').collect();
+    if c.len() < 11 {
+        return None;
+    }
+    let group = HBeamGroup::from_key(c[1])?;
+    let (h, b, t1, t2) = (opt_f(c[2])?, opt_f(c[3])?, opt_f(c[4])?, opt_f(c[5])?);
+    let r_ks = opt_f(c[6]);
+    let r_jis = opt_f(c[7]);
+    let r = r_ks.or(r_jis)?;
+    let area_jis = opt_f(c[8]);
+    let weight_ks = opt_f(c[9]);
+    let weight_jis = opt_f(c[10]);
+    // H형강 is parallel-flanged: the area follows the KS fillet radius. I형강 has tapered flanges,
+    // where the formula misses the slope, so the source table's JIS area/weight is used as is.
+    let (area_cm2, weight_kg_m, weight_derived) = if group == HBeamGroup::I {
+        let a = area_jis.unwrap_or_else(|| hbeam_area_cm2(h, b, t1, t2, r));
+        match weight_jis.or(weight_ks) {
+            Some(w) => (a, w, false),
+            None => (a, a * 0.785, true),
+        }
+    } else {
+        let a = hbeam_area_cm2(h, b, t1, t2, r);
+        match weight_ks.or(weight_jis) {
+            Some(w) => (a, w, false),
+            None => (a, a * 0.785, true),
+        }
+    };
+    Some(HBeam { name: c[0].trim().to_string(), group, h, b, t1, t2, r, r_jis, area_cm2, weight_kg_m, weight_derived })
+}
+
+fn parse_hbeams() -> Vec<HBeam> {
+    HBEAM_TSV.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).filter_map(parse_hbeam_line).collect()
+}
+
+/// All embedded fastener rows (320 rows: kind × series × size), parsed once.
+pub fn fasteners() -> &'static [Fastener] {
+    static LIST: OnceLock<Vec<Fastener>> = OnceLock::new();
+    LIST.get_or_init(parse_fasteners)
+}
+
+/// All embedded KS D 3502 H-beam / I-beam rows (122 rows), parsed once.
+pub fn hbeams() -> &'static [HBeam] {
+    static LIST: OnceLock<Vec<HBeam>> = OnceLock::new();
+    LIST.get_or_init(parse_hbeams)
+}
+
+/// Normalise a call size (`"12"`, `"m12"` → `"M12"`).
+pub fn normalize_size(s: &str) -> String {
+    let t = s.trim().to_ascii_uppercase();
+    if t.starts_with('M') { t } else { format!("M{t}") }
+}
+
+/// Look up one fastener spec row.
+pub fn find_fastener(kind: PartKind, series: Series, size: &str) -> Option<&'static Fastener> {
+    let size = normalize_size(size);
+    fasteners().iter().find(|f| f.kind == kind && f.series == series && f.size == size)
+}
+
+/// Sizes offered for `kind` in `series`, ascending by nominal diameter.
+pub fn sizes_of(kind: PartKind, series: Series) -> Vec<&'static str> {
+    let mut v: Vec<&'static Fastener> = fasteners().iter().filter(|f| f.kind == kind && f.series == series).collect();
+    v.sort_by(|a, b| a.d.total_cmp(&b.d).then_with(|| a.size.cmp(&b.size)));
+    v.into_iter().map(|f| f.size.as_str()).collect()
+}
+
+/// Normalise an H-beam name for lookup (`h-200x200x8x12`, spaces → `H-200×200×8×12`).
+pub fn normalize_hbeam_name(s: &str) -> String {
+    let mut t = s.trim().to_ascii_uppercase().replace([' ', '\t'], "").replace('X', "×");
+    if !t.starts_with("H-") && !t.starts_with("I-") && t.contains('×') {
+        t = format!("H-{t}");
+    }
+    t
+}
+
+/// Look up one H-beam by its designation.
+pub fn find_hbeam(name: &str) -> Option<&'static HBeam> {
+    let n = normalize_hbeam_name(name);
+    hbeams().iter().find(|b| normalize_hbeam_name(&b.name) == n)
+}
+
+/// H-beam designations, optionally limited to one group.
+pub fn hbeam_names(group: Option<HBeamGroup>) -> Vec<&'static str> {
+    hbeams().iter().filter(|b| group.is_none_or(|g| b.group == g)).map(|b| b.name.as_str()).collect()
+}
+
+/// Default bolt length for a dialog: 5 mm steps of at least 2.5d (minimum 20 mm).
+pub fn default_bolt_length(part: &Fastener) -> f64 {
+    let raw = (2.5 * part.d).max(20.0);
+    (raw / 5.0).ceil() * 5.0
+}
+
+/// Which set components (plain washer, spring washer, nut) are missing for `kind`/`series`/`size`.
+/// Korean component names are returned in that order; empty means a full set can be built.
+pub fn set_missing(kind: PartKind, series: Series, size: &str) -> Vec<&'static str> {
+    if !kind.supports_set() {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    if find_fastener(PartKind::PlainWasher, series, size).is_none() {
+        out.push("평와샤");
+    }
+    if find_fastener(PartKind::SpringWasher, series, size).is_none() {
+        out.push("스프링와샤");
+    }
+    if find_fastener(PartKind::HexNut, series, size).is_none() {
+        out.push("육각너트");
+    }
+    out
+}
+
+/// Minimum set-assembly bolt length for `kind`/`series`/`size`: `T + h(평와샤) + h(스프링와샤) + m(너트) + 2P`.
+/// `None` when the size has no complete set or no pitch.
+pub fn min_set_length(kind: PartKind, series: Series, size: &str, plate_t: f64) -> Option<f64> {
+    if !kind.supports_set() || !set_missing(kind, series, size).is_empty() || !plate_t.is_finite() || plate_t <= 0.0 {
+        return None;
+    }
+    let bolt = find_fastener(kind, series, size)?;
+    let plain = find_fastener(PartKind::PlainWasher, series, size)?;
+    let spring = find_fastener(PartKind::SpringWasher, series, size)?;
+    let nut = find_fastener(PartKind::HexNut, series, size)?;
+    Some(plate_t + plain.h? + spring.h? + nut.k? + 2.0 * bolt.p?)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------------------------
+
+/// One check line shown in the dialog and returned as JSON.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KsCheck {
+    /// Stable id.
+    pub id: &'static str,
+    /// Short Korean label.
+    pub label: &'static str,
+    /// Verdict.
+    pub verdict: Verdict,
+    /// Explanation with numbers.
+    pub message: String,
+}
+
+/// Set assembly parts (plain washer, spring washer, nut) for a bolt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetParts {
+    /// 평와샤.
+    pub plain: Fastener,
+    /// 스프링와샤.
+    pub spring: Fastener,
+    /// 육각너트.
+    pub nut: Fastener,
+}
+
+/// Input of a fastener drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FastenerInput {
+    /// Part kind.
+    pub kind: PartKind,
+    /// Series.
+    pub series: Series,
+    /// Call size (`M12`).
+    pub size: String,
+    /// Bolt/screw length `L` (mm); ignored for nuts and washers.
+    pub length: f64,
+    /// Insertion mode.
+    pub mode: InsertMode,
+    /// Clamped plate thickness `T` (mm), used in [`InsertMode::Set`].
+    pub plate_t: f64,
+}
+
+/// Complete result of one fastener drawing.
+#[derive(Clone, Debug)]
+pub struct FastenerResult {
+    /// Input.
+    pub input: FastenerInput,
+    /// The selected part's data row.
+    pub part: Fastener,
+    /// Title line (size × length, part, standard).
+    pub title: String,
+    /// Second title line (thread style / key dimensions).
+    pub subtitle: String,
+    /// Threaded length drawn from the bolt end (mm).
+    pub thread_length: f64,
+    /// Reference thread length for the length class before clamping to `L` (mm).
+    pub thread_b_ref: f64,
+    /// Thread root (minor) diameter `d3 = d − 1.2269P` (mm).
+    pub minor_d: f64,
+    /// Set components when `mode == Set`.
+    pub set_parts: Option<SetParts>,
+    /// Clamped stack thickness `T + h + h + m` (mm) in set mode.
+    pub stack: Option<f64>,
+    /// Minimum recommended bolt length `stack + 2P` (mm) in set mode.
+    pub min_length: Option<f64>,
+    /// Protrusion `L − stack` (mm) in set mode.
+    pub protrusion: Option<f64>,
+    /// Overall verdict (worst check).
+    pub verdict: Verdict,
+    /// Checks.
+    pub checks: Vec<KsCheck>,
+    /// Summary lines for the dialog.
+    pub summary: Vec<String>,
+    /// 1:1 drawing.
+    pub drawing: KsDrawing,
+}
+
+/// Input of an H-beam drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HBeamInput {
+    /// Designation, e.g. `H-200×200×8×12`.
+    pub name: String,
+    /// Length (mm); 0 draws the section only.
+    pub length: f64,
+}
+
+/// Complete result of one H-beam drawing.
+#[derive(Clone, Debug)]
+pub struct HBeamResult {
+    /// Input.
+    pub input: HBeamInput,
+    /// The selected section's data row.
+    pub beam: HBeam,
+    /// Title line.
+    pub title: String,
+    /// Total mass for `length` (kg); `None` when length is 0.
+    pub total_kg: Option<f64>,
+    /// Overall verdict.
+    pub verdict: Verdict,
+    /// Checks.
+    pub checks: Vec<KsCheck>,
+    /// Summary lines for the dialog.
+    pub summary: Vec<String>,
+    /// 1:1 drawing.
+    pub drawing: KsDrawing,
+}
+
+fn show(v: f64) -> String {
+    if v.is_finite() { format_number(v) } else { format!("{v}") }
+}
+
+fn fmt(v: f64) -> String {
+    format_number(v)
+}
+
+/// Reference thread length of a partially threaded hex bolt: `2d+6` (L ≤ 125), `2d+12` (L ≤ 200),
+/// `2d+25` (L > 200).
+pub fn thread_length_ref(d: f64, length: f64) -> f64 {
+    if length <= 125.0 {
+        2.0 * d + 6.0
+    } else if length <= 200.0 {
+        2.0 * d + 12.0
+    } else {
+        2.0 * d + 25.0
+    }
+}
+
+fn not_found_message(kind: PartKind, series: Series, size: &str) -> String {
+    let sizes = sizes_of(kind, series);
+    let range = match (sizes.first(), sizes.last()) {
+        (Some(a), Some(b)) if a == b => (*a).to_string(),
+        (Some(a), Some(b)) => format!("{a}~{b}"),
+        _ => "없음".to_string(),
+    };
+    format!("`{}`은(는) {} · {} 규격에 없습니다 (지원 호칭: {range}, {}종)", normalize_size(size), kind.label(), series.label(), sizes.len())
+}
+
+/// Whether `kind`/`series`/`size` is a valid call size.
+pub fn fastener_exists(kind: PartKind, series: Series, size: &str) -> bool {
+    find_fastener(kind, series, size).is_some()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fastener calculation
+// ---------------------------------------------------------------------------------------------
+
+/// Compute a fastener (single part or set assembly) and its 1:1 drawing.
+/// Invalid inputs return `Err` with a Korean message and no drawing.
+pub fn compute_fastener(inp: &FastenerInput) -> std::result::Result<FastenerResult, String> {
+    let part = find_fastener(inp.kind, inp.series, &inp.size).ok_or_else(|| not_found_message(inp.kind, inp.series, &inp.size))?.clone();
+    let size = part.size.clone();
+    let d = part.d;
+    let p = part.p.unwrap_or(0.0);
+    let (length, thread_b_ref, thread_length) = fastener_lengths(inp, &part)?;
+    let minor_d = if p > 0.0 { d - 1.2269 * p } else { d };
+    let set_parts = set_assembly_parts(inp, &size)?;
+    let stack = set_parts.as_ref().map(|s| inp.plate_t + s.plain.h.unwrap_or(0.0) + s.spring.h.unwrap_or(0.0) + s.nut.k.unwrap_or(0.0));
+    let min_length = stack.map(|st| st + 2.0 * p);
+    let protrusion = stack.map(|st| length - st);
+    let checks = fastener_checks(inp, &part, length, thread_b_ref, stack, min_length, protrusion);
+    let verdict = checks.iter().map(|c| c.verdict).max().unwrap_or(Verdict::Ok);
+    let title = fastener_title(inp, &part, length);
+    let subtitle = fastener_subtitle(inp, &part, thread_length, minor_d);
+    let summary = fastener_summary(inp, &part, thread_length, thread_b_ref, minor_d, set_parts.as_ref(), stack, min_length, protrusion);
+    let mut res = FastenerResult {
+        input: FastenerInput { length, ..inp.clone() },
+        part,
+        title,
+        subtitle,
+        thread_length,
+        thread_b_ref,
+        minor_d,
+        set_parts,
+        stack,
+        min_length,
+        protrusion,
+        verdict,
+        checks,
+        summary,
+        drawing: KsDrawing::empty(),
+    };
+    res.drawing = drawing::build_fastener(&res);
+    res.drawing.check_finite()?;
+    Ok(res)
+}
+
+/// Validates `L` and `T` and returns `(length, thread_b_ref, thread_length)`. Non-bolt kinds use
+/// length 0 and no thread length.
+fn fastener_lengths(inp: &FastenerInput, part: &Fastener) -> std::result::Result<(f64, f64, f64), String> {
+    if !part.kind.is_bolt_like() {
+        return Ok((0.0, 0.0, 0.0));
+    }
+    let l = inp.length;
+    if !l.is_finite() || l <= 0.0 || l > 5000.0 {
+        return Err(format!("볼트 길이 L은(는) 0보다 크고 5000 mm 이하여야 합니다 (입력: {})", show(l)));
+    }
+    let d = part.d;
+    let (b_ref, b) = match part.kind {
+        PartKind::HexBoltPartial => {
+            let r = thread_length_ref(d, l);
+            (r, r.min(l))
+        }
+        _ => (l, l),
+    };
+    Ok((l, b_ref, b))
+}
+
+/// Set assembly components for `mode == Set`; validates `T` and completeness.
+fn set_assembly_parts(inp: &FastenerInput, size: &str) -> std::result::Result<Option<SetParts>, String> {
+    if inp.mode != InsertMode::Set {
+        return Ok(None);
+    }
+    if !inp.kind.supports_set() {
+        return Err(format!("{} 단품은 세트 조립을 지원하지 않습니다 (세트 조립: 육각볼트 + 평와샤 + 스프링와샤 + 너트)", inp.kind.label()));
+    }
+    let t = inp.plate_t;
+    if !t.is_finite() || t <= 0.0 || t > 1000.0 {
+        return Err(format!("판 두께 T은(는) 0보다 크고 1000 mm 이하여야 합니다 (입력: {})", show(t)));
+    }
+    let missing = set_missing(inp.kind, inp.series, size);
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} {} {} 호칭은 {} 데이터가 없어 세트 조립을 만들 수 없습니다",
+            inp.series.label(),
+            inp.kind.label(),
+            size,
+            missing.join("·")
+        ));
+    }
+    let get = |kind: PartKind| -> std::result::Result<Fastener, String> {
+        find_fastener(kind, inp.series, size).cloned().ok_or_else(|| format!("{size} {} 데이터가 없습니다", kind.label()))
+    };
+    let parts = SetParts { plain: get(PartKind::PlainWasher)?, spring: get(PartKind::SpringWasher)?, nut: get(PartKind::HexNut)? };
+    if parts.plain.h.is_none() || parts.spring.h.is_none() || parts.nut.k.is_none() || inp_has_no_pitch(inp, size) {
+        return Err(format!("{size} 세트 조립에 필요한 두께·높이 데이터가 일부 없습니다"));
+    }
+    Ok(Some(parts))
+}
+
+fn inp_has_no_pitch(inp: &FastenerInput, size: &str) -> bool {
+    find_fastener(inp.kind, inp.series, size).is_none_or(|f| f.p.is_none())
+}
+
+fn fastener_checks(
+    inp: &FastenerInput,
+    part: &Fastener,
+    length: f64,
+    thread_b_ref: f64,
+    stack: Option<f64>,
+    min_length: Option<f64>,
+    protrusion: Option<f64>,
+) -> Vec<KsCheck> {
+    let mut checks = Vec::new();
+    let p = part.p.unwrap_or(0.0);
+    if let (Some(stack), Some(min_length), Some(protrusion)) = (stack, min_length, protrusion) {
+        let engage_ok = protrusion > 1e-9;
+        checks.push(KsCheck {
+            id: "engage",
+            label: "너트 체결",
+            verdict: if engage_ok { Verdict::Ok } else { Verdict::Ng },
+            message: if engage_ok {
+                format!("L={} mm ≥ 조립 두께 {} mm (T={} + 와셔·너트)", fmt(length), fmt(stack), fmt(inp.plate_t))
+            } else {
+                format!("너트 체결 부족: L={} mm < 조립 두께 {} mm (모자람 {} mm)", fmt(length), fmt(stack), fmt(-protrusion))
+            },
+        });
+        let two_p = 2.0 * p;
+        let (v, msg) = if protrusion + 1e-9 >= two_p {
+            (Verdict::Ok, format!("나사 돌출 {} mm ≥ 권장 2산 {} mm", fmt(protrusion), fmt(two_p)))
+        } else if protrusion > 1e-9 {
+            (Verdict::Warn, format!("나사 돌출 {} mm < 권장 2산 {} mm — 볼트를 조금 더 길게", fmt(protrusion), fmt(two_p)))
+        } else {
+            (Verdict::Ng, format!("볼트 끝이 너트 끝면에 닿지 못합니다 (돌출 {} mm, 권장 ≥ {} mm)", fmt(protrusion), fmt(two_p)))
+        };
+        checks.push(KsCheck { id: "protrusion", label: "나사 돌출", verdict: v, message: msg });
+        checks.push(KsCheck {
+            id: "min_length",
+            label: "최소 권장 길이",
+            verdict: Verdict::Ok,
+            message: format!("최소 권장 L = 조립 두께 {} mm + 2산 {} mm = {} mm", fmt(stack), fmt(two_p), fmt(min_length)),
+        });
+    } else if part.kind.is_bolt_like() {
+        if let Some(k) = part.k
+            && length < k
+        {
+            checks.push(KsCheck {
+                id: "length",
+                label: "볼트 길이",
+                verdict: Verdict::Warn,
+                message: format!("볼트 길이 L={} mm < 머리 높이 k={} mm", fmt(length), fmt(k)),
+            });
+        }
+        if part.kind == PartKind::HexBoltPartial && length <= thread_b_ref + 1e-9 {
+            checks.push(KsCheck {
+                id: "thread",
+                label: "나사부",
+                verdict: Verdict::Ok,
+                message: format!("L({}) ≤ 기준 나사부 길이 b({})라 나사부가 볼트 끝까지 이어집니다 (전나사 표시)", fmt(length), fmt(thread_b_ref)),
+            });
+        }
+    }
+    checks
+}
+
+fn fastener_title(_inp: &FastenerInput, part: &Fastener, length: f64) -> String {
+    let spec = if part.kind.is_bolt_like() { format!("{}×{}", part.size, fmt(length)) } else { part.size.clone() };
+    format!("{spec} {} · {}", part.kind.label(), part.kind.standard(part.series))
+}
+
+fn fastener_subtitle(_inp: &FastenerInput, part: &Fastener, thread_length: f64, minor_d: f64) -> String {
+    match part.kind {
+        PartKind::HexBoltPartial | PartKind::HexBoltFull => format!(
+            "d={} P={} s={} e={} k={} · 나사부 b={} · 나사산: KS 제도 단순선 (골지름 d3={})",
+            fmt(part.d),
+            fmt(part.p.unwrap_or(0.0)),
+            fmt(part.s.unwrap_or(0.0)),
+            fmt(part.e.unwrap_or(0.0)),
+            fmt(part.k.unwrap_or(0.0)),
+            fmt(thread_length),
+            fmt(minor_d)
+        ),
+        PartKind::SocketScrew => format!(
+            "d={} P={} dk={} k={} 육각구멍 s={} 깊이={} · 나사부 b={} · 나사산: KS 단순선 (d3={})",
+            fmt(part.d),
+            fmt(part.p.unwrap_or(0.0)),
+            fmt(part.dk.unwrap_or(0.0)),
+            fmt(part.k.unwrap_or(0.0)),
+            fmt(part.s.unwrap_or(0.0)),
+            fmt(part.depth.unwrap_or(0.0)),
+            fmt(thread_length),
+            fmt(minor_d)
+        ),
+        PartKind::HexNut => format!(
+            "d={} P={} s={} e={} m={} · 나사산: KS 제도 단순선 (안지름 D1={})",
+            fmt(part.d),
+            fmt(part.p.unwrap_or(0.0)),
+            fmt(part.s.unwrap_or(0.0)),
+            fmt(part.e.unwrap_or(0.0)),
+            fmt(part.k.unwrap_or(0.0)),
+            fmt(part.d - 1.0825 * part.p.unwrap_or(0.0))
+        ),
+        PartKind::PlainWasher | PartKind::SpringWasher => {
+            format!(
+                "d1={} d2={} 두께 h={} · KS B 1324/B 1326 와셔",
+                fmt(part.d1.unwrap_or(0.0)),
+                fmt(part.d2.unwrap_or(0.0)),
+                fmt(part.h.unwrap_or(0.0))
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fastener_summary(
+    inp: &FastenerInput,
+    part: &Fastener,
+    thread_length: f64,
+    thread_b_ref: f64,
+    minor_d: f64,
+    set_parts: Option<&SetParts>,
+    stack: Option<f64>,
+    min_length: Option<f64>,
+    protrusion: Option<f64>,
+) -> Vec<String> {
+    let mut out = vec![format!("{} — {}", part.kind.label(), part.kind.standard(part.series))];
+    if part.kind.is_bolt_like() {
+        out.push(format!(
+            "d {} · P {} · s {} · e {} · k {} · r {}",
+            fmt(part.d),
+            fmt(part.p.unwrap_or(0.0)),
+            fmt(part.s.unwrap_or(0.0)),
+            fmt(part.e.unwrap_or(0.0)),
+            fmt(part.k.unwrap_or(0.0)),
+            fmt(part.r.unwrap_or(0.0))
+        ));
+        let b_note = if inp.kind == PartKind::HexBoltPartial {
+            format!("기준 b={} (L≤125: 2d+6, ≤200: 2d+12, >200: 2d+25)", fmt(thread_b_ref))
+        } else {
+            "전나사 (b=L)".to_string()
+        };
+        out.push(format!("나사부 {} · {b_note} · 나사산 단순선 골지름 d3={}", fmt(thread_length), fmt(minor_d)));
+    } else if matches!(part.kind, PartKind::PlainWasher | PartKind::SpringWasher) {
+        out.push(format!("d1 {} · d2 {} · 두께 h {}", fmt(part.d1.unwrap_or(0.0)), fmt(part.d2.unwrap_or(0.0)), fmt(part.h.unwrap_or(0.0))));
+    } else {
+        out.push(format!(
+            "d {} · P {} · s {} · e {} · m {}",
+            fmt(part.d),
+            fmt(part.p.unwrap_or(0.0)),
+            fmt(part.s.unwrap_or(0.0)),
+            fmt(part.e.unwrap_or(0.0)),
+            fmt(part.k.unwrap_or(0.0))
+        ));
+    }
+    if let Some(sp) = set_parts {
+        let series_label = inp.series.label();
+        out.push(format!(
+            "평와샤 {}: d1 {} · d2 {} · h {} ({})",
+            sp.plain.size,
+            fmt(sp.plain.d1.unwrap_or(0.0)),
+            fmt(sp.plain.d2.unwrap_or(0.0)),
+            fmt(sp.plain.h.unwrap_or(0.0)),
+            PartKind::PlainWasher.standard(inp.series)
+        ));
+        out.push(format!(
+            "스프링와샤 {}: d1 {} · d2 {} · h {} ({})",
+            sp.spring.size,
+            fmt(sp.spring.d1.unwrap_or(0.0)),
+            fmt(sp.spring.d2.unwrap_or(0.0)),
+            fmt(sp.spring.h.unwrap_or(0.0)),
+            PartKind::SpringWasher.standard(inp.series)
+        ));
+        out.push(format!(
+            "육각너트 {}: s {} · m {} ({})",
+            sp.nut.size,
+            fmt(sp.nut.s.unwrap_or(0.0)),
+            fmt(sp.nut.k.unwrap_or(0.0)),
+            PartKind::HexNut.standard(inp.series)
+        ));
+        if let (Some(stack), Some(min_length), Some(protrusion)) = (stack, min_length, protrusion) {
+            out.push(format!(
+                "판 두께 T {} ({series_label}) · 조립 두께 {} · 돌출 {} · 최소 권장 L {}",
+                fmt(inp.plate_t),
+                fmt(stack),
+                fmt(protrusion),
+                fmt(min_length)
+            ));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// H-beam calculation
+// ---------------------------------------------------------------------------------------------
+
+/// Compute an H-beam section (+ optional length elevation) and its 1:1 drawing.
+pub fn compute_hbeam(inp: &HBeamInput) -> std::result::Result<HBeamResult, String> {
+    let beam = find_hbeam(&inp.name)
+        .cloned()
+        .ok_or_else(|| format!("H형강 `{}`이(가) 데이터에 없습니다 (예: H-200×200×8×12 · 전체 {}종)", inp.name.trim(), hbeams().len()))?;
+    let l = inp.length;
+    if !l.is_finite() || !(0.0..=30000.0).contains(&l) {
+        return Err(format!("길이 L은(는) 0(단면만) 또는 0보다 크고 30000 mm 이하여야 합니다 (입력: {})", show(l)));
+    }
+    let total_kg = if l > 0.0 { Some(beam.weight_kg_m * l / 1000.0) } else { None };
+    let verdict = Verdict::Ok;
+    let weight_note = if beam.weight_derived { " (계산값: 단면적×0.785)" } else { "" };
+    let mut checks = vec![KsCheck {
+        id: "section",
+        label: "단면 성능",
+        verdict: Verdict::Ok,
+        message: format!(
+            "A = {} cm² · 단위중량 {} kg/m{} · 필릿 r={} mm ({})",
+            fmt(beam.area_cm2),
+            fmt(beam.weight_kg_m),
+            weight_note,
+            fmt(beam.r),
+            if beam.group == HBeamGroup::I { "JIS 테이퍼 플랜지" } else { "KS 필릿" }
+        ),
+    }];
+    if let Some(kg) = total_kg {
+        checks.push(KsCheck {
+            id: "weight",
+            label: "총중량",
+            verdict: Verdict::Ok,
+            message: format!("길이 {} mm × {} kg/m = {} kg", fmt(l), fmt(beam.weight_kg_m), fmt(kg)),
+        });
+    }
+    let title = format!("{} · KS D 3502 · {}", beam.name, beam.group.label());
+    let mut summary = vec![
+        format!("{} · {}", beam.group.description(), beam.group.label()),
+        format!(
+            "H {} · B {} · t1 {} · t2 {} · r {} (KS 필릿{})",
+            fmt(beam.h),
+            fmt(beam.b),
+            fmt(beam.t1),
+            fmt(beam.t2),
+            fmt(beam.r),
+            match beam.r_jis {
+                Some(rj) if (rj - beam.r).abs() > 1e-9 => format!(", JIS r {}", fmt(rj)),
+                _ => String::new(),
+            }
+        ),
+        format!("단면적 {} cm² · 단위중량 {} kg/m{}", fmt(beam.area_cm2), fmt(beam.weight_kg_m), weight_note),
+    ];
+    match total_kg {
+        Some(kg) => summary.push(format!("길이 {} mm → 총중량 {} kg", fmt(l), fmt(kg))),
+        None => summary.push("길이 0 → 단면만 표시".to_string()),
+    }
+    let mut res = HBeamResult {
+        input: HBeamInput { name: beam.name.clone(), length: l },
+        beam,
+        title,
+        total_kg,
+        verdict,
+        checks,
+        summary,
+        drawing: KsDrawing::empty(),
+    };
+    res.drawing = drawing::build_hbeam(&res);
+    res.drawing.check_finite()?;
+    Ok(res)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawn text width helper (dialog preview places rotated labels like the CAD text entities)
+// ---------------------------------------------------------------------------------------------
+
+/// Estimated text width in mm of a KSPARTS drawing label of height `h`.
+pub fn ksparts_text_width(text: &str, h: f64) -> f64 {
+    text_width(text, h)
+}
+
+// ---------------------------------------------------------------------------------------------
+// JSON parameters
+// ---------------------------------------------------------------------------------------------
+
+fn get<'a>(p: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|k| p.get(*k)).filter(|v| !v.is_null())
+}
+
+fn fopt(p: &Value, keys: &[&str], name: &str) -> std::result::Result<Option<f64>, String> {
+    match get(p, keys) {
+        None => Ok(None),
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).map(Some).ok_or_else(|| format!("`{name}`은(는) 숫자여야 합니다")),
+    }
+}
+
+fn str_param<'a>(p: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    get(p, keys).and_then(Value::as_str)
+}
+
+/// Parse the `ksparts` fastener parameters.
+pub fn parse_fastener_params(p: &Value) -> std::result::Result<FastenerInput, String> {
+    let kind_s = str_param(p, &["kind", "part"]).ok_or_else(|| {
+        "`kind` (부품 종류)가 필요합니다 (예: hex_bolt_partial, hex_bolt_full, hex_nut, plain_washer, spring_washer, socket_screw)".to_string()
+    })?;
+    let kind = PartKind::from_key(kind_s).ok_or_else(|| {
+        format!("알 수 없는 부품 종류 `{kind_s}`: hex_bolt_partial, hex_bolt_full, hex_nut, plain_washer, spring_washer, socket_screw")
+    })?;
+    let series = match str_param(p, &["series", "std"]) {
+        None => Series::Ks,
+        Some(v) => Series::from_key(v).ok_or_else(|| format!("알 수 없는 규격 계열 `{v}`: ks, iso"))?,
+    };
+    let size_raw = str_param(p, &["size", "call"]).ok_or_else(|| "`size` (호칭, 예: M12)가 필요합니다".to_string())?;
+    let size = normalize_size(size_raw);
+    let mode = match str_param(p, &["mode", "insert_mode"]) {
+        None => InsertMode::Single,
+        Some(v) => InsertMode::from_key(v).ok_or_else(|| format!("알 수 없는 삽입 모드 `{v}`: single, set"))?,
+    };
+    let default_l = find_fastener(kind, series, &size).map(default_bolt_length).unwrap_or(50.0);
+    let length = fopt(p, &["L", "length", "l"], "L")?.unwrap_or(default_l);
+    let plate_t = fopt(p, &["T", "t", "plate", "plate_t", "plate_t_mm"], "T")?.unwrap_or(0.0);
+    Ok(FastenerInput { kind, series, size, length, mode, plate_t })
+}
+
+/// Parse the `ksparts` H-beam parameters.
+pub fn parse_hbeam_params(p: &Value) -> std::result::Result<HBeamInput, String> {
+    let name =
+        str_param(p, &["name", "section", "beam"]).ok_or_else(|| "`name` (H형강 호칭, 예: H-200×200×8×12)이 필요합니다".to_string())?.to_string();
+    let length = fopt(p, &["length", "L", "len"], "length")?.unwrap_or(1000.0);
+    Ok(HBeamInput { name, length })
+}
+
+/// Drawing and JSON info for one `ksparts` parameter set (without `at`/handles). Used by both the
+/// command and the interactive placement.
+fn prepare(p: &Value) -> std::result::Result<(KsDrawing, Value, String), String> {
+    let cat = match str_param(p, &["category", "cat"]) {
+        Some(c) => c.trim().to_ascii_lowercase(),
+        None if p.get("name").is_some() => "hbeam".into(),
+        None => "fastener".into(),
+    };
+    match cat.as_str() {
+        "hbeam" | "h-beam" | "h_beam" | "형강" => {
+            let inp = parse_hbeam_params(p)?;
+            let res = compute_hbeam(&inp)?;
+            let info = hbeam_json(&res, &[]);
+            Ok((res.drawing, info, res.title))
+        }
+        "fastener" | "bolt" | "체결류" => {
+            let inp = parse_fastener_params(p)?;
+            let res = compute_fastener(&inp)?;
+            let info = fastener_json(&res, &[]);
+            Ok((res.drawing, info, res.title))
+        }
+        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam")),
+    }
+}
+
+fn checks_json(checks: &[KsCheck]) -> Value {
+    json!(checks.iter().map(|c| json!({ "id": c.id, "label": c.label, "verdict": c.verdict.key(), "message": c.message })).collect::<Vec<_>>())
+}
+
+fn fastener_json(res: &FastenerResult, handles: &[cadcraft_doc::Handle]) -> Value {
+    let mut m = Map::new();
+    m.insert("title".into(), json!(res.title));
+    m.insert("subtitle".into(), json!(res.subtitle));
+    m.insert("category".into(), json!("fastener"));
+    m.insert("kind".into(), json!(res.input.kind.key()));
+    m.insert("series".into(), json!(res.input.series.key()));
+    m.insert("size".into(), json!(res.part.size));
+    m.insert("mode".into(), json!(res.input.mode.key()));
+    m.insert("L".into(), json!(res.input.length));
+    m.insert("T".into(), json!(res.input.plate_t));
+    m.insert("d".into(), json!(res.part.d));
+    for (k, v) in [
+        ("p", res.part.p),
+        ("s", res.part.s),
+        ("e", res.part.e),
+        ("k", res.part.k),
+        ("r", res.part.r),
+        ("d1", res.part.d1),
+        ("d2", res.part.d2),
+        ("h", res.part.h),
+        ("dk", res.part.dk),
+        ("socketDepth", res.part.depth),
+    ] {
+        if let Some(v) = v {
+            m.insert(k.into(), json!(v));
+        }
+    }
+    m.insert("threadLength".into(), json!(res.thread_length));
+    m.insert("minorD".into(), json!(res.minor_d));
+    if let Some(sp) = &res.set_parts {
+        m.insert(
+            "setParts".into(),
+            json!({
+                "plainWasher": { "size": sp.plain.size, "d1": sp.plain.d1, "d2": sp.plain.d2, "h": sp.plain.h },
+                "springWasher": { "size": sp.spring.size, "d1": sp.spring.d1, "d2": sp.spring.d2, "h": sp.spring.h },
+                "nut": { "size": sp.nut.size, "s": sp.nut.s, "e": sp.nut.e, "m": sp.nut.k },
+            }),
+        );
+    }
+    for (k, v) in [("stack", res.stack), ("minLength", res.min_length), ("protrusion", res.protrusion)] {
+        if let Some(v) = v {
+            m.insert(k.into(), json!(v));
+        }
+    }
+    m.insert("verdict".into(), json!(res.verdict.key()));
+    m.insert("verdictLabel".into(), json!(res.verdict.label()));
+    m.insert("checks".into(), checks_json(&res.checks));
+    m.insert("summary".into(), json!(res.summary));
+    m.insert("counts".into(), drawing_counts(&res.drawing));
+    m.insert("bounds".into(), bounds_json(&res.drawing));
+    m.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+    Value::Object(m)
+}
+
+fn hbeam_json(res: &HBeamResult, handles: &[cadcraft_doc::Handle]) -> Value {
+    let b = &res.beam;
+    let mut m = Map::new();
+    m.insert("title".into(), json!(res.title));
+    m.insert("category".into(), json!("hbeam"));
+    m.insert("name".into(), json!(b.name));
+    m.insert("group".into(), json!(b.group.key()));
+    m.insert("H".into(), json!(b.h));
+    m.insert("B".into(), json!(b.b));
+    m.insert("t1".into(), json!(b.t1));
+    m.insert("t2".into(), json!(b.t2));
+    m.insert("r".into(), json!(b.r));
+    if let Some(rj) = b.r_jis {
+        m.insert("rJis".into(), json!(rj));
+    }
+    m.insert("areaCm2".into(), json!(b.area_cm2));
+    m.insert("weightKgM".into(), json!(b.weight_kg_m));
+    m.insert("weightDerived".into(), json!(b.weight_derived));
+    m.insert("length".into(), json!(res.input.length));
+    if let Some(kg) = res.total_kg {
+        m.insert("totalKg".into(), json!(kg));
+    }
+    m.insert("verdict".into(), json!(res.verdict.key()));
+    m.insert("checks".into(), checks_json(&res.checks));
+    m.insert("summary".into(), json!(res.summary));
+    m.insert("counts".into(), drawing_counts(&res.drawing));
+    m.insert("bounds".into(), bounds_json(&res.drawing));
+    m.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+    Value::Object(m)
+}
+
+fn drawing_counts(d: &KsDrawing) -> Value {
+    json!({
+        "outline": d.outline.len(),
+        "thin": d.thin.len(),
+        "center": d.center.len(),
+        "dims": d.dims.len(),
+        "text": d.labels.len(),
+    })
+}
+
+fn bounds_json(d: &KsDrawing) -> Value {
+    let b: Bounds2 = d.bounds;
+    json!([b.min.x, b.min.y, b.max.x, b.max.y])
+}
+
+// ---------------------------------------------------------------------------------------------
+// Drawing insertion
+// ---------------------------------------------------------------------------------------------
+
+/// Create the five KSPARTS layers when absent: `KSP_OUTLINE` (white), `KSP_THIN` (grey),
+/// `KSP_CENTER` (red, CENTER when available), `KSP_DIM` (green) and `KSP_TEXT` (yellow).
+fn ensure_layers(s: &mut Session) -> Result<()> {
+    let d = s.doc()?;
+    let need_center = d.linetype("CENTER").is_none();
+    if need_center {
+        let scaled = cadcraft_doc::library::standard_linetypes_for(d).into_iter().find(|lt| lt.name.eq_ignore_ascii_case("CENTER"));
+        if let Some(lt) = scaled {
+            let d = s.doc_mut()?;
+            d.linetypes.push(lt);
+        }
+    }
+    let d = s.doc_mut()?;
+    let center = d.linetype("CENTER").is_some();
+    // Only a layer that does not exist yet is created with these properties: a layer the user
+    // already set up keeps the colour and linetype they chose.
+    for (name, color, is_center) in [
+        (LAYER_OUTLINE, Color::Index(7), false),
+        (LAYER_THIN, Color::Index(8), false),
+        (LAYER_CENTER, Color::Index(1), true),
+        (LAYER_DIM, Color::Index(3), false),
+        (LAYER_TEXT, Color::Index(2), false),
+    ] {
+        if d.layer(name).is_some() {
+            continue;
+        }
+        d.ensure_layer(name);
+        if let Some(l) = d.layer_mut(name) {
+            l.color = color;
+            l.linetype = if is_center && center { "CENTER".into() } else { "Continuous".into() };
+        }
+    }
+    Ok(())
+}
+
+fn poly_kind(points: &[Vec2], at: Vec2) -> EntityKind {
+    let vs: Vec<PolyVertex> = points.iter().map(|p| PolyVertex::new(*p + at)).collect();
+    EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices: vs, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false })
+}
+
+/// Translate a KSPARTS drawing into entities tagged with the layer each one goes on.
+fn drawing_entities(s: &Session, draw: &KsDrawing, at: Vec2) -> Vec<(EntityKind, &'static str)> {
+    let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
+    let mut out: Vec<(EntityKind, &'static str)> = Vec::new();
+    for t in &draw.labels {
+        let text = make_text(s, &style, t.at + at, &t.text, t.height, t.rotation, (HAlign::Left, VAlign::Baseline));
+        out.push((text, LAYER_TEXT));
+    }
+    for (lines, layer) in [(&draw.outline, LAYER_OUTLINE), (&draw.thin, LAYER_THIN), (&draw.dims, LAYER_DIM), (&draw.center, LAYER_CENTER)] {
+        for line in lines {
+            if line.len() >= 2 {
+                out.push((poly_kind(line, at), layer));
+            }
+        }
+    }
+    out
+}
+
+/// Insert a KSPARTS drawing on the five KSPARTS layers, translated by `at`.
+pub fn insert_ksparts(s: &mut Session, draw: &KsDrawing, at: Vec2) -> Result<Vec<cadcraft_doc::Handle>> {
+    ensure_layers(s)?;
+    let entities = drawing_entities(s, draw, at);
+    let mut handles = Vec::with_capacity(entities.len());
+    for (kind, layer) in entities {
+        handles.push(s.add_entity_on(kind, Some(layer))?);
+    }
+    Ok(handles)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command
+// ---------------------------------------------------------------------------------------------
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::new("ksparts", "KS Parts (Bolts, Nuts, H-Beams)...", run)
+            .alias(&["kspart"])
+            .params(
+                "category?: fastener|hbeam (default: hbeam when `name` is given, else fastener). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?: bolt length (mm), mode?: single|set (default single), T?: clamped plate thickness (mm, required in set mode), at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000; 0 = section only), at?: [x, y]} → {title, category, ..., verdict: ok|warn|ng, checks: [{id, label, verdict, message}], summary, counts, bounds, handles}: inserts the 1:1 mm KS part drawing (thread simple lines, single part or bolt+plain washer+spring washer+nut set; H-beam section with fillet arcs and optional length elevation) on KSP_OUTLINE, KSP_THIN, KSP_CENTER, KSP_DIM and KSP_TEXT; without parameters the app opens the KS Parts dialog",
+            ),
+    ]
+}
+
+fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    let (drawing, mut info, title) = prepare(p).map_err(|m| bad("ksparts", m))?;
+    let at = match p.get("at") {
+        None | Some(Value::Null) => Vec2::ZERO,
+        Some(_) => point_param(p, "at").ok_or_else(|| bad("ksparts", "`at`은(는) [x, y] 좌표여야 합니다"))?,
+    };
+    let handles = insert_ksparts(s, &drawing, at)?;
+    if let Some(o) = info.as_object_mut() {
+        o.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+    }
+    s.echo(format!("{title}: 객체 {}개를 삽입했습니다.", handles.len()));
+    Ok(info)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interactive placement (dialog's "도면 삽입")
+// ---------------------------------------------------------------------------------------------
+
+struct KsPartsM {
+    drawing: KsDrawing,
+    title: String,
+}
+
+impl Interactive for KsPartsM {
+    fn name(&self) -> &'static str {
+        "KSPARTS"
+    }
+
+    fn prompt(&self, _s: &Session) -> Prompt {
+        Prompt::new("Specify insertion point", Accept::POINT)
+    }
+
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Cancel | Input::Enter => Ok(Step::Cancel),
+            Input::Point(p) => {
+                let handles = insert_ksparts(s, &self.drawing, p)?;
+                s.echo(format!("{}: 객체 {}개를 삽입했습니다.", self.title, handles.len()));
+                Ok(Step::Done)
+            }
+            _ => Ok(Step::Continue),
+        }
+    }
+
+    fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
+        drawing_entities(s, &self.drawing, cursor).into_iter().map(|(k, _)| k).collect()
+    }
+}
+
+impl Session {
+    /// Start interactive placement of the KSPARTS drawing described by `params` (the `ksparts`
+    /// JSON parameters without `at`): the drawing is computed now, follows the cursor and is
+    /// placed at the clicked point.
+    pub fn start_ksparts_placement(&mut self, params: &Value) -> Result<()> {
+        let (drawing, _info, title) = prepare(params).map_err(|m| bad("ksparts", m))?;
+        let enabled = crate::find_command("ksparts").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
+        self.launch_interactive("ksparts", enabled, Box::new(KsPartsM { drawing, title }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests;

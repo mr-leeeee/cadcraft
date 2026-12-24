@@ -21,6 +21,8 @@ mod battman;
 pub(crate) mod bomtable;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The KS Parts Library dialog (KSPARTS): KS fasteners and H-beams, fork `feat/multiplot-v2` only.
+pub(crate) mod ks_parts;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
 pub(crate) mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
@@ -73,6 +75,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             spring::open(app);
             return Some(Ok(Value::Null));
         }
+        "ksparts" | "kspart" => {
+            ks_parts::open(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());
@@ -101,6 +107,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         }
         "spring" => {
             spring::dialog(app, ctx, open);
+            None
+        }
+        "ksparts" => {
+            ks_parts::dialog(app, ctx, open);
             None
         }
         _ => {

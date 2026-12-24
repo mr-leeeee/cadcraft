@@ -1577,3 +1577,42 @@ menu	Util	实用工具
 	Turn off to add several KS sheets side by side in model space	取消勾选可在模型空间中并排添加多个 KS 规格图框
 	Drawing Frame	图框
 	Turn off to apply only the KS dimension style, layers and scale without a drawing frame	取消勾选后仅应用 KS 尺寸样式、图层与比例，不绘制图框
+	KS Parts Library	KS 机械零件·型钢库
+	KS Parts	KS 零件
+	Open the KS parts library: bolts, nuts, washers and H-beams 1:1	打开 KS 机械零件·型钢库（螺栓·螺母·垫圈·H型钢 1:1 图纸）
+	Category	类别
+	Fasteners	紧固件
+	H-Beam	H型钢
+	Standard series	标准系列
+	KS Annex	KS 附录
+	Part kind	零件种类
+	Hex bolt (part thread)	六角螺栓 (半牙)
+	Hex bolt (full thread)	六角螺栓 (全牙)
+	Hex nut	六角螺母
+	Plain washer	平垫圈
+	Spring lock washer	弹簧垫圈
+	Socket head cap screw (L-wrench bolt)	内六角圆柱头螺钉
+	Call size	公称尺寸
+	Length L (mm)	长度 L (mm)
+	Thread: KS simple line	螺纹: KS 制图简化线
+	Insert mode	插入模式
+	Single part	单件
+	Set assembly	成套组装
+	Single part, or bolt + plain washer + spring washer + nut	单件，或螺栓 + 平垫圈 + 弹簧垫圈 + 螺母成套组装
+	Set assembly unavailable at this size: {parts}	此公称尺寸缺少 {parts} 数据，无法使用成套组装
+	Plate thickness T (mm)	板厚 T (mm)
+	Min recommended L = {l} mm	最小推荐 L = {l} mm
+	Use min L	采用最小推荐 L
+	Section	规格
+	Beam length (mm, 0 = section only)	长度 (mm，0 = 仅截面)
+	KS D 3502 section with fillet arcs, 1:1 mm	KS D 3502 截面（含圆角弧）·1:1 mm
+	Fit	适合
+	Zoom in	放大
+	Zoom out	缩小
+	Wheel: zoom · Drag: pan · Double-click: fit	滚轮: 缩放 · 拖动: 平移 · 双击: 适合
+	Summary	摘要
+	Design checks	检查结果
+	Insert into Drawing (1:1)	插入图纸
+	Hide this dialog and click the base point in the drawing to place it 1:1 (Esc cancels)	隐藏此对话框并在图纸上点击基点，以 1:1 放置（Esc 取消）
+	Fix the input first	请先修正输入值
+	KS Parts (Bolts, Nuts, H-Beams)...	KS 零件（螺栓·螺母·H型钢）...
