@@ -1,0 +1,625 @@
+use super::*;
+use crate::{CadApp, Services};
+use cadcraft_engine::Session;
+
+/// Serialises the tests: `KS_PARTS_GEN` and the open request are process-wide, so a parallel
+/// `open_button` in one test would change another test's stored state.
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn app_new() -> CadApp {
+    CadApp::new(Session::new(), Services::default())
+}
+
+fn app_with_drawing() -> CadApp {
+    let mut app = app_new();
+    app.session.execute("new", &json!({})).unwrap();
+    app
+}
+
+fn headless_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    ctx
+}
+
+fn state_of(ctx: &egui::Context) -> State {
+    temp::<State>(ctx, STATE_KEY).expect("palette state stored")
+}
+
+fn uid_of(app: &CadApp) -> Option<u64> {
+    drawing_uid(app)
+}
+
+/// Run the palette for one frame at the given screen size.
+fn run_palette(app: &mut CadApp, ctx: &egui::Context, w: f32, h: f32) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        palette(app, ui);
+    });
+    out.textures_delta.clear();
+}
+
+#[test]
+fn part_buttons_open_the_palette_with_clean_defaults() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    open_button(&mut app, &ctx, PartButton::Bolt);
+    let st = state_of(&ctx);
+    assert!(st.open, "palette opens from the part button");
+    assert_eq!((st.category, st.kind, st.series, st.size.as_str()), (Category::Fastener, PartKind::HexBoltPartial, Series::Ks, "M12"));
+    assert_eq!(st.length, 30.0, "default length of M12 is 30 mm");
+    assert_eq!(st.mode, InsertMode::Single);
+    assert_eq!(st.view, FastenerView::Front, "default view is the single clean front view");
+    assert_eq!(st.beam_view, BeamView::Section, "default H-beam view is the section only");
+    assert!(st.include_center && !st.include_dims && !st.include_title && !st.include_plate, "clean part block defaults");
+    assert_eq!(st.rotation_deg, 0.0);
+    assert_eq!(active_button(&ctx), Some(PartButton::Bolt));
+
+    let p = st.params();
+    assert_eq!(p["category"], json!("fastener"));
+    assert_eq!(p["view"], json!("front"));
+    assert_eq!(p["include_center"], json!(true));
+    assert_eq!(p["include_dims"], json!(false));
+    assert_eq!(p["include_title"], json!(false));
+    assert_eq!(p["include_plate"], json!(false));
+    assert_eq!(p["rotation"], json!(0.0));
+    assert!(p.get("T").is_none(), "single mode sends no T");
+    let prev = compute_state(&st).expect("default state computes");
+    assert_eq!(preview_verdict(&prev), Verdict::Ok);
+    assert!(preview_parts(&prev).1.labels.is_empty(), "clean preview by default");
+}
+
+#[test]
+fn part_buttons_switch_the_part_and_keep_the_other_choices() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    open_button(&mut app, &ctx, PartButton::Bolt);
+    // Other choices (dims on, side view) stay when switching the part from the strip.
+    let mut st = state_of(&ctx);
+    st.include_dims = true;
+    st.view = FastenerView::Side;
+    set_temp(&ctx, STATE_KEY, st);
+    for (btn, kind) in [
+        (PartButton::Nut, PartKind::HexNut),
+        (PartButton::PlainWasher, PartKind::PlainWasher),
+        (PartButton::SpringWasher, PartKind::SpringWasher),
+        (PartButton::SocketScrew, PartKind::SocketScrew),
+        (PartButton::Bolt, PartKind::HexBoltPartial),
+    ] {
+        open_button(&mut app, &ctx, btn);
+        let st = state_of(&ctx);
+        assert_eq!((st.category, st.kind), (Category::Fastener, kind), "{btn:?}");
+        assert_eq!(st.view, FastenerView::Side, "view choice kept when switching part");
+        assert!(st.include_dims, "option kept when switching part");
+        assert_eq!(active_button(&ctx), Some(btn));
+        assert!(compute_state(&st).is_ok(), "{btn:?} computes");
+    }
+    // Back to the clean defaults before switching to the H-beam buttons.
+    let mut st2 = state_of(&ctx);
+    st2.include_dims = false;
+    st2.view = FastenerView::Front;
+    set_temp(&ctx, STATE_KEY, st2);
+    open_button(&mut app, &ctx, PartButton::HBeam);
+    let st = state_of(&ctx);
+    assert_eq!(st.category, Category::HBeam);
+    assert_eq!(st.beam_group, Some(HBeamGroup::Hw));
+    assert_eq!(st.beam_name, "H-200×200×8×12");
+    assert_eq!(active_button(&ctx), Some(PartButton::HBeam));
+    let p = st.params();
+    assert_eq!(p["category"], json!("hbeam"));
+    assert_eq!(p["view"], json!("section"));
+    assert_eq!(p["include_center"], json!(true));
+    let hb = compute_state(&st).expect("hbeam computes");
+    assert!(preview_parts(&hb).1.labels.is_empty(), "clean section preview");
+    open_button(&mut app, &ctx, PartButton::IBeam);
+    let st = state_of(&ctx);
+    assert_eq!(st.category, Category::HBeam);
+    assert_eq!(st.beam_group, Some(HBeamGroup::I));
+    assert!(st.beam_name.starts_with("I-"), "I형강 picks an I-beam: {}", st.beam_name);
+    assert_eq!(active_button(&ctx), Some(PartButton::IBeam));
+}
+
+/// Run the palette for one frame and return the root ui width left for the drawing.
+fn run_palette_inner_width(app: &mut CadApp, ctx: &egui::Context, w: f32, h: f32) -> f32 {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut inner = 0.0_f32;
+    let mut out = ctx.run_ui(input, |ui| {
+        palette(app, ui);
+        inner = ui.available_width();
+    });
+    out.textures_delta.clear();
+    inner
+}
+
+#[test]
+fn palette_draws_as_a_right_dock_panel_and_keeps_clean_defaults() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    // Not open yet: nothing drawn, the drawing keeps the whole window width.
+    let closed = run_palette_inner_width(&mut app, &ctx, 1280.0, 800.0);
+    assert!(closed > 1270.0, "no panel while closed: {closed}");
+    open_button(&mut app, &ctx, PartButton::Bolt);
+    // The button opens the palette as a docked right panel 320 px wide, taking its width from the
+    // drawing area (not a centred dialog window covering the drawing).
+    let open = run_palette_inner_width(&mut app, &ctx, 1280.0, 800.0);
+    assert!(open <= 1280.0 - PALETTE_WIDTH + 4.0, "right dock takes the palette width: {open}");
+    assert!(open >= 1280.0 - PALETTE_WIDTH - 12.0, "panel is the palette width: {open}");
+    let st = state_of(&ctx);
+    assert!(st.open, "palette stays open after drawing");
+}
+
+#[test]
+fn set_mode_toggle_plate_thickness_and_missing_parts_behaviour() {
+    let _g = lock();
+    let app = app_with_drawing();
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid_of(&app));
+    assert_eq!(min_set_length(st.kind, st.series, &st.size, st.plate_t), Some(38.5));
+    st.mode = InsertMode::Set;
+    assert_eq!(st.params()["mode"], json!("set"));
+    assert_eq!(st.params()["T"], json!(20.0));
+    assert_eq!(st.params()["include_plate"], json!(false), "the set plate stays off by default");
+    // The default 30 mm length is too short for T=20; choosing the set raises it to 40 mm (≥ 38.5).
+    assert_eq!(preview_verdict(&compute_state(&st).unwrap()), Verdict::Ng);
+    st.bump_length_for_set();
+    assert_eq!(st.length, 40.0);
+    let ok = compute_state(&st).unwrap();
+    assert_eq!(preview_verdict(&ok), Verdict::Ok);
+    let lines = verdict_lines(&ok);
+    assert!(lines.iter().any(|l| l.contains("38.5") && l.contains("5")), "recommended length and protrusion line (L=40, stack=35): {lines:?}");
+    assert!(
+        lines.iter().any(|l| l.contains("Plain washer M12") && l.contains("Spring lock washer M12") && l.contains("Hex nut M12")),
+        "set part list line: {lines:?}"
+    );
+    // A short bolt warns, a much shorter one is NG, and the warning message is shown.
+    st.length = 37.0;
+    let warn = compute_state(&st).unwrap();
+    assert_eq!(preview_verdict(&warn), Verdict::Warn);
+    assert!(verdict_lines(&warn).iter().any(|l| l.contains("돌출")));
+    st.length = 34.0;
+    let ng = compute_state(&st).unwrap();
+    assert_eq!(preview_verdict(&ng), Verdict::Ng);
+    assert!(preview_parts(&ng).2.iter().any(|c| c.verdict == Verdict::Ng));
+    // T = 0 is refused by the engine and the palette state surfaces it as an Err.
+    st.plate_t = 0.0;
+    assert!(compute_state(&st).is_err());
+
+    // M42 has no plain washer: set mode is unavailable and normalization leaves set mode.
+    st.plate_t = 20.0;
+    st.mode = InsertMode::Set;
+    st.size = "M42".into();
+    st.length = 100.0;
+    st.normalize_fastener();
+    assert_eq!(st.mode, InsertMode::Single, "M42 cannot build a set");
+    assert_eq!(set_missing(PartKind::HexBoltPartial, Series::Ks, "M42"), vec!["평와샤"]);
+    // Non-bolt kinds never send set mode.
+    st.kind = PartKind::HexNut;
+    st.normalize_fastener();
+    assert_eq!(st.mode, InsertMode::Single);
+    assert!(st.params().get("mode").is_some_and(|m| m == "single"));
+    assert!(st.params().get("L").is_none());
+}
+
+#[test]
+fn view_and_option_choices_flow_into_the_engine_params() {
+    let _g = lock();
+    let app = app_with_drawing();
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid_of(&app));
+    st.view = FastenerView::Both;
+    st.include_dims = true;
+    st.include_title = true;
+    st.include_center = false;
+    let p = st.params();
+    assert_eq!(p["view"], json!("both"));
+    assert_eq!(p["include_dims"], json!(true));
+    assert_eq!(p["include_title"], json!(true));
+    assert_eq!(p["include_center"], json!(false));
+    let fast = compute_state(&st).unwrap();
+    let d = preview_parts(&fast).1;
+    assert!(!d.dims.is_empty() && !d.labels.is_empty() && d.center.is_empty(), "params reach the drawing");
+    st.rotation_deg = 90.0;
+    assert_eq!(st.params()["rotation"], json!(90.0));
+    let rot = compute_state(&st).unwrap();
+    assert!(preview_parts(&rot).1.bounds.max.y > 57.0, "rotation turned the bolt up the +y axis");
+
+    st.rotation_deg = 0.0;
+    st.category = Category::HBeam;
+    st.beam_view = BeamView::Elevation;
+    st.beam_length = 600.0;
+    let p = st.params();
+    assert_eq!(p["view"], json!("elevation"));
+    assert_eq!(p["length"], json!(600.0));
+    let hb = compute_state(&st).unwrap();
+    assert!(preview_parts(&hb).1.bounds.max.x >= 600.0, "elevation reaches the beam length");
+    // An elevation without length is an error the palette shows instead of a drawing.
+    st.beam_length = 0.0;
+    assert!(compute_state(&st).is_err());
+    let er = compute_state(&st);
+    assert!(er.is_err());
+}
+
+#[test]
+fn palette_route_and_command_open_the_palette() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    // `ksparts` typed without parameters requests the palette; JSON parameters go to the engine.
+    assert!(super::super::route(&mut app, "ksparts", &Value::Null).is_some());
+    assert!(super::super::route(&mut app, "kspart", &Value::Null).is_some());
+    assert!(super::super::route(&mut app, "ksparts", &json!({ "kind": "hex_nut", "size": "M12" })).is_none());
+    OPEN_REQUEST.store(true, Ordering::Relaxed);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        palette(&mut app, ui);
+    });
+    out.textures_delta.clear();
+    let st = state_of(&ctx);
+    assert!(st.open, "the command request opened the palette");
+    assert!(!OPEN_REQUEST.load(Ordering::Relaxed), "the request is consumed once");
+}
+
+#[test]
+fn every_state_renders_in_the_palette() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    let uid = uid_of(&app);
+    let base = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    let cases: Vec<(&str, Box<dyn Fn(&mut State)>)> = vec![
+        ("clean bolt", Box::new(|_| {})),
+        (
+            "bolt side annot",
+            Box::new(|s| {
+                s.view = FastenerView::Side;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "bolt both annot",
+            Box::new(|s| {
+                s.view = FastenerView::Both;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "set ok",
+            Box::new(|s| {
+                s.mode = InsertMode::Set;
+                s.length = 50.0;
+            }),
+        ),
+        (
+            "set warn",
+            Box::new(|s| {
+                s.mode = InsertMode::Set;
+                s.length = 37.0;
+            }),
+        ),
+        (
+            "set ng",
+            Box::new(|s| {
+                s.mode = InsertMode::Set;
+                s.length = 34.0;
+            }),
+        ),
+        (
+            "set plate annot",
+            Box::new(|s| {
+                s.mode = InsertMode::Set;
+                s.length = 50.0;
+                s.view = FastenerView::Both;
+                s.include_dims = true;
+                s.include_title = true;
+                s.include_plate = true;
+            }),
+        ),
+        (
+            "set invalid T",
+            Box::new(|s| {
+                s.mode = InsertMode::Set;
+                s.plate_t = 0.0;
+            }),
+        ),
+        (
+            "nut side",
+            Box::new(|s| {
+                s.kind = PartKind::HexNut;
+                s.view = FastenerView::Side;
+                s.size = "M10".into();
+            }),
+        ),
+        (
+            "washer front",
+            Box::new(|s| {
+                s.kind = PartKind::PlainWasher;
+                s.size = "M12".into();
+            }),
+        ),
+        (
+            "spring washer both",
+            Box::new(|s| {
+                s.kind = PartKind::SpringWasher;
+                s.view = FastenerView::Both;
+            }),
+        ),
+        (
+            "socket screw",
+            Box::new(|s| {
+                s.kind = PartKind::SocketScrew;
+                s.length = 40.0;
+                s.view = FastenerView::Both;
+            }),
+        ),
+        (
+            "hbeam section",
+            Box::new(|s| {
+                s.category = Category::HBeam;
+            }),
+        ),
+        (
+            "hbeam elevation annot",
+            Box::new(|s| {
+                s.category = Category::HBeam;
+                s.beam_view = BeamView::Elevation;
+                s.beam_length = 600.0;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "hbeam both",
+            Box::new(|s| {
+                s.category = Category::HBeam;
+                s.beam_view = BeamView::Both;
+                s.beam_length = 600.0;
+            }),
+        ),
+        (
+            "hbeam zero length elevation",
+            Box::new(|s| {
+                s.category = Category::HBeam;
+                s.beam_view = BeamView::Elevation;
+                s.beam_length = 0.0;
+            }),
+        ),
+        (
+            "rotated",
+            Box::new(|s| {
+                s.rotation_deg = 90.0;
+                s.mode = InsertMode::Set;
+                s.length = 50.0;
+            }),
+        ),
+    ];
+    for (name, setup) in cases {
+        let mut st = base.clone();
+        st.open = true;
+        setup(&mut st);
+        set_temp(&ctx, STATE_KEY, st);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            palette(&mut app, ui);
+        });
+        out.textures_delta.clear();
+        let kept = state_of(&ctx);
+        assert!(kept.open, "{name}: palette stays open");
+    }
+}
+
+#[test]
+fn narrow_screen_palette_still_fits() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    open_button(&mut app, &ctx, PartButton::Bolt);
+    for (w, h) in [(1920.0_f32, 1040.0_f32), (1280.0, 680.0), (1024.0, 640.0)] {
+        run_palette(&mut app, &ctx, w, h);
+        let st = state_of(&ctx);
+        assert!(st.open, "{w}x{h}");
+    }
+}
+
+#[test]
+fn toolbar_strip_has_seven_part_buttons_that_open_the_palette() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 120.0))
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
+    h.run_steps(2);
+    // All seven part buttons exist and stay inside the 1280 px window (compact strip, no clipping).
+    for b in PartButton::ALL {
+        let label = crate::i18n::t(b.label_key());
+        let node = h.get_by_label(label);
+        let r = node.rect();
+        assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
+    }
+    h.get_by_label("KS part bolt").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(st.open && st.kind == PartKind::HexBoltPartial, "bolt button opened the palette");
+    h.get_by_label("KS part spring washer").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!(st.kind, PartKind::SpringWasher);
+    h.get_by_label("KS part I-beam").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!(st.category, Category::HBeam);
+    assert_eq!(st.beam_group, Some(HBeamGroup::I));
+}
+
+#[test]
+fn toolbar_strip_wraps_on_a_narrow_window_without_losing_buttons() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(900.0, 120.0))
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
+    h.run_steps(2);
+    for b in PartButton::ALL {
+        let label = crate::i18n::t(b.label_key());
+        let r = h.get_by_label(label).rect();
+        assert!(r.right() <= 900.5 && r.bottom() <= 120.5, "{label} visible on the narrow strip: {r:?}");
+    }
+    h.get_by_label("KS part H-beam").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::HBeam);
+}
+
+#[test]
+fn palette_buttons_insert_continuously_rotate_and_close() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let uid = uid_of(&app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    st.open = true;
+    st.mode = InsertMode::Set;
+    st.length = 50.0;
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+
+    // Rotate 90° adds 90° each click.
+    h.get_by_label("Rotate 90°").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).rotation_deg, 90.0);
+    h.get_by_label("Rotate 90°").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).rotation_deg, 180.0);
+
+    // Insert (continuous) starts the interactive placement; each point inserts and it keeps running.
+    h.get_by_label("Insert into Drawing (continuous)").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(st.picking, "placement started");
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("ksparts"));
+    // Switching the part from the strip while placing restarts the placement with the new part.
+    let ctx = h.ctx.clone();
+    open_button(h.state_mut(), &ctx, PartButton::Nut);
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(st.picking && st.kind == PartKind::HexNut, "still placing with the nut selected");
+    assert!(st.active_params.as_ref().is_some_and(|p| p["kind"] == json!("hex_nut")), "placement restarted with the nut: {:?}", st.active_params);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("ksparts"));
+    let before = h.state().session.doc().unwrap().model.iter().count();
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(10.0, 10.0))).unwrap();
+    h.run_steps(2);
+    let after1 = h.state().session.doc().unwrap().model.iter().count();
+    assert!(after1 > before + 10, "first point inserted a block: {after1} vs {before}");
+    assert!(h.state().session.running.is_some(), "still placing after the first point");
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(80.0, 10.0))).unwrap();
+    h.run_steps(2);
+    let after2 = h.state().session.doc().unwrap().model.iter().count();
+    assert_eq!(after2 - after1, after1 - before, "second point inserts another block");
+    // Esc / cancel ends the placement and the palette clears its placing flag.
+    h.state_mut().session.cancel();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    resume(h.state_mut(), &ctx);
+    h.run_steps(2);
+    assert!(!state_of(&h.ctx).picking, "placing flag cleared after Esc");
+    assert!(state_of(&h.ctx).open, "palette stays open");
+
+    // The × button closes the palette.
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(!state_of(&h.ctx).open, "× closed the palette");
+}
+
+#[test]
+fn palette_labels_are_translated_to_korean() {
+    let _g = lock();
+    for (en, ko) in [
+        ("KS parts:", "KS 부품:"),
+        ("KS part bolt", "볼트"),
+        ("KS part nut", "너트"),
+        ("KS part plain washer", "평와샤"),
+        ("KS part spring washer", "스프링와샤"),
+        ("KS part socket screw", "렌치볼트"),
+        ("KS part H-beam", "H형강"),
+        ("KS part I-beam", "I형강"),
+        ("Select this part and open the KS parts palette", "이 부품을 선택하고 KS 부품 팔레트를 엽니다"),
+        ("KS Parts Palette", "KS 부품 팔레트"),
+        ("KS Annex (DIN)", "KS 부속서 (DIN)"),
+        ("Set (washer+nut)", "세트 (와셔+너트)"),
+        ("View direction", "뷰 방향"),
+        ("Front view", "정면"),
+        ("Side view", "측면"),
+        ("Front + side view", "정면+측면"),
+        ("Section view", "단면"),
+        ("Elevation view", "입면"),
+        ("Section + elevation", "단면+입면"),
+        ("Drawing elements (default: clean part only)", "도면 포함 요소 (기본: 깨끗한 부품만)"),
+        ("Center Line", "중심선"),
+        ("Dimensions", "치수선"),
+        ("Title", "표제"),
+        ("Show set plate", "세트 판 표시"),
+        ("Protrusion", "돌출"),
+        ("Draw centre lines on the inserted part", "삽입 부품에 중심선을 그립니다"),
+        ("Include dimension lines and labels (off = clean part geometry only)", "치수선과 치수 문자를 함께 삽입합니다 (끄면 부품 형상만)"),
+        ("Include the title and summary text block", "표제와 요약 문자를 함께 삽입합니다"),
+        ("Draw the clamped plate section (hatch) in the set assembly", "세트 조립에서 판 단면(해치)을 함께 그립니다"),
+        ("Live preview", "실시간 미리보기"),
+        ("Insert into Drawing (continuous)", "도면 삽입 (연속)"),
+        ("Inserting... (Esc ends)", "삽입 중… (Esc 종료)"),
+        ("Click points in the drawing to place 1:1 blocks; Esc ends the placement", "도면 위를 클릭할 때마다 1:1로 배치합니다 · Esc로 종료"),
+        ("Rotate 90°", "회전 90°"),
+        ("Rotate the inserted block by 90° counter-clockwise (current {deg}°)", "삽입 방향을 90°씩 반시계 방향으로 회전합니다 (현재 {deg}°)"),
+        // Existing labels the palette reuses.
+        ("Standard series", "규격 계열"),
+        ("KS Annex", "KS 부속서"),
+        ("Insert mode", "삽입 모드"),
+        ("Single part", "단품"),
+        ("Set assembly", "세트 조립"),
+        ("Call size", "호칭"),
+        ("Length L (mm)", "길이 L (mm)"),
+        ("Plate thickness T (mm)", "판 두께 T (mm)"),
+        ("Min recommended L = {l} mm", "최소 권장 L = {l} mm"),
+        ("Thread: KS simple line", "나사산: KS 제도 단순선"),
+        ("Group", "그룹"),
+        ("All", "모두"),
+        ("Section", "호칭"),
+        ("Beam length (mm, 0 = section only)", "길이 L (mm, 0 = 단면만)"),
+        ("Wheel: zoom · Drag: pan · Double-click: fit", "휠: 확대·축소 · 드래그: 이동 · 더블클릭: 맞춤"),
+        ("Plain washer", "평와샤"),
+        ("Spring lock washer", "스프링와샤"),
+        ("Hex nut", "육각너트"),
+        ("Close", "닫기"),
+        ("Rotation", "회전 각도"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "label {en}");
+    }
+    // Chinese catalog covers the new palette labels too.
+    for (en, zh) in [
+        ("KS Parts Palette", "KS 零件面板"),
+        ("Insert into Drawing (continuous)", "插入图纸 (连续)"),
+        ("Show set plate", "显示装配板"),
+        ("Rotate 90°", "旋转 90°"),
+    ] {
+        assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
+    }
+}

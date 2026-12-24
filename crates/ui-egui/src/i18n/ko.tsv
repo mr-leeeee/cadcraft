@@ -1552,3 +1552,74 @@ menu	Util	유틸
 	Turn off to add several KS sheets side by side in model space	끄면 모델 공간에 여러 규격 도곽을 나란히 추가합니다
 	Drawing Frame	도면
 	Turn off to apply only the KS dimension style, layers and scale without a drawing frame	끄면 도곽 없이 KS 치수 스타일·도면층·척도만 적용합니다
+	KS Parts Library	KS 기계요소·형강 라이브러리
+	KS Parts	KS 부품
+	Open the KS parts library: bolts, nuts, washers and H-beams 1:1	KS 규격 기계요소·형강 라이브러리 열기 (볼트·너트·와샤·H형강 1:1 도면)
+	Category	분류
+	Fasteners	체결류
+	H-Beam	H형강
+	Standard series	규격 계열
+	KS Annex	KS 부속서
+	Part kind	부품 종류
+	Hex bolt (part thread)	육각볼트 (부분나사)
+	Hex bolt (full thread)	육각볼트 (전나사)
+	Hex nut	육각너트
+	Plain washer	평와샤
+	Spring lock washer	스프링와샤
+	Socket head cap screw (L-wrench bolt)	렌치볼트 (육각구멍붙이)
+	Call size	호칭
+	Thread: KS simple line	나사산: KS 제도 단순선
+	Insert mode	삽입 모드
+	Single part	단품
+	Set assembly	세트 조립
+	Single part, or bolt + plain washer + spring washer + nut	단품 또는 볼트 + 평와샤 + 스프링와샤 + 너트 세트 조립
+	Set assembly unavailable at this size: {parts}	이 호칭은 {parts} 데이터가 없어 세트 조립을 사용할 수 없습니다
+	Plate thickness T (mm)	판 두께 T (mm)
+	Min recommended L = {l} mm	최소 권장 L = {l} mm
+	Use min L	최소 권장 L 적용
+	Section	호칭
+	Beam length (mm, 0 = section only)	길이 L (mm, 0 = 단면만)
+	KS D 3502 section with fillet arcs, 1:1 mm	KS D 3502 단면(필릿 원호 포함)·1:1 mm
+	Fit	맞춤
+	Zoom in	확대
+	Zoom out	축소
+	Wheel: zoom · Drag: pan · Double-click: fit	휠: 확대·축소 · 드래그: 이동 · 더블클릭: 맞춤
+	Summary	요약
+	Insert into Drawing (1:1)	도면 삽입
+	Hide this dialog and click the base point in the drawing to place it 1:1 (Esc cancels)	대화상자를 숨기고 도면 위 기준점을 클릭해 1:1로 배치합니다 (Esc 취소)
+	Fix the input first	입력값을 먼저 고쳐 주세요
+	KS Parts (Bolts, Nuts, H-Beams)...	KS 부품 (볼트·너트·H형강)...
+	KS parts:	KS 부품:
+	KS part bolt	볼트
+	KS part nut	너트
+	KS part plain washer	평와샤
+	KS part spring washer	스프링와샤
+	KS part socket screw	렌치볼트
+	KS part H-beam	H형강
+	KS part I-beam	I형강
+	Select this part and open the KS parts palette	이 부품을 선택하고 KS 부품 팔레트를 엽니다
+	KS Parts Palette	KS 부품 팔레트
+	KS Annex (DIN)	KS 부속서 (DIN)
+	Set (washer+nut)	세트 (와셔+너트)
+	View direction	뷰 방향
+	Front view	정면
+	Side view	측면
+	Front + side view	정면+측면
+	Section view	단면
+	Elevation view	입면
+	Section + elevation	단면+입면
+	Drawing elements (default: clean part only)	도면 포함 요소 (기본: 깨끗한 부품만)
+	Dimensions	치수선
+	Title	표제
+	Show set plate	세트 판 표시
+	Protrusion	돌출
+	Draw centre lines on the inserted part	삽입 부품에 중심선을 그립니다
+	Include dimension lines and labels (off = clean part geometry only)	치수선과 치수 문자를 함께 삽입합니다 (끄면 부품 형상만)
+	Include the title and summary text block	표제와 요약 문자를 함께 삽입합니다
+	Draw the clamped plate section (hatch) in the set assembly	세트 조립에서 판 단면(해치)을 함께 그립니다
+	Live preview	실시간 미리보기
+	Insert into Drawing (continuous)	도면 삽입 (연속)
+	Inserting... (Esc ends)	삽입 중… (Esc 종료)
+	Click points in the drawing to place 1:1 blocks; Esc ends the placement	도면 위를 클릭할 때마다 1:1로 배치합니다 · Esc로 종료
+	Rotate 90°	회전 90°
+	Rotate the inserted block by 90° counter-clockwise (current {deg}°)	삽입 방향을 90°씩 반시계 방향으로 회전합니다 (현재 {deg}°)

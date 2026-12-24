@@ -1174,6 +1174,7 @@ impl CadApp {
         managers::bomtable::resume(self, ctx);
         managers::sheetmetal::resume(self, ctx);
         managers::spring::resume(self, ctx);
+        managers::ks_parts::resume(self, ctx);
         // What follows is frame work, once per layout frame or hidden tick.
         if ctx.current_pass_index() != 0 {
             return;
@@ -1398,6 +1399,9 @@ impl CadApp {
         let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
+        }
+        if has_doc {
+            managers::ks_parts::palette(self, ui);
         }
         self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {

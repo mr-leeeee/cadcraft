@@ -21,6 +21,8 @@ mod battman;
 pub(crate) mod bomtable;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The KS Parts Palette (KSPARTS): a docked palette of KS fasteners and H-beams, fork `feat/multiplot-v2` only.
+pub(crate) mod ks_parts;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
 pub(crate) mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
@@ -71,6 +73,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         }
         "spring" | "cspring" => {
             spring::open(app);
+            return Some(Ok(Value::Null));
+        }
+        "ksparts" | "kspart" => {
+            // Docked palette, not a centred dialog window (`CadApp::draw` shows it).
+            ks_parts::open(app);
             return Some(Ok(Value::Null));
         }
         _ => return None,

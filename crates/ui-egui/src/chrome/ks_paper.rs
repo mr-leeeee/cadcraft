@@ -91,14 +91,19 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mut state = app.ui.ks_paper.clone();
     let mut changed = false;
-    egui::Panel::top("cc_ks_paper").exact_size(32.0).frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 4))).show(
+    let mut part_button: Option<crate::managers::ks_parts::PartButton> = None;
+    let active_part = crate::managers::ks_parts::active_button(ui.ctx());
+    // On a narrow window the strip wraps onto a second row instead of clipping the part buttons.
+    let narrow = ui.available_width() < 1560.0;
+    let strip_h = if narrow { 66.0 } else { 32.0 };
+    egui::Panel::top("cc_ks_paper").exact_size(strip_h).frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 4))).show(
         ui,
         |ui| {
             egui::Frame::NONE.fill(t.panel).stroke(Stroke::new(1.0, t.border)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 1)).show(
                 ui,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(5.0, 0.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                         ui.label(RichText::new(crate::tl!("KS Paper")).strong().color(t.text));
                         ui.add_space(2.0);
                         for (key, label) in SIZES {
@@ -150,13 +155,30 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                                 changed = true;
                             }
                         });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(crate::tl!("KS parts:")).strong().color(t.text));
+                        ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
+                        ui.spacing_mut().button_padding = vec2(5.0, 2.0);
+                        for b in crate::managers::ks_parts::PartButton::ALL {
+                            let active = active_part == Some(b);
+                            let text = RichText::new(crate::i18n::t(b.label_key())).color(if active { Color32::WHITE } else { t.text });
+                            let button = egui::Button::new(text)
+                                .fill(if active { ACTIVE_BLUE } else { t.control })
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(0.0, 22.0));
+                            if ui.add(button).on_hover_text(crate::tl!("Select this part and open the KS parts palette")).clicked() {
+                                part_button = Some(b);
+                            }
+                        }
                     });
                 },
             );
         },
     );
     app.ui.ks_paper = state.clone();
-    if changed && let Err(e) = state.apply(app) {
+    if let Some(btn) = part_button {
+        crate::managers::ks_parts::open_button(app, ui.ctx(), btn);
+    } else if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }
 }
