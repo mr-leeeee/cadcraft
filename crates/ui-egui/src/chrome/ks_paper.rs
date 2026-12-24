@@ -91,7 +91,6 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let mut state = app.ui.ks_paper.clone();
     let mut changed = false;
-    let mut open_parts = false;
     egui::Panel::top("cc_ks_paper").exact_size(32.0).frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 4))).show(
         ui,
         |ui| {
@@ -151,23 +150,13 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                                 changed = true;
                             }
                         });
-                        ui.add_space(3.0);
-                        if ui
-                            .add(egui::Button::new(RichText::new(crate::tl!("KS Parts")).strong()).min_size(vec2(58.0, 22.0)))
-                            .on_hover_text(crate::tl!("Open the KS parts library: bolts, nuts, washers and H-beams 1:1"))
-                            .clicked()
-                        {
-                            open_parts = true;
-                        }
                     });
                 },
             );
         },
     );
     app.ui.ks_paper = state.clone();
-    if open_parts {
-        crate::managers::ks_parts::open(app);
-    } else if changed && let Err(e) = state.apply(app) {
+    if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }
 }

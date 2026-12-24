@@ -470,7 +470,6 @@ pub const NO_FILES: &[&str] = &[
     "parallel.check",
     "volume.measure",
     "kspaper",
-    "ksparts",
     "sheetmetal",
     "spring",
     "bomtable",
