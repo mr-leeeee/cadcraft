@@ -243,6 +243,17 @@ pub fn printers() -> Vec<PlotterConfig> {
     craft_print::printer_queues().iter().take(MAX_PRINTERS).filter_map(device).collect()
 }
 
+/// The Windows route for a printer whose driver renders XPS itself (`Some(true)`), does not
+/// (`Some(false)`), or could not be read (`None`): the GDI raster route for a GDI driver, which
+/// can refuse jobs on the XPS route; the XPS route otherwise.
+#[cfg(any(windows, all(test, not(target_arch = "wasm32"))))]
+fn windows_route(xps_driver: Option<bool>) -> craft_print::WindowsRoute {
+    match xps_driver {
+        Some(false) => craft_print::WindowsRoute::GdiRaster,
+        _ => craft_print::WindowsRoute::Xps,
+    }
+}
+
 /// The craft-print job for a plot sent to `printer` on its paper called `paper`.
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 fn job(printer: &str, paper: &str, copies: u32, title: &str) -> Result<craft_print::Job, String> {
@@ -266,8 +277,17 @@ fn job(printer: &str, paper: &str, copies: u32, title: &str) -> Result<craft_pri
         job.options.push(("media".into(), keyword.into()));
         job
     };
+    // A Windows driver that does not render XPS itself (a GDI/SPL driver) can refuse a job on the
+    // XPS route: draw its pages as bitmaps on a GDI printer DC instead (`GdiRaster`). craft-print
+    // refuses that route for any other driver, so the route is taken only when the driver is known
+    // to be a GDI one.
     #[cfg(windows)]
-    let _ = paper;
+    let job = {
+        let mut job = job;
+        job.windows_route = windows_route(craft_print::xps_driver(printer));
+        let _ = paper;
+        job
+    };
     Ok(job)
 }
 
@@ -396,6 +416,13 @@ mod tests {
         assert!(cadcraft_render::paper_size(&label.name).is_none(), "{}", label.name);
         assert!((label.width - 101.6).abs() < 0.1 && (label.height - 152.4).abs() < 0.1, "{label:?}");
         assert_eq!(label.margins, [0.0; 4]);
+    }
+
+    #[test]
+    fn the_gdi_raster_route_is_used_only_for_a_driver_known_not_to_render_xps() {
+        assert_eq!(windows_route(Some(false)), craft_print::WindowsRoute::GdiRaster);
+        assert_eq!(windows_route(Some(true)), craft_print::WindowsRoute::Xps);
+        assert_eq!(windows_route(None), craft_print::WindowsRoute::Xps);
     }
 
     #[test]
