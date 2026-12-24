@@ -31,6 +31,14 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 mod drawing;
 pub use drawing::{KsDrawing, KsText};
+mod sections;
+use sections::section_json;
+pub use sections::{
+    ANGLES_TSV, AngleKind, AngleSection, CHANNEL_TSV, ChannelSection, FLATBAR_MAX_B, FLATBAR_MAX_T, FLATBAR_TSV, FlatBarSection, SectionCategory,
+    SectionInput, SectionProfile, SectionResult, TUBE_TSV, TubeKind, TubeSection, angle_names, angles, channel_names, channels, compute_section,
+    custom_flatbar, default_angle_name, default_channel_name, default_flatbar_name, default_tube_name, find_angle, find_channel, find_flatbar,
+    find_tube, flatbar_names, flatbars, guess_section_category, parse_section_params, tube_names, tubes,
+};
 
 /// 외형선 레이어(흰색, 연속선).
 pub const LAYER_OUTLINE: &str = "KSP_OUTLINE";
@@ -1293,9 +1301,23 @@ pub fn parse_hbeam_params(p: &Value) -> std::result::Result<HBeamInput, String> 
 fn prepare(p: &Value) -> std::result::Result<(KsDrawing, Value, String), String> {
     let cat = match str_param(p, &["category", "cat"]) {
         Some(c) => c.trim().to_ascii_lowercase(),
-        None if p.get("name").is_some() => "hbeam".into(),
+        None if p.get("name").is_some() => {
+            let name = str_param(p, &["name", "section"]).unwrap_or("");
+            // Without `category`, a section designation (L-…, ㄷ-…, FB-…, □-…) picks its own family;
+            // anything else keeps the v1 default (H-beam when `name` is given).
+            match guess_section_category(name) {
+                Some(c) => c.key().to_string(),
+                None => "hbeam".into(),
+            }
+        }
         None => "fastener".into(),
     };
+    if let Some(c) = SectionCategory::from_key(&cat) {
+        let inp = parse_section_params(c, p)?;
+        let res = compute_section(&inp)?;
+        let info = section_json(&res, &[]);
+        return Ok((res.drawing, info, res.title));
+    }
     match cat.as_str() {
         "hbeam" | "h-beam" | "h_beam" | "형강" => {
             let inp = parse_hbeam_params(p)?;
@@ -1309,7 +1331,7 @@ fn prepare(p: &Value) -> std::result::Result<(KsDrawing, Value, String), String>
             let info = fastener_json(&res, &[]);
             Ok((res.drawing, info, res.title))
         }
-        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam")),
+        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam, angle, channel, flatbar, tube")),
     }
 }
 
@@ -1506,7 +1528,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("ksparts", "KS Parts (Bolts, Nuts, H-Beams)...", run)
             .alias(&["kspart"])
             .params(
-                "category?: fastener|hbeam (default: hbeam when `name` is given, else fastener). Common options: view?: fastener front|side|both (default front), hbeam section|elevation|both (default section); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false, set assembly plate hatch); rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?: bolt length (mm), mode?: single|set (default single), T?: clamped plate thickness (mm, required in set mode; spaces the washers and nut), at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000; elevation views need > 0), at?: [x, y]} → {title, category, view, options, rotation, ..., verdict: ok|warn|ng, checks: [{id, label, verdict, message}], summary, counts, bounds, handles}: inserts the clean 1:1 mm KS part block by default (outer lines, KS thread simple lines, centre line; no title, dimensions or plate) on KSP_OUTLINE, KSP_THIN, KSP_CENTER and, when switched on, KSP_DIM and KSP_TEXT; without parameters the app opens the KS parts palette",
+                "category?: fastener|hbeam|angle|channel|flatbar|tube (default: derived from `name` — L-…/ㄷ-…/FB-…/□-… pick that section family, H-…/I-… hbeam; else fastener). Common options: view?: fastener front|side|both (default front), beam/section section|elevation|both (default section); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false, set assembly plate hatch); rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?: bolt length (mm), mode?: single|set (default single), T?: clamped plate thickness (mm, required in set mode; spaces the washers and nut), at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000; elevation views need > 0), at?: [x, y]}. Steel sections: angle {name: L-75×75×6 | L-100×75×7}, channel {name: ㄷ-150×75×6.5×10}, flatbar {name: FB-100×9} or custom {b: width mm (≤500), t: thickness mm (≤100)}, tube {name: □-100×100×4.5}; same length/view/options/rotation/at → {title, category, view, options, rotation, ..., areaCm2, weightKgM, ...dimensions, verdict, checks, summary, counts, bounds, handles}: inserts the clean 1:1 mm KS part block by default (outer lines, KS thread simple lines, centre line; no title, dimensions or plate) on KSP_OUTLINE, KSP_THIN, KSP_CENTER and, when switched on, KSP_DIM and KSP_TEXT; without parameters the app opens the KS parts palette",
             ),
     ]
 }

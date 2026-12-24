@@ -394,6 +394,89 @@ fn every_state_renders_in_the_palette() {
             }),
         ),
         (
+            "angle equal section",
+            Box::new(|s| {
+                s.category = Category::Angle;
+            }),
+        ),
+        (
+            "angle unequal annot both",
+            Box::new(|s| {
+                s.category = Category::Angle;
+                s.angle_kind = AngleKind::Unequal;
+                s.angle_name = "L-100×75×7".into();
+                s.beam_view = BeamView::Both;
+                s.beam_length = 600.0;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "angle zero length elevation",
+            Box::new(|s| {
+                s.category = Category::Angle;
+                s.beam_view = BeamView::Elevation;
+                s.beam_length = 0.0;
+            }),
+        ),
+        (
+            "channel section",
+            Box::new(|s| {
+                s.category = Category::Channel;
+            }),
+        ),
+        (
+            "channel elevation annot",
+            Box::new(|s| {
+                s.category = Category::Channel;
+                s.beam_view = BeamView::Elevation;
+                s.beam_length = 600.0;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "flat bar section",
+            Box::new(|s| {
+                s.category = Category::FlatBar;
+            }),
+        ),
+        (
+            "flat bar custom",
+            Box::new(|s| {
+                s.category = Category::FlatBar;
+                s.flatbar_custom = true;
+                s.flatbar_b = 120.0;
+                s.flatbar_t = 8.0;
+            }),
+        ),
+        (
+            "flat bar custom invalid",
+            Box::new(|s| {
+                s.category = Category::FlatBar;
+                s.flatbar_custom = true;
+                s.flatbar_b = 0.0;
+            }),
+        ),
+        (
+            "tube square section",
+            Box::new(|s| {
+                s.category = Category::Tube;
+            }),
+        ),
+        (
+            "tube rectangular both annot",
+            Box::new(|s| {
+                s.category = Category::Tube;
+                s.tube_kind = TubeKind::Rectangular;
+                s.tube_name = "□-200×100×6".into();
+                s.beam_view = BeamView::Both;
+                s.beam_length = 600.0;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
             "rotated",
             Box::new(|s| {
                 s.rotation_deg = 90.0;
@@ -432,22 +515,138 @@ fn narrow_screen_palette_still_fits() {
 }
 
 #[test]
-fn toolbar_strip_has_seven_part_buttons_that_open_the_palette() {
+fn part_buttons_open_the_palette_with_clean_defaults_and_section_defaults() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    // Section buttons: default designation, kind, clean params and the 1000 mm length.
+    for (btn, cat, kind_check) in [
+        (PartButton::Angle, Category::Angle, 0),
+        (PartButton::Channel, Category::Channel, 0),
+        (PartButton::FlatBar, Category::FlatBar, 0),
+        (PartButton::Tube, Category::Tube, 0),
+    ] {
+        open_button(&mut app, &ctx, btn);
+        let st = state_of(&ctx);
+        assert_eq!(st.category, cat, "{btn:?}");
+        assert_eq!(active_button(&ctx), Some(btn));
+        assert_eq!(st.beam_view, BeamView::Section);
+        assert_eq!(st.beam_length, 1000.0);
+        assert!(st.include_center && !st.include_dims && !st.include_title && !st.include_plate);
+        let p = st.params();
+        assert_eq!(p["category"], json!(st.section_category().key()));
+        assert_eq!(p["view"], json!("section"));
+        assert_eq!(p["length"], json!(1000.0));
+        assert_eq!(p["include_center"], json!(true));
+        assert_eq!(p["include_dims"], json!(false));
+        assert_eq!(p["include_title"], json!(false));
+        assert_eq!(p["rotation"], json!(0.0));
+        let prev = compute_state(&st).expect("section computes");
+        assert!(preview_parts(&prev).1.labels.is_empty(), "clean section preview");
+        assert_eq!(preview_verdict(&prev), Verdict::Ok);
+        assert!(kind_check == 0);
+    }
+    open_button(&mut app, &ctx, PartButton::Angle);
+    let st = state_of(&ctx);
+    assert_eq!((st.angle_kind, st.angle_name.as_str()), (AngleKind::Equal, "L-75×75×6"));
+    assert_eq!(st.params()["name"], json!("L-75×75×6"));
+    open_button(&mut app, &ctx, PartButton::Channel);
+    assert_eq!(state_of(&ctx).channel_name.as_str(), "ㄷ-150×75×6.5×10");
+    open_button(&mut app, &ctx, PartButton::FlatBar);
+    let st = state_of(&ctx);
+    assert_eq!((st.flatbar_custom, st.flatbar_name.as_str()), (false, "FB-100×9"));
+    open_button(&mut app, &ctx, PartButton::Tube);
+    let st = state_of(&ctx);
+    assert_eq!((st.tube_kind, st.tube_name.as_str()), (TubeKind::Square, "□-100×100×4.5"));
+}
+
+#[test]
+fn section_sub_kinds_custom_flatbar_and_params_flow() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    open_button(&mut app, &ctx, PartButton::Angle);
+    let mut st = state_of(&ctx);
+    // Switching to unequal picks that kind's default; switching back picks the equal default.
+    st.angle_kind = AngleKind::Unequal;
+    st.normalize_angle();
+    assert_eq!(st.angle_name, "L-100×75×7");
+    st.angle_kind = AngleKind::Equal;
+    st.normalize_angle();
+    assert_eq!(st.angle_name, "L-75×75×6");
+    // A kept designation of the same kind survives a kind round trip.
+    st.angle_name = "L-75×75×9".into();
+    st.angle_kind = AngleKind::Unequal;
+    st.normalize_angle();
+    st.angle_kind = AngleKind::Equal;
+    st.normalize_angle();
+    assert_eq!(st.angle_name, "L-75×75×6", "unequal default did not belong to equal, so equal default is used");
+    // Tube kinds.
+    st.category = Category::Tube;
+    st.tube_kind = TubeKind::Rectangular;
+    st.normalize_tube();
+    assert_eq!(st.tube_name, "□-150×100×4.5");
+    st.tube_kind = TubeKind::Square;
+    st.normalize_tube();
+    assert_eq!(st.tube_name, "□-100×100×4.5");
+    // Flat bar custom size: params carry b/t (no name), the engine names it FB-b×t.
+    st.category = Category::FlatBar;
+    st.flatbar_custom = true;
+    st.flatbar_b = 120.0;
+    st.flatbar_t = 8.0;
+    let p = st.params();
+    assert_eq!((p["b"].as_f64(), p["t"].as_f64()), (Some(120.0), Some(8.0)));
+    assert!(p.get("name").is_none(), "custom size sends b/t instead of a table name");
+    let prev = compute_state(&st).expect("custom flatbar computes");
+    assert_eq!(preview_parts(&prev).0, "FB-120×8 · KS D 3052 · 평철(평강)");
+    assert!(verdict_lines(&prev).iter().any(|l| l.contains("9.6") && l.contains("7.536")), "area/unit mass line: {:?}", verdict_lines(&prev));
+    st.flatbar_b = 0.0;
+    assert!(compute_state(&st).is_err(), "b = 0 is refused by the engine and shown in the palette");
+    st.flatbar_b = 120.0;
+    st.flatbar_custom = false;
+    let p = st.params();
+    assert_eq!(p["name"], json!("FB-100×9"));
+    assert!(p.get("b").is_none());
+    // Section views: elevation needs a length; both views span the length and total mass shows in the badge.
+    st.category = Category::Channel;
+    st.beam_length = 600.0;
+    st.beam_view = BeamView::Elevation;
+    st.include_dims = true;
+    st.include_title = true;
+    let p = st.params();
+    assert_eq!((p["view"].as_str(), p["length"].as_f64()), (Some("elevation"), Some(600.0)));
+    let ok = compute_state(&st).expect("channel elevation");
+    assert!(preview_parts(&ok).1.bounds.max.x >= 300.0);
+    assert!(preview_parts(&ok).1.dims.iter().any(|l| l.len() >= 2));
+    assert!(verdict_lines(&ok).iter().any(|l| l.contains("총중량")), "{:?}", verdict_lines(&ok));
+    st.beam_length = 0.0;
+    assert!(compute_state(&st).is_err(), "elevation with L=0 is an error");
+    st.beam_view = BeamView::Section;
+    assert!(compute_state(&st).is_ok(), "section view does not need a length");
+    // Rotation flows into the params.
+    st.rotation_deg = 90.0;
+    assert_eq!(st.params()["rotation"], json!(90.0));
+}
+
+#[test]
+fn toolbar_strip_has_eleven_part_buttons_that_open_the_palette() {
     let _g = lock();
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
+    assert_eq!(PartButton::ALL.len(), 11);
     let app = app_with_drawing();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 120.0))
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
-    // All seven part buttons exist and stay inside the 1280 px window (compact strip, no clipping).
+    // All eleven part buttons exist and stay inside the 1280 px window (compact strip, no clipping).
     for b in PartButton::ALL {
         let label = crate::i18n::t(b.label_key());
         let node = h.get_by_label(label);
         let r = node.rect();
         assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
+        assert!(r.bottom() <= 120.5, "{label} is not clipped vertically: {r:?}");
     }
     h.get_by_label("KS part bolt").click();
     h.run_steps(2);
@@ -462,6 +661,23 @@ fn toolbar_strip_has_seven_part_buttons_that_open_the_palette() {
     let st = state_of(&h.ctx);
     assert_eq!(st.category, Category::HBeam);
     assert_eq!(st.beam_group, Some(HBeamGroup::I));
+    h.get_by_label("KS part angle").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!(st.category, Category::Angle);
+    assert_eq!(st.angle_name, "L-75×75×6");
+    h.get_by_label("KS part channel").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::Channel);
+    h.get_by_label("KS part flat bar").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::FlatBar);
+    h.get_by_label("KS part tube").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!(st.category, Category::Tube);
+    assert_eq!(st.tube_name, "□-100×100×4.5");
+    assert_eq!(active_button(&h.ctx), Some(PartButton::Tube));
 }
 
 #[test]
@@ -483,6 +699,12 @@ fn toolbar_strip_wraps_on_a_narrow_window_without_losing_buttons() {
     h.get_by_label("KS part H-beam").click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::HBeam);
+    h.get_by_label("KS part angle").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::Angle);
+    h.get_by_label("KS part tube").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::Tube);
 }
 
 #[test]
@@ -562,6 +784,20 @@ fn palette_labels_are_translated_to_korean() {
         ("KS part socket screw", "렌치볼트"),
         ("KS part H-beam", "H형강"),
         ("KS part I-beam", "I형강"),
+        ("KS part angle", "L형강"),
+        ("KS part channel", "ㄷ형강"),
+        ("KS part flat bar", "평철"),
+        ("KS part tube", "각관"),
+        ("Angle kind", "L형강 종류"),
+        ("Equal angle", "등변"),
+        ("Unequal angle", "부등변"),
+        ("Tube kind", "각관 종류"),
+        ("Square tube", "정사각"),
+        ("Rectangular tube", "직사각"),
+        ("Custom size (width · thickness)", "사용자 치수 (폭·두께 직접 입력)"),
+        ("Enter width b and thickness t directly instead of picking a table size", "표의 호칭 대신 폭 b와 두께 t를 직접 입력합니다"),
+        ("Width b (mm)", "폭 b (mm)"),
+        ("Thickness t (mm)", "두께 t (mm)"),
         ("Select this part and open the KS parts palette", "이 부품을 선택하고 KS 부품 팔레트를 엽니다"),
         ("KS Parts Palette", "KS 부품 팔레트"),
         ("KS Annex (DIN)", "KS 부속서 (DIN)"),
@@ -619,6 +855,13 @@ fn palette_labels_are_translated_to_korean() {
         ("Insert into Drawing (continuous)", "插入图纸 (连续)"),
         ("Show set plate", "显示装配板"),
         ("Rotate 90°", "旋转 90°"),
+        ("KS part angle", "L型钢"),
+        ("KS part channel", "槽钢"),
+        ("KS part flat bar", "扁钢"),
+        ("KS part tube", "方矩管"),
+        ("Equal angle", "等边"),
+        ("Unequal angle", "不等边"),
+        ("Custom size (width · thickness)", "自定义尺寸 (宽·厚)"),
     ] {
         assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
     }

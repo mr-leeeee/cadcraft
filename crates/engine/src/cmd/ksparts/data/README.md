@@ -37,3 +37,50 @@
     KS 필릿과 다른 행에서 최대 약 3% 차이가 나므로 그대로 쓰지 않습니다.
   - 단위중량은 원본 `weight_ks`(없으면 `weight_jis`)를 쓰고, 둘 다 없으면 `A(cm²) × 0.785` 로 계산합니다(표시에 `계산` 표기).
   - I형강은 플랜지 경사(테이퍼)가 있어 공식이 맞지 않으므로 원본 `area_jis`·`weight_jis` 를 그대로 씁니다.
+
+## 2차 패치 — 강재 단면 4종 (`angles.tsv`, `channel.tsv`, `flatbar.tsv`, `tube.tsv`)
+
+`ksparts` 2차 패치가 추가한 L형강·ㄷ형강·평철·각관 표입니다. 모두 `include_str!` 로 내장하며 런타임 네트워크를 쓰지 않습니다.
+표 값은 2026-12-24 에 공개 규격표에서 받아 적었고, 아래 공식 KS 원문(국가표준종합정보센터 e나라 표준인증, 로그인·DRM 없이 StreamDocs 로 열람)과 대조할 수 있게
+규격 번호를 함께 적었습니다.
+
+| 표 | 행 수 | 내용 | 적용 규격 |
+|---|---|---|---|
+| `angles.tsv` | 53 (등변 40 + 부등변 13) | L형강(ㄱ형강) `L-A×B×t`, `r1`(뿌리 필릿), `r2`(끝 필릿) | KS D 3502 / JIS G 3192 |
+| `channel.tsv` | 16 | 경사두께 ㄷ형강(찬넬) `ㄷ-H×B×t1×t2`, `r1`, `r2`, 플랜지 경사 | KS D 3502 / JIS G 3192 (표 12) |
+| `flatbar.tsv` | 125 | 평철(평강) `FB-폭b×두께t` | KS D 3052 / JIS G 3194 |
+| `tube.tsv` | 77 (정사각 45 + 직사각 32) | 일반 구조용 각형 강관 `□-H×B×t`, 모서리 `r_out`/`r_in` | KS D 3568 / JIS G 3466 |
+
+### 출처와 검증
+
+- **`angles.tsv`** — <https://excone.co.kr/등변앵글-규격표/> (등변 40종), <https://excone.co.kr/부등변앵글-규격표/> (부등변 13종).
+  KS D 3502·JIS G 3192 표준 단면이며 `r1`·`r2`·단면적·단위중량을 그대로 옮겼습니다.
+  - 단면적 검산식(전 53행 0.03% 이내 일치): `A(mm²) = t(A + B − t) + 0.2146·(r1² − 2·r2²)`
+  - 단위중량: `A(cm²) × 0.785` (7.85 g/cm³). 예: L-75×75×6 → 8.727 cm², 6.85 kg/m.
+  - 공식 원문(KS D 3502:2022, 2022-12-27 최종개정확인):
+    <https://www.standard.go.kr/KSCI/standardIntro/getStandardSearchView.do?ksNo=KSD3502> → `고시원문 보기`
+- **`channel.tsv`** — <https://excone.co.kr/ㄷ형강-채널-규격표/> (KS D 3502 표준 단면 16종), JIS G 3192:2014 표 12 와 교차 확인
+  (sakutto-jis.com, sekidou-kouhan.com).
+  - **플랜지 경사**: 경사두께 ㄷ형강의 안쪽 플랜지 면은 웨브와 **95°** (수평에서 5°, 기울기 `tan 5° = 8.749%`)로 전 치수 공통입니다.
+    `slope_pct` 열에 8.749 로 저장했고, `t2` 는 웨브 안쪽 면에서 `(B − t1)/2` 위치의 플랜지 두께입니다(그래서 경사 플랜지의 평균 두께).
+  - 단면적 검산식(전 16행 0.02% 이내 일치): `A(mm²) = H·t1 + 2·t2·(B − t1) + 0.349·(r1² − r2²)`
+  - 예: ㄷ-150×75×6.5×10 → 23.71 cm², 18.6 kg/m.
+- **`flatbar.tsv`** — <https://excone.co.kr/flat-bar-spec-ks-d-3052/> (JIS G 3194 표 6 표준 두께×폭 예시 84종) 에
+  <https://eundori.com/평철-규격-단위중량표/> 의 국내 유통 치수(두께 3·28·32 mm 등 41종)를 더해 **합집합 125종** 으로 정리했습니다.
+  - `단면적 = b·t/100 cm²`, `단위중량 = 0.00785·b·t kg/m` (7.85 g/cm³).
+  - 이름은 지시서대로 `FB-폭b×두께t` (`FB-100×9`) 표기이며, 현장 표기 `FB-9×100`(두께×폭)도 조회 시 받아 줍니다.
+  - 표에 없는 치수는 **사용자 치수**로 `b`(폭)·`t`(두께)를 직접 받을 수 있습니다(JIS G 3194 정의: 폭 ≤ 500 mm, 두께 ≤ 100 mm).
+- **`tube.tsv`** — <https://excone.co.kr/각파이프-규격표/> (KS D 3568 / JIS G 3466 정사각·직사각 각형 강관).
+  - **모서리 반지름 규약**: KS D 3568 단위중량 계산식이 가정하는 형상대로 **바깥 `r_out = 2t`, 안쪽 `r_in = t`** (두께 중심선 기준 1.5t) 입니다.
+  - 단면적 검산식(전 77행 0.4% 이내 일치): `A(mm²) = 2·t·(H + B − 3.287·t)`, `단위중량 = 0.785·A(cm²)`.
+  - 예: □-100×100×4.5 → 16.669 cm², 13.1 kg/m.
+  - 공식 원문(KS D 3568:2026, 2026-12-10 개정): <https://www.standard.go.kr/streamdocs/view/sd;streamdocsId=72059392008696361>
+
+### 열 정의
+
+- `angles.tsv`: `kind name A B t r1 r2 area_cm2 weight_kg_m` — `kind` = `equal` | `unequal` (mm, cm², kg/m)
+- `channel.tsv`: `name H B t1 t2 r1 r2 slope_pct area_cm2 weight_kg_m` — `slope_pct` = 플랜지 안쪽 경사(%)
+- `flatbar.tsv`: `name b t area_cm2 weight_kg_m`
+- `tube.tsv`: `kind name H B t r_out r_in area_cm2 weight_kg_m` — `kind` = `shs`(정사각) | `rhs`(직사각), `H` = 긴 변, `B` = 짧은 변
+
+데이터 생성 스크립트(표 원문 내장)는 레포 밖 `/workspace/.work-ks-parts-data/build_ks_sections_data.py` 에 둡니다.

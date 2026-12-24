@@ -14,8 +14,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
-    self, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, InsertMode, KsCheck, KsDrawing, PartKind, Series, Verdict,
-    default_bolt_length, find_fastener, hbeam_names, min_set_length, set_missing, sizes_of,
+    self, AngleKind, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, InsertMode, KsCheck, KsDrawing, PartKind,
+    SectionCategory, SectionInput, Series, TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length,
+    default_channel_name, default_flatbar_name, default_tube_name, find_fastener, flatbar_names, hbeam_names, min_set_length, set_missing, sizes_of,
+    tube_names,
 };
 use cadcraft_geom::Vec2;
 use egui::{Color32, RichText, Stroke, vec2};
@@ -59,11 +61,19 @@ pub(crate) enum PartButton {
     HBeam,
     /// I-beam.
     IBeam,
+    /// L형강 (angle).
+    Angle,
+    /// ㄷ형강 (channel).
+    Channel,
+    /// 평철 (flat bar).
+    FlatBar,
+    /// 각관 (hollow section).
+    Tube,
 }
 
 impl PartButton {
     /// Every button, in strip order.
-    pub(crate) const ALL: [PartButton; 7] = [
+    pub(crate) const ALL: [PartButton; 11] = [
         PartButton::Bolt,
         PartButton::Nut,
         PartButton::PlainWasher,
@@ -71,6 +81,10 @@ impl PartButton {
         PartButton::SocketScrew,
         PartButton::HBeam,
         PartButton::IBeam,
+        PartButton::Angle,
+        PartButton::Channel,
+        PartButton::FlatBar,
+        PartButton::Tube,
     ];
 
     /// English source label (translated through `i18n::t`).
@@ -83,6 +97,10 @@ impl PartButton {
             PartButton::SocketScrew => "KS part socket screw",
             PartButton::HBeam => "KS part H-beam",
             PartButton::IBeam => "KS part I-beam",
+            PartButton::Angle => "KS part angle",
+            PartButton::Channel => "KS part channel",
+            PartButton::FlatBar => "KS part flat bar",
+            PartButton::Tube => "KS part tube",
         }
     }
 
@@ -110,6 +128,27 @@ impl PartButton {
                 st.beam_group = Some(HBeamGroup::I);
                 st.normalize_beam();
             }
+            PartButton::Angle => {
+                st.category = Category::Angle;
+                st.angle_kind = AngleKind::Equal;
+                st.angle_name = default_angle_name(AngleKind::Equal).to_string();
+                st.normalize_angle();
+            }
+            PartButton::Channel => {
+                st.category = Category::Channel;
+                st.channel_name = default_channel_name().to_string();
+            }
+            PartButton::FlatBar => {
+                st.category = Category::FlatBar;
+                st.flatbar_custom = false;
+                st.flatbar_name = default_flatbar_name().to_string();
+            }
+            PartButton::Tube => {
+                st.category = Category::Tube;
+                st.tube_kind = TubeKind::Square;
+                st.tube_name = default_tube_name(TubeKind::Square).to_string();
+                st.normalize_tube();
+            }
         }
         st.reset_view();
     }
@@ -136,6 +175,10 @@ pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
                 PartButton::HBeam
             }
         }
+        Category::Angle => PartButton::Angle,
+        Category::Channel => PartButton::Channel,
+        Category::FlatBar => PartButton::FlatBar,
+        Category::Tube => PartButton::Tube,
     })
 }
 
@@ -150,12 +193,21 @@ enum Category {
     Fastener,
     /// KS D 3502 H-beams (and I-beams).
     HBeam,
+    /// KS D 3502 L형강 (angles).
+    Angle,
+    /// KS D 3502 ㄷ형강 (channels).
+    Channel,
+    /// KS D 3052 평철 (flat bars).
+    FlatBar,
+    /// KS D 3568 각관 (hollow structural sections).
+    Tube,
 }
 
 /// The computed preview of the current state.
 enum Preview {
     Fastener(Box<ksparts::FastenerResult>),
     HBeam(Box<ksparts::HBeamResult>),
+    Section(Box<ksparts::SectionResult>),
 }
 
 #[derive(Clone)]
@@ -173,6 +225,15 @@ struct State {
     beam_group: Option<HBeamGroup>,
     beam_name: String,
     beam_length: f64,
+    angle_kind: AngleKind,
+    angle_name: String,
+    channel_name: String,
+    flatbar_name: String,
+    flatbar_custom: bool,
+    flatbar_b: f64,
+    flatbar_t: f64,
+    tube_kind: TubeKind,
+    tube_name: String,
     view: FastenerView,
     beam_view: BeamView,
     include_center: bool,
@@ -207,6 +268,15 @@ impl State {
             beam_group: None,
             beam_name: "H-200×200×8×12".to_string(),
             beam_length: 1000.0,
+            angle_kind: AngleKind::Equal,
+            angle_name: default_angle_name(AngleKind::Equal).to_string(),
+            channel_name: default_channel_name().to_string(),
+            flatbar_name: default_flatbar_name().to_string(),
+            flatbar_custom: false,
+            flatbar_b: 100.0,
+            flatbar_t: 9.0,
+            tube_kind: TubeKind::Square,
+            tube_name: default_tube_name(TubeKind::Square).to_string(),
             view: FastenerView::Front,
             beam_view: BeamView::Section,
             include_center: true,
@@ -258,6 +328,76 @@ impl State {
                 common(&mut m);
                 Value::Object(m)
             }
+            Category::Angle | Category::Channel | Category::FlatBar | Category::Tube => {
+                let category = self.section_category();
+                let mut m = serde_json::Map::new();
+                m.insert("category".into(), json!(category.key()));
+                match category {
+                    SectionCategory::Angle => {
+                        m.insert("name".into(), json!(self.angle_name));
+                    }
+                    SectionCategory::Channel => {
+                        m.insert("name".into(), json!(self.channel_name));
+                    }
+                    SectionCategory::FlatBar => {
+                        if self.flatbar_custom {
+                            m.insert("b".into(), json!(self.flatbar_b));
+                            m.insert("t".into(), json!(self.flatbar_t));
+                        } else {
+                            m.insert("name".into(), json!(self.flatbar_name));
+                        }
+                    }
+                    SectionCategory::Tube => {
+                        m.insert("name".into(), json!(self.tube_name));
+                    }
+                }
+                m.insert("length".into(), json!(self.beam_length));
+                m.insert("view".into(), json!(self.beam_view.key()));
+                common(&mut m);
+                Value::Object(m)
+            }
+        }
+    }
+
+    /// The steel-section family of the current category.
+    fn section_category(&self) -> SectionCategory {
+        match self.category {
+            Category::Angle => SectionCategory::Angle,
+            Category::Channel => SectionCategory::Channel,
+            Category::FlatBar => SectionCategory::FlatBar,
+            _ => SectionCategory::Tube,
+        }
+    }
+
+    /// The engine input of the current steel-section choices.
+    fn section_input(&self) -> SectionInput {
+        let category = self.section_category();
+        let (name, b, t) = match category {
+            SectionCategory::Angle => (Some(self.angle_name.clone()), None, None),
+            SectionCategory::Channel => (Some(self.channel_name.clone()), None, None),
+            SectionCategory::FlatBar => {
+                if self.flatbar_custom {
+                    (None, Some(self.flatbar_b), Some(self.flatbar_t))
+                } else {
+                    (Some(self.flatbar_name.clone()), None, None)
+                }
+            }
+            SectionCategory::Tube => (Some(self.tube_name.clone()), None, None),
+        };
+        SectionInput {
+            category,
+            name,
+            b,
+            t,
+            length: self.beam_length,
+            view: self.beam_view,
+            options: ksparts::DrawOptions {
+                include_center: self.include_center,
+                include_dims: self.include_dims,
+                include_title: self.include_title,
+                include_plate: self.include_plate,
+            },
+            rotation_deg: self.rotation_deg,
         }
     }
 
@@ -347,6 +487,22 @@ impl State {
         }
     }
 
+    /// After an angle kind change: keep the designation when it belongs to the kind, else that kind's default.
+    fn normalize_angle(&mut self) {
+        let names = angle_names(Some(self.angle_kind));
+        if !names.iter().any(|n| *n == self.angle_name) {
+            self.angle_name = default_angle_name(self.angle_kind).to_string();
+        }
+    }
+
+    /// After a tube kind change: keep the designation when it belongs to the kind, else that kind's default.
+    fn normalize_tube(&mut self) {
+        let names = tube_names(Some(self.tube_kind));
+        if !names.iter().any(|n| *n == self.tube_name) {
+            self.tube_name = default_tube_name(self.tube_kind).to_string();
+        }
+    }
+
     fn reset_view(&mut self) {
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
@@ -357,6 +513,9 @@ fn compute_state(st: &State) -> Result<Preview, String> {
     match st.category {
         Category::Fastener => ksparts::compute_fastener(&st.fastener_input()).map(|r| Preview::Fastener(Box::new(r))),
         Category::HBeam => ksparts::compute_hbeam(&st.hbeam_input()).map(|r| Preview::HBeam(Box::new(r))),
+        Category::Angle | Category::Channel | Category::FlatBar | Category::Tube => {
+            ksparts::compute_section(&st.section_input()).map(|r| Preview::Section(Box::new(r)))
+        }
     }
 }
 
@@ -364,6 +523,7 @@ fn preview_parts(p: &Preview) -> (&str, &KsDrawing, &[KsCheck]) {
     match p {
         Preview::Fastener(r) => (&r.title, &r.drawing, &r.checks),
         Preview::HBeam(r) => (&r.title, &r.drawing, &r.checks),
+        Preview::Section(r) => (&r.title, &r.drawing, &r.checks),
     }
 }
 
@@ -371,6 +531,7 @@ fn preview_verdict(p: &Preview) -> Verdict {
     match p {
         Preview::Fastener(r) => r.verdict,
         Preview::HBeam(r) => r.verdict,
+        Preview::Section(r) => r.verdict,
     }
 }
 
@@ -655,10 +816,161 @@ fn draw_hbeam_inputs(ui: &mut egui::Ui, st: &mut State) {
     });
 }
 
+/// Length `L` field and view selector shared by the four steel-section families.
+fn section_length_and_view(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Beam length (mm, 0 = section only)")).weak());
+    if ui.add(egui::DragValue::new(&mut st.beam_length).speed(10.0).range(0.0..=30000.0).max_decimals(0)).changed() {
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(crate::i18n::t("View direction")).weak());
+        egui::ComboBox::from_id_salt("ks_parts_section_view").selected_text(crate::i18n::t(view_key_beam(st.beam_view))).width(116.0).show_ui(
+            ui,
+            |ui| {
+                for v in BeamView::ALL {
+                    if ui.selectable_label(st.beam_view == v, crate::i18n::t(view_key_beam(v))).clicked() && st.beam_view != v {
+                        st.beam_view = v;
+                        st.reset_view();
+                    }
+                }
+            },
+        );
+    });
+}
+
+/// Two-button sub-family selector (등변/부등변, 정사각/직사각).
+fn kind_selector<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, choices: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    let spacing = ui.spacing().item_spacing.x;
+    let w = ((ui.available_width() - spacing) / 2.0).max(90.0);
+    ui.horizontal(|ui| {
+        for (value, label) in choices {
+            let active = *current == *value;
+            let rich = RichText::new(*label).color(if active { Color32::WHITE } else { Tokens::get().text });
+            let btn =
+                egui::Button::new(rich).fill(if active { ACTIVE_BLUE } else { Tokens::get().control }).stroke(Stroke::NONE).min_size(vec2(w, 24.0));
+            if ui.add(btn).clicked() && !active {
+                *current = *value;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// Designation combo of a section table, scrolling inside the docked palette.
+fn section_name_combo(ui: &mut egui::Ui, id: &str, list_id: &str, current: &mut String, names: Vec<&'static str>) -> bool {
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).selected_text(current.as_str()).width(ui.available_width().min(260.0)).show_ui(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(list_id).max_height(240.0).show(ui, |ui| {
+            for name in names {
+                if ui.selectable_label(current.as_str() == name, name).clicked() && current.as_str() != name {
+                    *current = name.to_string();
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+fn draw_angle_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Angle kind")).weak());
+    let mut kind = st.angle_kind;
+    let labels: Vec<(AngleKind, &str)> =
+        vec![(AngleKind::Equal, crate::i18n::t("Equal angle")), (AngleKind::Unequal, crate::i18n::t("Unequal angle"))];
+    if kind_selector(ui, &mut kind, &labels) {
+        st.angle_kind = kind;
+        st.normalize_angle();
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(crate::i18n::t("Section")).weak());
+    let names = angle_names(Some(st.angle_kind));
+    if section_name_combo(ui, "ks_parts_angle_name", "ks_parts_angle_list", &mut st.angle_name, names) {
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
+fn draw_channel_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Section")).weak());
+    if section_name_combo(ui, "ks_parts_channel_name", "ks_parts_channel_list", &mut st.channel_name, channel_names()) {
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
+fn draw_flatbar_inputs(ui: &mut egui::Ui, st: &mut State) {
+    if ui
+        .checkbox(&mut st.flatbar_custom, crate::i18n::t("Custom size (width · thickness)"))
+        .on_hover_text(crate::i18n::t("Enter width b and thickness t directly instead of picking a table size"))
+        .changed()
+    {
+        st.error = None;
+    }
+    if st.flatbar_custom {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Width b (mm)")).weak());
+                if ui.add(egui::DragValue::new(&mut st.flatbar_b).speed(1.0).range(0.1..=500.0).max_decimals(2)).changed() {
+                    st.error = None;
+                }
+            });
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Thickness t (mm)")).weak());
+                if ui.add(egui::DragValue::new(&mut st.flatbar_t).speed(0.5).range(0.1..=100.0).max_decimals(2)).changed() {
+                    st.error = None;
+                }
+            });
+        });
+    } else {
+        ui.label(RichText::new(crate::i18n::t("Section")).weak());
+        if section_name_combo(ui, "ks_parts_flatbar_name", "ks_parts_flatbar_list", &mut st.flatbar_name, flatbar_names()) {
+            st.reset_view();
+            st.error = None;
+        }
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
+fn draw_tube_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Tube kind")).weak());
+    let mut kind = st.tube_kind;
+    let labels: Vec<(TubeKind, &str)> =
+        vec![(TubeKind::Square, crate::i18n::t("Square tube")), (TubeKind::Rectangular, crate::i18n::t("Rectangular tube"))];
+    if kind_selector(ui, &mut kind, &labels) {
+        st.tube_kind = kind;
+        st.normalize_tube();
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(crate::i18n::t("Section")).weak());
+    let names = tube_names(Some(st.tube_kind));
+    if section_name_combo(ui, "ks_parts_tube_name", "ks_parts_tube_list", &mut st.tube_name, names) {
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
 fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
     match st.category {
         Category::Fastener => draw_fastener_inputs(ui, st),
         Category::HBeam => draw_hbeam_inputs(ui, st),
+        Category::Angle => draw_angle_inputs(ui, st),
+        Category::Channel => draw_channel_inputs(ui, st),
+        Category::FlatBar => draw_flatbar_inputs(ui, st),
+        Category::Tube => draw_tube_inputs(ui, st),
     }
     ui.add_space(4.0);
     ui.label(RichText::new(crate::i18n::t("Drawing elements (default: clean part only)")).weak());
@@ -732,6 +1044,14 @@ fn verdict_lines(p: &Preview) -> Vec<String> {
             }
         }
         Preview::HBeam(r) => {
+            if let Some(s) = r.summary.get(2) {
+                lines.push(s.clone());
+            }
+            if let Some(s) = r.summary.get(3) {
+                lines.push(s.clone());
+            }
+        }
+        Preview::Section(r) => {
             if let Some(s) = r.summary.get(2) {
                 lines.push(s.clone());
             }
@@ -847,6 +1167,7 @@ fn draw_preview_section(ui: &mut egui::Ui, st: &mut State, computed: &Result<Pre
             }
         }
         Ok(Preview::HBeam(_)) => crate::i18n::t(view_key_beam(st.beam_view)),
+        Ok(Preview::Section(_)) => crate::i18n::t(view_key_beam(st.beam_view)),
         Err(_) => "",
     };
     ui.label(RichText::new(format!("{} ({})", crate::i18n::t("Live preview"), tag)).weak());

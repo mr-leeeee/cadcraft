@@ -1623,3 +1623,17 @@ menu	Util	유틸
 	Click points in the drawing to place 1:1 blocks; Esc ends the placement	도면 위를 클릭할 때마다 1:1로 배치합니다 · Esc로 종료
 	Rotate 90°	회전 90°
 	Rotate the inserted block by 90° counter-clockwise (current {deg}°)	삽입 방향을 90°씩 반시계 방향으로 회전합니다 (현재 {deg}°)
+	KS part angle	L형강
+	KS part channel	ㄷ형강
+	KS part flat bar	평철
+	KS part tube	각관
+	Angle kind	L형강 종류
+	Equal angle	등변
+	Unequal angle	부등변
+	Tube kind	각관 종류
+	Square tube	정사각
+	Rectangular tube	직사각
+	Custom size (width · thickness)	사용자 치수 (폭·두께 직접 입력)
+	Enter width b and thickness t directly instead of picking a table size	표의 호칭 대신 폭 b와 두께 t를 직접 입력합니다
+	Width b (mm)	폭 b (mm)
+	Thickness t (mm)	두께 t (mm)

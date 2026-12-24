@@ -1650,3 +1650,17 @@ menu	Util	实用工具
 	Click points in the drawing to place 1:1 blocks; Esc ends the placement	在图纸上逐点单击即可 1:1 放置 · Esc 结束
 	Rotate 90°	旋转 90°
 	Rotate the inserted block by 90° counter-clockwise (current {deg}°)	将插入方向逆时针旋转 90°（当前 {deg}°）
+	KS part angle	L型钢
+	KS part channel	槽钢
+	KS part flat bar	扁钢
+	KS part tube	方矩管
+	Angle kind	角钢种类
+	Equal angle	等边
+	Unequal angle	不等边
+	Tube kind	管材种类
+	Square tube	正方形
+	Rectangular tube	矩形
+	Custom size (width · thickness)	自定义尺寸 (宽·厚)
+	Enter width b and thickness t directly instead of picking a table size	不选规格表尺寸，直接输入宽度 b 与厚度 t
+	Width b (mm)	宽度 b (mm)
+	Thickness t (mm)	厚度 t (mm)

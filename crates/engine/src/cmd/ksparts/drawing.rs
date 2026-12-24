@@ -17,7 +17,10 @@ use std::f64::consts::PI;
 use cadcraft_geom::Vec2;
 
 use super::super::sheetmetal::{Bounds2, format_number, text_width};
-use super::{BeamView, DrawOptions, FastenerResult, FastenerView, HBeam, HBeamResult, KsCheck, PartKind, SetParts, Verdict};
+use super::{
+    AngleSection, BeamView, ChannelSection, DrawOptions, FastenerResult, FastenerView, FlatBarSection, HBeam, HBeamResult, KsCheck, PartKind,
+    SectionProfile, SectionResult, SetParts, TubeSection, Verdict,
+};
 
 /// A text placed on a KSPARTS drawing (baseline-left anchor, height in mm, CCW rotation).
 #[derive(Clone, Debug, PartialEq)]
@@ -1000,4 +1003,297 @@ fn hbeam_elevation(g: &mut Draw, b: &HBeam, lx0: f64, y: f64, length: f64, th: f
         g.dashed(Layer::Center, Vec2::new(lx0 - 1.5 * th, 0.0), Vec2::new(lx1 + 1.5 * th, 0.0), 5.0 * th, 1.2 * th);
     }
     g.dim_h(lx0, lx1, -y - 1.9 * th, -y, -y, &format!("L={}", fmt(length)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steel sections (L형강 · ㄷ형강 · 평철 · 각관 — 2차 패치)
+// ---------------------------------------------------------------------------------------------
+
+/// Text height shared by the four steel-section drawings (same scale rule as the H-beam).
+fn section_th(res: &SectionResult) -> f64 {
+    (res.profile.width().max(res.profile.height()) / 26.0).clamp(2.5, 14.0)
+}
+
+/// Build the 1:1 drawing of a steel section (section, length elevation or both).
+pub(super) fn build_section(res: &SectionResult) -> KsDrawing {
+    let th = section_th(res);
+    let mut g = Draw::new(th, res.options);
+    match &res.profile {
+        SectionProfile::Angle(a) => build_angle(&mut g, res, a, th),
+        SectionProfile::Channel(c) => build_channel(&mut g, res, c, th),
+        SectionProfile::FlatBar(f) => build_flatbar(&mut g, res, f, th),
+        SectionProfile::Tube(t) => build_tube(&mut g, res, t, th),
+    }
+    let mut lines = vec![res.title.clone()];
+    lines.extend(res.summary.iter().skip(1).cloned());
+    title_block(&mut g, &lines);
+    g.finish()
+}
+
+/// Red crosshair centre lines through the section's bounding-box centre, slightly past it.
+fn section_center_cross(g: &mut Draw, hw: f64, hh: f64, th: f64) {
+    if g.opts.include_center {
+        let (dash, gap) = (5.0 * th, 1.2 * th);
+        g.dashed(Layer::Center, Vec2::new(-hw - 1.5 * th, 0.0), Vec2::new(hw + 1.5 * th, 0.0), dash, gap);
+        g.dashed(Layer::Center, Vec2::new(0.0, -hh - 1.5 * th), Vec2::new(0.0, hh + 1.5 * th), dash, gap);
+    }
+}
+
+/// Length elevation box `L × 2·hh` at `lx0 .. lx0 + L`, with optional hidden lines at `inner` y and an `L` dimension below.
+fn section_elevation_box(g: &mut Draw, lx0: f64, hh: f64, length: f64, th: f64, inner: &[f64]) {
+    let lx1 = lx0 + length;
+    g.rect(Layer::Outline, lx0, -hh, lx1, hh);
+    for &y in inner {
+        g.dashed(Layer::Thin, Vec2::new(lx0, y), Vec2::new(lx1, y), 3.0 * th, 1.2 * th);
+    }
+    if g.opts.include_center {
+        g.dashed(Layer::Center, Vec2::new(lx0 - 1.5 * th, 0.0), Vec2::new(lx1 + 1.5 * th, 0.0), 5.0 * th, 1.2 * th);
+    }
+    g.dim_h(lx0, lx1, -hh - 1.9 * th, -hh, -hh, &format!("L={}", fmt(length)));
+}
+
+// ---- L형강 (angles) -------------------------------------------------------------------------
+
+/// L section: corner at the lower left, legs along +x (`A`) and +y (`B`), root fillet `r1`, toe fillets `r2`,
+/// centred on the origin. Closed outer contour in one polyline.
+fn angle_section(g: &mut Draw, a: &AngleSection, th: f64) {
+    let (al, bl, t, r1, r2) = (a.a, a.b, a.t, a.r1, a.r2);
+    let (hw, hh) = (al / 2.0, bl / 2.0);
+    let p = |x: f64, y: f64| Vec2::new(x - hw, y - hh);
+    let mut pts: Vec<Vec2> = Vec::new();
+    pts.push(p(0.0, 0.0));
+    pts.push(p(al, 0.0));
+    // Horizontal leg tip fillet r2 (tip face x=A → inner face y=t).
+    pts.extend(arc_pts(p(al - r2, t - r2), r2, 0.0, 90.0, 8));
+    // Inner corner root fillet r1 (inner horizontal face → inner vertical face).
+    pts.extend(arc_pts(p(t + r1, t + r1), r1, 270.0, 180.0, 10));
+    // Vertical leg tip fillet r2 (inner face x=t → tip face y=B).
+    pts.extend(arc_pts(p(t - r2, bl - r2), r2, 0.0, 90.0, 8));
+    pts.push(p(0.0, bl));
+    g.closed(Layer::Outline, &pts);
+    section_center_cross(g, hw, hh, th);
+}
+
+fn angle_dims(g: &mut Draw, a: &AngleSection, th: f64) {
+    let (al, bl, t, r1, r2) = (a.a, a.b, a.t, a.r1, a.r2);
+    let (hw, hh) = (al / 2.0, bl / 2.0);
+    let p = |x: f64, y: f64| Vec2::new(x - hw, y - hh);
+    g.dim_h(-hw, hw, -hh - 1.9 * th, -hh, -hh, &format!("A={}", fmt(al)));
+    g.dim_v(-hh, hh, -hw - 1.9 * th, -hw, -hw, &format!("B={}", fmt(bl)));
+    g.dim_v(-hh, -hh + t, hw + 1.9 * th, hw, hw, &format!("t={}", fmt(t)));
+    // Root fillet leader inside the open corner, up-right.
+    let c_r = p(t + r1, t + r1);
+    let a1 = 135.0_f64.to_radians();
+    let from_r1 = Vec2::new(c_r.x + r1 * a1.cos(), c_r.y + r1 * a1.sin());
+    let elbow_r1 = Vec2::new(from_r1.x + 2.0 * th, from_r1.y + 1.0 * th);
+    g.leader(from_r1, elbow_r1, &format!("r1={}", fmt(r1)));
+    // Toe fillet leader under the horizontal leg, left of the t dimension.
+    let c_h = p(al - r2, t - r2);
+    let a2 = 45.0_f64.to_radians();
+    let from_r2 = Vec2::new(c_h.x + r2 * a2.cos(), c_h.y + r2 * a2.sin());
+    let elbow_r2 = Vec2::new(from_r2.x - 2.4 * th, -hh - 0.15 * th);
+    g.leader(from_r2, elbow_r2, &format!("r2={}", fmt(r2)));
+}
+
+fn build_angle(g: &mut Draw, res: &SectionResult, a: &AngleSection, th: f64) {
+    let (hw, hh) = (a.a / 2.0, a.b / 2.0);
+    match res.view {
+        BeamView::Section => {
+            angle_section(g, a, th);
+            angle_dims(g, a, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, hh, res.length, th, &[-hh + a.t]);
+            g.dim_v(-hh, hh, -1.9 * th, 0.0, 0.0, &format!("B={}", fmt(a.b)));
+        }
+        BeamView::Both => {
+            angle_section(g, a, th);
+            angle_dims(g, a, th);
+            section_elevation_box(g, hw + 4.2 * th, hh, res.length, th, &[-hh + a.t]);
+        }
+    }
+}
+
+// ---- ㄷ형강 (channels) ----------------------------------------------------------------------
+
+/// Channel contour (web on the left, flanges to the right), centred on the origin.
+/// The inner flange face slopes 5° (`slope_pct` = 8.749%): thickness `t2` sits at `(B − t1)/2` from the
+/// inner web face, thicker at the root and thinner at the toe. Root fillets `r1`, toe fillets `r2`.
+fn channel_contour(c: &ChannelSection) -> Vec<Vec2> {
+    let (h, b, t1, t2, r1, r2) = (c.h, c.b, c.t1, c.t2, c.r1, c.r2);
+    let s = c.slope_pct / 100.0;
+    let q = (1.0 + s * s).sqrt();
+    let xc = 0.5 * (t1 + b);
+    let y_in = |x: f64| h - (t2 + s * (xc - x));
+    let p = |x: f64, y: f64| Vec2::new(x - b / 2.0, y - h / 2.0);
+    let my = |y: f64| h - y;
+    let c1x = t1 + r1;
+    let c1y = y_in(c1x) - r1 * q;
+    let c2x = b - r2;
+    let c2y = y_in(c2x) + r2 * q;
+    let mut pts: Vec<Vec2> = Vec::new();
+    pts.push(p(0.0, h));
+    pts.push(p(b, h));
+    // Top tip fillet: tip face (0°) → sloped inner face (−85°).
+    pts.extend(arc_pts(p(c2x, c2y), r2, 0.0, -85.0, 10));
+    // Top root fillet: sloped inner face (95°) → inner web face (180°).
+    pts.extend(arc_pts(p(c1x, c1y), r1, 95.0, 180.0, 10));
+    // Bottom root fillet: inner web face (180°) → bottom sloped inner face (265°).
+    pts.extend(arc_pts(p(c1x, my(c1y)), r1, 180.0, 265.0, 10));
+    // Bottom tip fillet: bottom sloped inner face (85°) → tip face (0°).
+    pts.extend(arc_pts(p(c2x, my(c2y)), r2, 85.0, 0.0, 10));
+    pts.push(p(b, 0.0));
+    pts.push(p(0.0, 0.0));
+    pts
+}
+
+fn channel_section(g: &mut Draw, c: &ChannelSection, th: f64) {
+    g.closed(Layer::Outline, &channel_contour(c));
+    section_center_cross(g, c.b / 2.0, c.h / 2.0, th);
+}
+
+fn channel_dims(g: &mut Draw, c: &ChannelSection, th: f64) {
+    let (h, b, t1, t2, r1, r2) = (c.h, c.b, c.t1, c.t2, c.r1, c.r2);
+    let s = c.slope_pct / 100.0;
+    let q = (1.0 + s * s).sqrt();
+    let (hw, hh) = (b / 2.0, h / 2.0);
+    let xc = 0.5 * (t1 + b);
+    let y_in = |x: f64| h - (t2 + s * (xc - x));
+    let p = |x: f64, y: f64| Vec2::new(x - hw, y - hh);
+    g.dim_v(-hh, hh, -hw - 1.9 * th, -hw, -hw, &format!("H={}", fmt(h)));
+    g.dim_h(-hw, hw, -hh - 1.9 * th, -hh, -hh, &format!("B={}", fmt(b)));
+    g.dim_h(-hw, -hw + t1, hh + 1.9 * th, hh, hh, &format!("t1={}", fmt(t1)));
+    // r1: inside the cavity at the top root fillet.
+    let c1x = t1 + r1;
+    let c1y = y_in(c1x) - r1 * q;
+    let a1 = 135.0_f64.to_radians();
+    let from_r1 = p(c1x + r1 * a1.cos(), c1y + r1 * a1.sin());
+    let elbow_r1 = Vec2::new(from_r1.x + 1.0 * th, from_r1.y - 2.3 * th);
+    g.leader(from_r1, elbow_r1, &format!("r1={}", fmt(r1)));
+    // t2: leader to the top flange at mid span, where the thickness is t2 by definition.
+    let from_t2 = p(xc, y_in(xc));
+    let elbow_t2 = Vec2::new(from_t2.x + 1.5 * th, from_t2.y - 2.2 * th);
+    g.leader(from_t2, elbow_t2, &format!("t2={}", fmt(t2)));
+    // r2: inside the cavity at the top flange toe fillet.
+    let c2x = b - r2;
+    let c2y = y_in(c2x) + r2 * q;
+    let a2 = -42.5_f64.to_radians();
+    let from_r2 = p(c2x + r2 * a2.cos(), c2y + r2 * a2.sin());
+    let elbow_r2 = Vec2::new(from_r2.x - 3.0 * th, from_r2.y - 1.8 * th);
+    g.leader(from_r2, elbow_r2, &format!("r2={}", fmt(r2)));
+}
+
+fn build_channel(g: &mut Draw, res: &SectionResult, c: &ChannelSection, th: f64) {
+    let (hw, hh) = (c.b / 2.0, c.h / 2.0);
+    let inner = [hh - c.t2, -hh + c.t2];
+    match res.view {
+        BeamView::Section => {
+            channel_section(g, c, th);
+            channel_dims(g, c, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, hh, res.length, th, &inner);
+            g.dim_v(-hh, hh, -1.9 * th, 0.0, 0.0, &format!("H={}", fmt(c.h)));
+        }
+        BeamView::Both => {
+            channel_section(g, c, th);
+            channel_dims(g, c, th);
+            section_elevation_box(g, hw + 4.2 * th, hh, res.length, th, &inner);
+        }
+    }
+}
+
+// ---- 평철 (flat bars) -----------------------------------------------------------------------
+
+fn flatbar_section(g: &mut Draw, f: &FlatBarSection, th: f64) {
+    let (hw, hh) = (f.b / 2.0, f.t / 2.0);
+    g.rect(Layer::Outline, -hw, -hh, hw, hh);
+    section_center_cross(g, hw, hh, th);
+}
+
+fn flatbar_dims(g: &mut Draw, f: &FlatBarSection, th: f64) {
+    let (hw, hh) = (f.b / 2.0, f.t / 2.0);
+    g.dim_h(-hw, hw, -hh - 1.9 * th, -hh, -hh, &format!("b={}", fmt(f.b)));
+    g.dim_v(-hh, hh, hw + 1.9 * th, hw, hw, &format!("t={}", fmt(f.t)));
+}
+
+fn build_flatbar(g: &mut Draw, res: &SectionResult, f: &FlatBarSection, th: f64) {
+    let (hw, hh) = (f.b / 2.0, f.t / 2.0);
+    match res.view {
+        BeamView::Section => {
+            flatbar_section(g, f, th);
+            flatbar_dims(g, f, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, hh, res.length, th, &[]);
+            g.dim_v(-hh, hh, -1.9 * th, 0.0, 0.0, &format!("t={}", fmt(f.t)));
+        }
+        BeamView::Both => {
+            flatbar_section(g, f, th);
+            flatbar_dims(g, f, th);
+            section_elevation_box(g, hw + 4.2 * th, hh, res.length, th, &[]);
+        }
+    }
+}
+
+// ---- 각관 (hollow structural sections) ------------------------------------------------------
+
+/// Closed rounded-rectangle contour centred on the origin: corner arcs 0→90 (TR), 90→180 (TL),
+/// 180→270 (BL), 270→360 (BR); the closing segment is the right wall.
+fn rounded_rect_contour(hw: f64, hh: f64, r: f64) -> Vec<Vec2> {
+    let r = r.min(hw).min(hh).max(0.0);
+    if r <= 1e-9 {
+        return vec![Vec2::new(hw, hh), Vec2::new(-hw, hh), Vec2::new(-hw, -hh), Vec2::new(hw, -hh)];
+    }
+    let mut pts = Vec::new();
+    pts.extend(arc_pts(Vec2::new(hw - r, hh - r), r, 0.0, 90.0, 8));
+    pts.extend(arc_pts(Vec2::new(-hw + r, hh - r), r, 90.0, 180.0, 8));
+    pts.extend(arc_pts(Vec2::new(-hw + r, -hh + r), r, 180.0, 270.0, 8));
+    pts.extend(arc_pts(Vec2::new(hw - r, -hh + r), r, 270.0, 360.0, 8));
+    pts
+}
+
+fn tube_section(g: &mut Draw, t: &TubeSection, th: f64) {
+    let (hw, hh) = (t.b / 2.0, t.h / 2.0);
+    g.closed(Layer::Outline, &rounded_rect_contour(hw, hh, t.r_out));
+    let (ihw, ihh) = (hw - t.t, hh - t.t);
+    if ihw > 0.0 && ihh > 0.0 {
+        g.closed(Layer::Outline, &rounded_rect_contour(ihw, ihh, t.r_in));
+    }
+    section_center_cross(g, hw, hh, th);
+}
+
+fn tube_dims(g: &mut Draw, t: &TubeSection, th: f64) {
+    let (hw, hh) = (t.b / 2.0, t.h / 2.0);
+    g.dim_v(-hh, hh, -hw - 1.9 * th, -hw, -hw, &format!("H={}", fmt(t.h)));
+    g.dim_h(-hw, hw, -hh - 1.9 * th, -hh, -hh, &format!("B={}", fmt(t.b)));
+    // Wall thickness leader from the middle of the top wall.
+    let from_t = Vec2::new(0.0, hh - t.t / 2.0);
+    let elbow_t = Vec2::new(from_t.x + 2.2 * th, hh + 2.2 * th);
+    g.leader(from_t, elbow_t, &format!("t={}", fmt(t.t)));
+    // Outer corner radius leader from the top-right corner arc at 45°.
+    let a = 45.0_f64.to_radians();
+    let from_r = Vec2::new((hw - t.r_out) + t.r_out * a.cos(), (hh - t.r_out) + t.r_out * a.sin());
+    let elbow_r = Vec2::new(from_r.x + 2.4 * th, from_r.y + 2.0 * th);
+    g.leader(from_r, elbow_r, &format!("R={}", fmt(t.r_out)));
+}
+
+fn build_tube(g: &mut Draw, res: &SectionResult, t: &TubeSection, th: f64) {
+    let (hw, hh) = (t.b / 2.0, t.h / 2.0);
+    let inner = [hh - t.t, -hh + t.t];
+    match res.view {
+        BeamView::Section => {
+            tube_section(g, t, th);
+            tube_dims(g, t, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, hh, res.length, th, &inner);
+            g.dim_v(-hh, hh, -1.9 * th, 0.0, 0.0, &format!("H={}", fmt(t.h)));
+        }
+        BeamView::Both => {
+            tube_section(g, t, th);
+            tube_dims(g, t, th);
+            section_elevation_box(g, hw + 4.2 * th, hh, res.length, th, &inner);
+        }
+    }
 }
