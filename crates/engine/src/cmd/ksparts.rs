@@ -23,8 +23,14 @@
 //! - BOM(`bom.rs`, 명령 `ksbom`): 도면의 KS `INSERT` 를 스캔해 `(KS_STD, PART_NAME, SPEC, LENGTH, MATERIAL)` 로
 //!   집계하고, 도면에 BOM 표를 삽입하거나 UTF-8 BOM CSV 를 내보낸다(홀·탭 블록은 제외).
 //!
+//!
+//! 4차 패치(v4) 범위 — KS 기계요소 4종(`mech.rs` · `drawing_mech.rs`, `data/README.md`):
+//! - O링 & 홈(KS B 2805 / KS B 2799 P·G 시리즈 36종), 깊은 홈 볼 베어링(KS B 2023 60/62/63 계열 33종),
+//!   평행 키·키홈(KS B 1311 26종), 리테이닝 링·스냅링(KS B 1336 C형 축용/구멍용 28종).
+//! - 기존 `BLOCK`/`ATTRIB` 8개 · `ksbom` 집계(`CATEGORY` = `기계요소`) · 팔레트/툴바 `기계요소 v` 메뉴를 그대로 씁니다.
+//!
 //! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`], [`compute_section`],
-//! [`compute_special`], [`compute_hole`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
+//! [`compute_special`], [`compute_hole`], [`compute_mech`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
 //! 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
 //! 공동 작업 표기: @mr-leeeee · 딱지 (Pickle AI).
 
@@ -68,6 +74,13 @@ mod holes;
 pub use holes::{
     HoleFit, HoleInput, HoleKind, HoleResult, HoleRow, HoleView, PipeThread, SlotLength, compute_hole, default_hole_thickness, default_tap_depth,
     find_hole, hole_rows, hole_sizes, normalize_hole_size,
+};
+mod drawing_mech;
+mod mech;
+pub use mech::{
+    BEARING_TSV, Bearing, KEY_LENGTHS, KEY_TSV, KeyWay, MechInput, MechKind, MechResult, MechView, ORING_TSV, ORing, ORingService, SNAPRING_TSV,
+    SnapRing, SnapRingType, bearings, compute_mech, default_key_length, default_mech_size, default_snapring_size, find_bearing, find_key, find_oring,
+    find_snapring, keyways, mech_mass, mech_sizes, normalize_mech_size, orings, parse_mech_params, snapring_sizes, snaprings,
 };
 
 /// 외형선 레이어(흰색, 연속선).
@@ -1450,6 +1463,42 @@ fn special_attribs(res: &SpecialResult, material: &str) -> KsAttribs {
     attrs8(p.kind.standard(), "체결류", p.kind.label(), &spec, &len, material, unit_mass, res.mass_kg)
 }
 
+fn mech_attribs(res: &MechResult, material: &str) -> KsAttribs {
+    let kind = res.input.kind;
+    let (part_name, spec, length, unit_mass) = match kind {
+        MechKind::ORing => {
+            let r = res.oring.as_ref();
+            let (series, d1, cs) = r.map(|r| (r.series.as_str(), r.d1, r.cs)).unwrap_or(("P", 0.0, 0.0));
+            (
+                format!("O링 {} ({})", series, res.input.service.label()),
+                format!("{} (ID {}×CS {})", res.input.size, fmt_len(d1), fmt_len(cs)),
+                "0".to_string(),
+                res.mass_kg,
+            )
+        }
+        MechKind::Bearing => {
+            let b = res.bearing.as_ref();
+            let (d, od, w) = b.map(|b| (b.d, b.od, b.b)).unwrap_or((0.0, 0.0, 0.0));
+            ("깊은 홈 볼 베어링".to_string(), format!("{} ({}×{}×{})", res.input.size, fmt_len(d), fmt_len(od), fmt_len(w)), fmt_len(w), res.mass_kg)
+        }
+        MechKind::Key => {
+            let k = res.keyway.as_ref();
+            let range = k.map(|k| format!("축 Ø{}~{}", fmt_len(k.d_min), fmt_len(k.d_max))).unwrap_or_default();
+            ("평행 키".to_string(), format!("{}×{} ({})", res.input.size, fmt_len(res.length), range), fmt_len(res.length), res.mass_kg)
+        }
+        MechKind::SnapRing => {
+            let s = res.snapring.as_ref();
+            let t = s.map(|s| s.t).unwrap_or(0.0);
+            let label = match res.input.ring_type {
+                SnapRingType::Shaft => "리테이닝 링 (축용)",
+                SnapRingType::Bore => "리테이닝 링 (구멍용)",
+            };
+            (label.to_string(), res.input.size.clone(), fmt_len(t), res.mass_kg)
+        }
+    };
+    attrs8(kind.standard(), "기계요소", &part_name, &spec, &length, material, unit_mass, res.mass_kg)
+}
+
 fn hole_attribs(res: &HoleResult, material: &str) -> KsAttribs {
     let r = &res.row;
     let spec = match res.input.kind {
@@ -1481,6 +1530,8 @@ fn prepare(p: &Value) -> std::result::Result<Prepared, String> {
                 "special".into()
             } else if HoleKind::from_key(kind).is_some() {
                 "hole".into()
+            } else if MechKind::from_key(kind).is_some() {
+                "mech".into()
             } else {
                 "fastener".into()
             }
@@ -1523,6 +1574,13 @@ fn prepare(p: &Value) -> std::result::Result<Prepared, String> {
             let info = specials::special_json(&res, &[]);
             Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
         }
+        "mech" | "기계요소" | "기계" | "mechanical" | "mechparts" => {
+            let inp = parse_mech_params(p)?;
+            let res = compute_mech(&inp)?;
+            let attribs = mech_attribs(&res, &material);
+            let info = mech::mech_json(&res, &[]);
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
+        }
         "hole" | "홀" | "탭" | "홀·탭" | "홀탭" | "holetap" => {
             let inp = holes::parse_hole_params(p)?;
             let res = compute_hole(&inp)?;
@@ -1530,7 +1588,7 @@ fn prepare(p: &Value) -> std::result::Result<Prepared, String> {
             let info = holes::hole_json(&res, &[]);
             Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
         }
-        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam, angle, channel, flatbar, tube, pipe, roundbar, special, hole")),
+        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam, angle, channel, flatbar, tube, pipe, roundbar, special, hole, mech")),
     }
 }
 

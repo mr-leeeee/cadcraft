@@ -15,11 +15,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
     self, AngleKind, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, HoleFit, HoleInput, HoleKind, HoleView, InsertMode,
-    KsCheck, KsDrawing, PartKind, PipeKind, PipeThread, RoundBarKind, SectionCategory, SectionInput, Series, SlotLength, SpecialInput, SpecialKind,
-    TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length, default_channel_name, default_flatbar_name,
-    default_hole_thickness, default_pipe_name, default_roundbar_name, default_special_length, default_tap_depth, default_tube_name, find_fastener,
-    find_hole, find_special, flatbar_names, hbeam_names, hole_sizes, min_set_length, pipe_names, roundbar_names, set_missing, sizes_of,
-    special_sizes, tube_names,
+    KsCheck, KsDrawing, MechKind, MechView, ORingService, PartKind, PipeKind, PipeThread, RoundBarKind, SectionCategory, SectionInput, Series,
+    SlotLength, SnapRingType, SpecialInput, SpecialKind, TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length,
+    default_channel_name, default_flatbar_name, default_hole_thickness, default_key_length, default_mech_size, default_pipe_name,
+    default_roundbar_name, default_snapring_size, default_special_length, default_tap_depth, default_tube_name, find_fastener, find_hole, find_key,
+    find_special, flatbar_names, hbeam_names, hole_sizes, mech_sizes, min_set_length, pipe_names, roundbar_names, set_missing, sizes_of,
+    snapring_sizes, special_sizes, tube_names,
 };
 use cadcraft_geom::Vec2;
 use egui::{Color32, RichText, Stroke, vec2};
@@ -97,6 +98,14 @@ pub(crate) enum PartButton {
     HoleThrough,
     /// 장공 (Slot).
     HoleSlot,
+    /// O링 & 홈 (KS B 2805 / KS B 2799).
+    ORing,
+    /// 깊은 홈 볼 베어링 (KS B 2023).
+    Bearing,
+    /// 평행 키 · 키홈 (KS B 1311).
+    ParallelKey,
+    /// 리테이닝 링 / 스냅링 (KS B 1336).
+    SnapRing,
 }
 
 /// Toolbar category menu of a part button.
@@ -108,12 +117,14 @@ pub(crate) enum PartGroup {
     Steel,
     /// `홀·탭 v`.
     Hole,
+    /// `기계요소 v`.
+    Mech,
 }
 
 impl PartButton {
-    /// Every part button: `체결류` 14 + `형강` 8 + `홀·탭` 6 (tests iterate them; the toolbar uses the three menus).
+    /// Every part button: `체결류` 14 + `형강` 8 + `홀·탭` 6 + `기계요소` 4 (tests iterate them; the toolbar uses the four menus).
     #[cfg(test)]
-    pub(crate) const ALL: [PartButton; 28] = [
+    pub(crate) const ALL: [PartButton; 32] = [
         PartButton::Bolt,
         PartButton::Nut,
         PartButton::PlainWasher,
@@ -142,6 +153,10 @@ impl PartButton {
         PartButton::HoleCSink,
         PartButton::HoleThrough,
         PartButton::HoleSlot,
+        PartButton::ORing,
+        PartButton::Bearing,
+        PartButton::ParallelKey,
+        PartButton::SnapRing,
     ];
 
     /// Buttons of the `체결류 v` menu, in menu order.
@@ -178,6 +193,9 @@ impl PartButton {
     pub(crate) const HOLE_MENU: [PartButton; 6] =
         [PartButton::HoleMTap, PartButton::HolePipeTap, PartButton::HoleCBore, PartButton::HoleCSink, PartButton::HoleThrough, PartButton::HoleSlot];
 
+    /// Buttons of the `기계요소 v` menu, in menu order.
+    pub(crate) const MECH_MENU: [PartButton; 4] = [PartButton::ORing, PartButton::Bearing, PartButton::ParallelKey, PartButton::SnapRing];
+
     /// Category menu this button lives in.
     pub(crate) fn group(self) -> PartGroup {
         match self {
@@ -201,6 +219,7 @@ impl PartButton {
             | PartButton::HoleCSink
             | PartButton::HoleThrough
             | PartButton::HoleSlot => PartGroup::Hole,
+            PartButton::ORing | PartButton::Bearing | PartButton::ParallelKey | PartButton::SnapRing => PartGroup::Mech,
         }
     }
 
@@ -237,6 +256,10 @@ impl PartButton {
             PartButton::HoleCSink => "KS part countersink",
             PartButton::HoleThrough => "KS part through hole",
             PartButton::HoleSlot => "KS part slot",
+            PartButton::ORing => "KS part O-ring",
+            PartButton::Bearing => "KS part bearing",
+            PartButton::ParallelKey => "KS part parallel key",
+            PartButton::SnapRing => "KS part snap ring",
         }
     }
 
@@ -317,6 +340,26 @@ impl PartButton {
                 };
                 st.normalize_hole();
             }
+            PartButton::ORing | PartButton::Bearing | PartButton::ParallelKey | PartButton::SnapRing => {
+                st.category = Category::Mech;
+                st.mech_kind = match self {
+                    PartButton::ORing => MechKind::ORing,
+                    PartButton::Bearing => MechKind::Bearing,
+                    PartButton::ParallelKey => MechKind::Key,
+                    _ => MechKind::SnapRing,
+                };
+                st.mech_size = match st.mech_kind {
+                    MechKind::SnapRing => default_snapring_size(st.mech_ring_type).to_string(),
+                    _ => default_mech_size(st.mech_kind).to_string(),
+                };
+                st.material = match st.mech_kind {
+                    MechKind::ORing => "NBR".to_string(),
+                    MechKind::Bearing => "SUJ2".to_string(),
+                    MechKind::Key => "S45C".to_string(),
+                    MechKind::SnapRing => "SK5".to_string(),
+                };
+                st.normalize_mech();
+            }
         }
         st.reset_view();
     }
@@ -363,6 +406,12 @@ pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
             HoleKind::Through => PartButton::HoleThrough,
             HoleKind::Slot => PartButton::HoleSlot,
         },
+        Category::Mech => match st.mech_kind {
+            MechKind::ORing => PartButton::ORing,
+            MechKind::Bearing => PartButton::Bearing,
+            MechKind::Key => PartButton::ParallelKey,
+            MechKind::SnapRing => PartButton::SnapRing,
+        },
     })
 }
 
@@ -393,6 +442,8 @@ enum Category {
     RoundBar,
     /// 홀·탭 (M탭, PT/PF탭, C'Bore, C'Sink, 관통홀, 장공).
     Hole,
+    /// KS 기계요소 (O링·홈, 깊은 홈 볼 베어링, 평행 키·키홈, 리테이닝 링).
+    Mech,
 }
 
 /// The computed preview of the current state.
@@ -402,6 +453,7 @@ enum Preview {
     Section(Box<ksparts::SectionResult>),
     Special(Box<ksparts::SpecialResult>),
     Hole(Box<ksparts::HoleResult>),
+    Mech(Box<ksparts::MechResult>),
 }
 
 #[derive(Clone)]
@@ -443,6 +495,12 @@ struct State {
     hole_depth: f64,
     hole_fit: HoleFit,
     hole_slot_len: SlotLength,
+    mech_kind: MechKind,
+    mech_size: String,
+    mech_ring_type: SnapRingType,
+    mech_service: ORingService,
+    mech_length: f64,
+    mech_view: MechView,
     view: FastenerView,
     beam_view: BeamView,
     include_center: bool,
@@ -505,6 +563,12 @@ impl State {
             hole_depth: 20.0,
             hole_fit: HoleFit::Medium,
             hole_slot_len: SlotLength::Short,
+            mech_kind: MechKind::ORing,
+            mech_size: default_mech_size(MechKind::ORing).to_string(),
+            mech_ring_type: SnapRingType::Shaft,
+            mech_service: ORingService::Static,
+            mech_length: 0.0,
+            mech_view: MechView::Section,
             view: FastenerView::Front,
             beam_view: BeamView::Section,
             include_center: true,
@@ -594,6 +658,24 @@ impl State {
                         m.insert("slotLen".into(), json!(self.hole_slot_len.key()));
                     }
                     HoleKind::Counterbore | HoleKind::Countersink => {}
+                }
+                common(&mut m);
+                Value::Object(m)
+            }
+            Category::Mech => {
+                let mut m = serde_json::Map::new();
+                m.insert("category".into(), json!("mech"));
+                m.insert("kind".into(), json!(self.mech_kind.key()));
+                m.insert("size".into(), json!(self.mech_size));
+                m.insert("view".into(), json!(self.mech_view.key()));
+                if self.mech_kind == MechKind::ORing {
+                    m.insert("service".into(), json!(self.mech_service.key()));
+                }
+                if self.mech_kind == MechKind::SnapRing {
+                    m.insert("ringType".into(), json!(self.mech_ring_type.key()));
+                }
+                if self.mech_kind == MechKind::Key {
+                    m.insert("L".into(), json!(self.mech_length));
                 }
                 common(&mut m);
                 Value::Object(m)
@@ -707,6 +789,19 @@ impl State {
             depth: if matches!(self.hole_kind, HoleKind::MTap | HoleKind::PipeTap) { self.hole_depth } else { 0.0 },
             fit: self.hole_fit,
             slot_len: self.hole_slot_len,
+            options: self.draw_options(),
+            rotation_deg: self.rotation_deg,
+        }
+    }
+
+    fn mech_input(&self) -> ksparts::MechInput {
+        ksparts::MechInput {
+            kind: self.mech_kind,
+            size: self.mech_size.clone(),
+            ring_type: self.mech_ring_type,
+            service: self.mech_service,
+            length: if self.mech_kind == MechKind::Key { self.mech_length } else { 0.0 },
+            view: self.mech_view,
             options: self.draw_options(),
             rotation_deg: self.rotation_deg,
         }
@@ -833,6 +928,31 @@ impl State {
         }
     }
 
+    /// After a mechanical-element change: keep the call size when it exists, else the kind's
+    /// default; the view falls back to the kind's default when it is not offered (snap ring: front only);
+    /// the key length resets to the table default.
+    fn normalize_mech(&mut self) {
+        let sizes: Vec<&str> = match self.mech_kind {
+            MechKind::SnapRing => snapring_sizes(self.mech_ring_type),
+            _ => mech_sizes(self.mech_kind),
+        };
+        if !sizes.iter().any(|s| *s == self.mech_size) {
+            self.mech_size = match self.mech_kind {
+                MechKind::SnapRing => default_snapring_size(self.mech_ring_type).to_string(),
+                _ => default_mech_size(self.mech_kind).to_string(),
+            };
+        }
+        let views = self.mech_kind.views();
+        if !views.contains(&self.mech_view) {
+            self.mech_view = self.mech_kind.default_view();
+        }
+        if self.mech_kind == MechKind::Key
+            && let Some(row) = find_key(&self.mech_size)
+        {
+            self.mech_length = default_key_length(row);
+        }
+    }
+
     fn reset_view(&mut self) {
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
@@ -848,6 +968,7 @@ fn compute_state(st: &State) -> Result<Preview, String> {
             ksparts::compute_section(&st.section_input()).map(|r| Preview::Section(Box::new(r)))
         }
         Category::Hole => ksparts::compute_hole(&st.hole_input()).map(|r| Preview::Hole(Box::new(r))),
+        Category::Mech => ksparts::compute_mech(&st.mech_input()).map(|r| Preview::Mech(Box::new(r))),
     }
 }
 
@@ -858,6 +979,7 @@ fn preview_parts(p: &Preview) -> (&str, &KsDrawing, &[KsCheck]) {
         Preview::Section(r) => (&r.title, &r.drawing, &r.checks),
         Preview::Special(r) => (&r.title, &r.drawing, &r.checks),
         Preview::Hole(r) => (&r.title, &r.drawing, &r.checks),
+        Preview::Mech(r) => (&r.title, &r.drawing, &r.checks),
     }
 }
 
@@ -868,6 +990,7 @@ fn preview_verdict(p: &Preview) -> Verdict {
         Preview::Section(r) => r.verdict,
         Preview::Special(r) => r.verdict,
         Preview::Hole(r) => r.verdict,
+        Preview::Mech(r) => r.verdict,
     }
 }
 
@@ -988,6 +1111,112 @@ fn view_key_hole(v: HoleView) -> &'static str {
         HoleView::Section => "Section view",
         HoleView::Both => "Plan + section",
     }
+}
+
+fn view_key_mech(kind: MechKind, v: MechView) -> &'static str {
+    match (kind, v) {
+        (_, MechView::Front) => {
+            if kind == MechKind::Key {
+                "Plan view"
+            } else {
+                "Front view"
+            }
+        }
+        (_, MechView::Section) => "Section view",
+        (_, MechView::Both) => {
+            if kind == MechKind::Key {
+                "Plan + section"
+            } else {
+                "Front + section view"
+            }
+        }
+    }
+}
+
+fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Mechanical element")).weak());
+    egui::ComboBox::from_id_salt("ks_parts_mech_kind").selected_text(st.mech_kind.label()).width(ui.available_width().min(260.0)).show_ui(ui, |ui| {
+        for k in MechKind::ALL {
+            if ui.selectable_label(st.mech_kind == k, k.label()).clicked() && st.mech_kind != k {
+                st.mech_kind = k;
+                st.mech_view = k.default_view();
+                st.normalize_mech();
+                st.reset_view();
+                st.error = None;
+            }
+        }
+    });
+    if st.mech_kind == MechKind::SnapRing {
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("Snap ring type")).weak());
+        let mut ring_type = st.mech_ring_type;
+        let labels: Vec<(SnapRingType, &str)> =
+            vec![(SnapRingType::Shaft, crate::i18n::t("Shaft ring (S)")), (SnapRingType::Bore, crate::i18n::t("Bore ring (R)"))];
+        if kind_selector(ui, &mut ring_type, &labels) {
+            st.mech_ring_type = ring_type;
+            st.mech_size = default_snapring_size(ring_type).to_string();
+            st.normalize_mech();
+            st.reset_view();
+            st.error = None;
+        }
+    }
+    if st.mech_kind == MechKind::ORing {
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("O-ring service")).weak());
+        let mut service = st.mech_service;
+        let labels: Vec<(ORingService, &str)> =
+            vec![(ORingService::Static, crate::i18n::t("Static (fixed)")), (ORingService::Dynamic, crate::i18n::t("Dynamic (moving)"))];
+        if kind_selector(ui, &mut service, &labels) {
+            st.mech_service = service;
+            st.reset_view();
+            st.error = None;
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(crate::i18n::t("Call size")).weak());
+            let sizes: Vec<&str> = match st.mech_kind {
+                MechKind::SnapRing => snapring_sizes(st.mech_ring_type),
+                _ => mech_sizes(st.mech_kind),
+            };
+            egui::ComboBox::from_id_salt("ks_parts_mech_size").selected_text(st.mech_size.as_str()).width(140.0).show_ui(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("ks_parts_mech_size_list").max_height(240.0).show(ui, |ui| {
+                    for size in sizes {
+                        if ui.selectable_label(st.mech_size == size, size).clicked() && st.mech_size != size {
+                            st.mech_size = size.to_string();
+                            st.normalize_mech();
+                            st.reset_view();
+                            st.error = None;
+                        }
+                    }
+                });
+            });
+        });
+        if st.mech_kind == MechKind::Key {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Key length L (mm)")).weak());
+                if ui.add(egui::DragValue::new(&mut st.mech_length).speed(1.0).range(1.0..=2000.0).max_decimals(1)).changed() {
+                    st.error = None;
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(crate::i18n::t("View direction")).weak());
+        egui::ComboBox::from_id_salt("ks_parts_mech_view")
+            .selected_text(crate::i18n::t(view_key_mech(st.mech_kind, st.mech_view)))
+            .width(132.0)
+            .show_ui(ui, |ui| {
+                for v in st.mech_kind.views() {
+                    if ui.selectable_label(st.mech_view == *v, crate::i18n::t(view_key_mech(st.mech_kind, *v))).clicked() && st.mech_view != *v {
+                        st.mech_view = *v;
+                        st.reset_view();
+                    }
+                }
+            });
+    });
 }
 
 fn draw_fastener_inputs(ui: &mut egui::Ui, st: &mut State) {
@@ -1527,6 +1756,7 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
         Category::Pipe => draw_pipe_inputs(ui, st),
         Category::RoundBar => draw_roundbar_inputs(ui, st),
         Category::Hole => draw_hole_inputs(ui, st),
+        Category::Mech => draw_mech_inputs(ui, st),
     }
     ui.add_space(4.0);
     // Block + attributes switch (default ON) and the MATERIAL attribute of the inserted block.
@@ -1536,7 +1766,7 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             .changed();
         ui.label(RichText::new(crate::i18n::t("Material")).weak());
         egui::ComboBox::from_id_salt("ks_parts_material").selected_text(st.material.as_str()).width(78.0).show_ui(ui, |ui| {
-            for m in ["SS400", "S45C", "SCM435", "SUS304"] {
+            for m in ["SS400", "S45C", "SCM435", "SUS304", "NBR", "FKM", "SUJ2", "SK5"] {
                 if ui.selectable_label(st.material == m, m).clicked() && st.material != m {
                     st.material = m.to_string();
                     st.error = None;
@@ -1639,6 +1869,14 @@ fn verdict_lines(p: &Preview) -> Vec<String> {
         Preview::Hole(r) => {
             if let Some(s) = r.summary.get(2) {
                 lines.push(s.clone());
+            }
+        }
+        Preview::Mech(r) => {
+            if let Some(s) = r.summary.get(2) {
+                lines.push(s.clone());
+            }
+            for c in r.checks.iter().filter(|c| c.verdict != Verdict::Ok) {
+                lines.push(format!("{}: {}", c.label, c.message));
             }
         }
     }
@@ -1752,6 +1990,7 @@ fn draw_preview_section(ui: &mut egui::Ui, st: &mut State, computed: &Result<Pre
         Ok(Preview::Section(_)) => crate::i18n::t(view_key_beam(st.beam_view)),
         Ok(Preview::Special(_)) => crate::i18n::t("Single part"),
         Ok(Preview::Hole(_)) => crate::i18n::t(view_key_hole(st.hole_view)),
+        Ok(Preview::Mech(_)) => crate::i18n::t(view_key_mech(st.mech_kind, st.mech_view)),
         Err(_) => "",
     };
     ui.label(RichText::new(format!("{} ({})", crate::i18n::t("Live preview"), tag)).weak());
@@ -1907,8 +2146,13 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(PALETTE_MARGIN_X, 8)))
         .show(ui, |ui| {
             // Pin the content width to the dock width: some egui builds size a non-resizable panel
-            // from its content after the first frame, which would shrink the dock.
-            ui.set_min_width((PALETTE_WIDTH - 2.0 * f32::from(PALETTE_MARGIN_X)).max(120.0));
+            // from its content, which would shrink the dock to the widest label. Expand the ui's
+            // min/max rect to the dock's inner width up front (a plain set_min_width can be lost
+            // when the content is narrower than the frame, e.g. English labels in a headless test).
+            let inner_w = (PALETTE_WIDTH - 2.0 * f32::from(PALETTE_MARGIN_X)).max(120.0);
+            let min = ui.cursor().min;
+            ui.expand_to_include_rect(egui::Rect::from_min_size(min, vec2(inner_w, 0.0)));
+            ui.set_width_range(inner_w..=inner_w);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(crate::i18n::t("KS Parts Palette")).strong().color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -1723,3 +1723,17 @@ menu	Util	实用工具
 	Click the table's top-left corner in the drawing	在图纸上点击表格左上角
 	Export BOM CSV (Excel)	导出 BOM CSV（Excel）
 	UTF-8 BOM CSV so Korean shows correctly in Excel	加 UTF-8 BOM，使 Excel 中韩文不乱码
+	KS menu mech	机械要素
+	KS part O-ring	O型圈
+	KS part bearing	球轴承
+	KS part parallel key	平键
+	KS part snap ring	卡簧
+	Mechanical element	机械要素
+	Snap ring type	卡簧类型
+	Shaft ring (S)	轴用 (S)
+	Bore ring (R)	孔用 (R)
+	O-ring service	O型圈使用条件
+	Static (fixed)	静态（固定）
+	Dynamic (moving)	动态（运动）
+	Key length L (mm)	键长度 L (mm)
+	Front + section view	主视+剖视

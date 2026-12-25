@@ -1696,3 +1696,17 @@ menu	Util	유틸
 	Click the table's top-left corner in the drawing	도면에서 표의 왼쪽 위 모서리를 클릭하세요
 	Export BOM CSV (Excel)	CSV 내보내기 (Excel)
 	UTF-8 BOM CSV so Korean shows correctly in Excel	UTF-8 BOM을 붙여 Excel에서 한글이 깨지지 않는 CSV로 저장합니다
+	KS menu mech	기계요소
+	KS part O-ring	O링
+	KS part bearing	볼베어링
+	KS part parallel key	평행키
+	KS part snap ring	스냅링
+	Mechanical element	기계요소
+	Snap ring type	스냅링 종류
+	Shaft ring (S)	축용 (S)
+	Bore ring (R)	구멍용 (R)
+	O-ring service	O링 사용 조건
+	Static (fixed)	정적 (고정)
+	Dynamic (moving)	동적 (운동)
+	Key length L (mm)	키 길이 L (mm)
+	Front + section view	정면+단면

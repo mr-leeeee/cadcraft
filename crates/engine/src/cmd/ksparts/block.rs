@@ -119,6 +119,7 @@ pub fn block_name_for(draw: &KsDrawing, attribs: &KsAttribs) -> String {
         "체결류" => "FAST".to_string(),
         "형강" => "STEEL".to_string(),
         "홀·탭" => "HOLE".to_string(),
+        "기계요소" => "MECH".to_string(),
         other => name_fragment(other),
     };
     let spec = name_fragment(attribs.get("SPEC"));

@@ -149,10 +149,14 @@ fn palette_draws_as_a_right_dock_panel_and_keeps_clean_defaults() {
     assert!(closed > 1270.0, "no panel while closed: {closed}");
     open_button(&mut app, &ctx, PartButton::Bolt);
     // The button opens the palette as a docked right panel 320 px wide, taking its width from the
-    // drawing area (not a centred dialog window covering the drawing).
+    // drawing area (not a centred dialog window covering the drawing). The dock content width is
+    // pinned to the panel (the panel must not shrink to its widest label), so both the first and
+    // the following frame leave exactly the drawing width.
     let open = run_palette_inner_width(&mut app, &ctx, 1280.0, 800.0);
     assert!(open <= 1280.0 - PALETTE_WIDTH + 4.0, "right dock takes the palette width: {open}");
     assert!(open >= 1280.0 - PALETTE_WIDTH - 12.0, "panel is the palette width: {open}");
+    let open2 = run_palette_inner_width(&mut app, &ctx, 1280.0, 800.0);
+    assert!((open2 - open).abs() < 1.0, "the dock keeps its width on the next frame: {open2} vs {open}");
     let st = state_of(&ctx);
     assert!(st.open, "palette stays open after drawing");
 }
@@ -477,6 +481,77 @@ fn every_state_renders_in_the_palette() {
             }),
         ),
         (
+            "mech oring section",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_view = MechView::Section;
+            }),
+        ),
+        (
+            "mech oring front annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_view = MechView::Front;
+                s.mech_service = ORingService::Dynamic;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech oring both",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_view = MechView::Both;
+                s.mech_size = "G-70".into();
+            }),
+        ),
+        (
+            "mech bearing both annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::Bearing;
+                s.mech_size = "6204".into();
+                s.mech_view = MechView::Both;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech key both annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::Key;
+                s.mech_size = "8×7".into();
+                s.mech_length = 40.0;
+                s.mech_view = MechView::Both;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech snap ring bore annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::SnapRing;
+                s.mech_ring_type = SnapRingType::Bore;
+                s.mech_size = "R-25".into();
+                s.mech_view = MechView::Front;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech invalid size",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::Bearing;
+                s.mech_size = "9999".into();
+            }),
+        ),
+        (
             "rotated",
             Box::new(|s| {
                 s.rotation_deg = 90.0;
@@ -629,17 +704,39 @@ fn section_sub_kinds_custom_flatbar_and_params_flow() {
 }
 
 #[test]
-fn toolbar_has_three_part_menus_and_a_bom_button() {
+fn toolbar_has_four_part_menus_and_a_bom_button() {
     let _g = lock();
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
-    assert_eq!(PartButton::ALL.len(), 28, "체결류 14 + 형강 8 + 홀·탭 6");
+    assert_eq!(PartButton::ALL.len(), 32, "체결류 14 + 형강 8 + 홀·탭 6 + 기계요소 4");
     assert_eq!(PartButton::FASTENER_MENU.len(), 14);
     assert_eq!(PartButton::STEEL_MENU.len(), 8);
     assert_eq!(PartButton::HOLE_MENU.len(), 6);
+    assert_eq!(PartButton::MECH_MENU.len(), 4);
+    // The button → menu mapping is consistent: every menu item belongs to its group, and every
+    // button is in exactly one menu.
+    for (group, menu) in [
+        (PartGroup::Fastener, &PartButton::FASTENER_MENU[..]),
+        (PartGroup::Steel, &PartButton::STEEL_MENU[..]),
+        (PartGroup::Hole, &PartButton::HOLE_MENU[..]),
+        (PartGroup::Mech, &PartButton::MECH_MENU[..]),
+    ] {
+        for b in menu {
+            assert_eq!(b.group(), group, "{b:?} belongs to {group:?}");
+        }
+    }
+    for b in PartButton::ALL {
+        let listed = [&PartButton::FASTENER_MENU[..], &PartButton::STEEL_MENU[..], &PartButton::HOLE_MENU[..], &PartButton::MECH_MENU[..]]
+            .iter()
+            .filter(|m| m.contains(&b))
+            .count();
+        assert_eq!(listed, 1, "{b:?} is listed in exactly one menu");
+    }
     let app = app_with_drawing();
+    // A tall enough harness: the steel menu has eight items, and kittest clicks land only inside
+    // the harness window — a 140 px window cut off the lower items (pipe / round bar).
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 140.0))
+        .with_size(egui::vec2(1280.0, 480.0))
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
@@ -648,11 +745,11 @@ fn toolbar_has_three_part_menus_and_a_bom_button() {
     let menu = |key: &str| format!("{} v", crate::i18n::t(key));
     let item = |key: &str| crate::i18n::t(key).to_string();
     let bom = item("BOM");
-    // The old eleven individual buttons are replaced by three category menus and the BOM button.
-    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), bom.clone()] {
+    // The old eleven individual buttons are replaced by four category menus and the BOM button.
+    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), menu("KS menu mech"), bom.clone()] {
         let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
-        assert!(r.bottom() <= 140.5, "{label} is not clipped vertically: {r:?}");
+        assert!(r.bottom() <= 480.5, "{label} is not clipped vertically: {r:?}");
     }
     // 체결류 v → 볼트
     h.get_by_label(menu("KS menu fasteners").as_str()).click();
@@ -701,6 +798,20 @@ fn toolbar_has_three_part_menus_and_a_bom_button() {
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.hole_kind), (Category::Hole, HoleKind::Slot));
     assert_eq!(active_button(&h.ctx), Some(PartButton::HoleSlot));
+    // 기계요소 v → O링 / 볼베어링 / 평행키 / 스냅링
+    for (key, kind) in [
+        ("KS part O-ring", MechKind::ORing),
+        ("KS part bearing", MechKind::Bearing),
+        ("KS part parallel key", MechKind::Key),
+        ("KS part snap ring", MechKind::SnapRing),
+    ] {
+        h.get_by_label(menu("KS menu mech").as_str()).click();
+        h.run_steps(2);
+        h.get_by_label(item(key).as_str()).click();
+        h.run_steps(2);
+        let st = state_of(&h.ctx);
+        assert_eq!((st.category, st.mech_kind), (Category::Mech, kind), "{key}");
+    }
     // BOM button requests the palette's BOM view.
     h.get_by_label(bom.as_str()).click();
     h.run_steps(1);
@@ -720,9 +831,10 @@ fn toolbar_strip_wraps_on_a_narrow_window_without_losing_menus() {
     h.run_steps(2);
     let menu = |key: &str| format!("{} v", crate::i18n::t(key));
     let item = |key: &str| crate::i18n::t(key).to_string();
-    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), item("BOM")] {
+    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), menu("KS menu mech"), item("BOM")] {
         let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 900.5 && r.bottom() <= 140.5, "{label} visible on the narrow strip: {r:?}");
+        assert!(r.height() <= 28.0, "{label} stays on one line (no tall wrapped label): {r:?}");
     }
     h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
@@ -734,6 +846,11 @@ fn toolbar_strip_wraps_on_a_narrow_window_without_losing_menus() {
     h.get_by_label(item("KS part angle").as_str()).click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::Angle);
+    h.get_by_label(menu("KS menu mech").as_str()).click();
+    h.run_steps(2);
+    h.get_by_label(item("KS part bearing").as_str()).click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).mech_kind, MechKind::Bearing);
 }
 
 #[test]
@@ -827,6 +944,21 @@ fn palette_labels_are_translated_to_korean() {
         ("KS menu fasteners", "체결류"),
         ("KS menu steel", "형강"),
         ("KS menu hole tap", "홀·탭"),
+        ("KS menu mech", "기계요소"),
+        ("KS part O-ring", "O링"),
+        ("KS part bearing", "볼베어링"),
+        ("KS part parallel key", "평행키"),
+        ("KS part snap ring", "스냅링"),
+        ("Mechanical element", "기계요소"),
+        ("Snap ring type", "스냅링 종류"),
+        ("Shaft ring (S)", "축용 (S)"),
+        ("Bore ring (R)", "구멍용 (R)"),
+        ("O-ring service", "O링 사용 조건"),
+        ("Static (fixed)", "정적 (고정)"),
+        ("Dynamic (moving)", "동적 (운동)"),
+        ("Key length L (mm)", "키 길이 L (mm)"),
+        ("Front + section view", "정면+단면"),
+        ("Plan + section", "평면+단면"),
         ("Group into a block (with attributes)", "블록으로 묶기 (속성 포함)"),
         ("Material", "재질"),
         ("Special part", "특수 볼트·너트"),
@@ -911,6 +1043,11 @@ fn palette_labels_are_translated_to_korean() {
         ("KS menu fasteners", "紧固件"),
         ("KS menu steel", "型钢"),
         ("KS menu hole tap", "孔·攻丝"),
+        ("KS menu mech", "机械要素"),
+        ("KS part O-ring", "O型圈"),
+        ("KS part bearing", "球轴承"),
+        ("KS part parallel key", "平键"),
+        ("KS part snap ring", "卡簧"),
         ("Group into a block (with attributes)", "合并为块（含属性）"),
         ("Equal angle", "等边"),
         ("Unequal angle", "不等边"),
@@ -932,10 +1069,17 @@ fn v3_parts_flow_from_buttons_into_engine_params_and_previews() {
         let st = state_of(&ctx);
         assert_eq!(active_button(&ctx), Some(btn), "{btn:?}");
         assert!(st.include_block, "{btn:?}: block + attributes is ON by default");
-        assert_eq!(st.material, "SS400");
+        let expected_material = match btn {
+            PartButton::ORing => "NBR",
+            PartButton::Bearing => "SUJ2",
+            PartButton::ParallelKey => "S45C",
+            PartButton::SnapRing => "SK5",
+            _ => "SS400",
+        };
+        assert_eq!(st.material, expected_material, "{btn:?}");
         let p = st.params();
         assert_eq!(p["include_block"], json!(true), "{btn:?}");
-        assert_eq!(p["material"], json!("SS400"), "{btn:?}");
+        assert_eq!(p["material"], json!(expected_material), "{btn:?}");
         assert_eq!(p["include_center"], json!(true), "{btn:?}");
         assert_eq!(p["include_dims"], json!(false), "{btn:?}");
         assert_eq!(p["include_title"], json!(false), "{btn:?}");
@@ -999,6 +1143,51 @@ fn v3_parts_flow_from_buttons_into_engine_params_and_previews() {
     // Hole drawing view switch.
     st.hole_view = HoleView::Both;
     assert!(compute_state(&st).is_ok());
+    // Mechanical elements (4th patch): kind/size/view/service params and previews.
+    open_button(&mut app, &ctx, PartButton::ORing);
+    let mut st = state_of(&ctx);
+    let p = st.params();
+    assert_eq!((p["category"].as_str(), p["kind"].as_str(), p["size"].as_str()), (Some("mech"), Some("oring"), Some("P-22A")));
+    assert_eq!((p["view"].as_str(), p["service"].as_str()), (Some("section"), Some("static")));
+    assert!(p.get("L").is_none());
+    st.mech_service = ORingService::Dynamic;
+    st.mech_view = MechView::Front;
+    let p = st.params();
+    assert_eq!((p["service"].as_str(), p["view"].as_str()), (Some("dynamic"), Some("front")));
+    assert!(compute_state(&st).is_ok());
+    st.mech_kind = MechKind::Bearing;
+    st.mech_size = default_mech_size(MechKind::Bearing).to_string();
+    st.mech_view = MechView::Both;
+    st.normalize_mech();
+    let p = st.params();
+    assert_eq!((p["kind"].as_str(), p["size"].as_str(), p["view"].as_str()), (Some("bearing"), Some("6204"), Some("both")));
+    assert!(p.get("service").is_none() && p.get("ringType").is_none());
+    let prev = compute_state(&st).expect("bearing preview");
+    assert!(matches!(prev, Preview::Mech(_)));
+    // Key: default key length follows the table and flows into L.
+    st.mech_kind = MechKind::Key;
+    st.mech_size = "8×7".to_string();
+    st.mech_view = MechView::Both;
+    st.normalize_mech();
+    assert_eq!(st.mech_length, 40.0, "8×7 default L");
+    assert_eq!(st.params()["L"], json!(40.0));
+    // Snap ring: front-only view; shaft/bore switch resets to that type's default size.
+    st.mech_kind = MechKind::SnapRing;
+    st.mech_ring_type = SnapRingType::Shaft;
+    st.mech_size = default_snapring_size(SnapRingType::Shaft).to_string();
+    st.mech_view = MechView::Both;
+    st.normalize_mech();
+    assert_eq!((st.mech_size.as_str(), st.mech_view), ("S-20", MechView::Front));
+    let p = st.params();
+    assert_eq!((p["kind"].as_str(), p["ringType"].as_str(), p["view"].as_str()), (Some("snapring"), Some("shaft"), Some("front")));
+    st.mech_ring_type = SnapRingType::Bore;
+    st.mech_size = default_snapring_size(SnapRingType::Bore).to_string();
+    st.normalize_mech();
+    assert_eq!(st.mech_size, "R-20");
+    assert!(compute_state(&st).is_ok());
+    // A size the table does not have is an error the palette shows.
+    st.mech_size = "R-999".to_string();
+    assert!(compute_state(&st).is_err());
 }
 
 #[test]

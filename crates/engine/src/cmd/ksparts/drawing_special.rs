@@ -254,9 +254,11 @@ fn wingnut(g: &mut Draw, part: &Special, th: f64) {
     let body_h = m.min(h);
     g.rect(Layer::Outline, -body_h / 2.0, -d2 / 2.0, body_h / 2.0, d2 / 2.0);
     g.rect(Layer::Outline, -h * 0.08, -d3 / 2.0, h * 0.08, d3 / 2.0);
-    // Two wings: trapezoids from the boss out to the span e, thick g1, raised toward the top.
+    // Two wings: trapezoids from the boss side (x = ±m/2) out to the span e, thick g1.
+    // The wing roots attach to the boss rectangle edge (body_h/2), not to the larger boss
+    // diameter d2/2 — d2/2 left a 4 mm gap on M10 between body and wings.
     for sign in [-1.0_f64, 1.0] {
-        let x0 = sign * d2 / 2.0;
+        let x0 = sign * body_h / 2.0;
         let x1 = sign * e / 2.0;
         let top = (h / 2.0) - 0.1 * h;
         let bot = top - m * 0.75;

@@ -104,6 +104,10 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                 ui,
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        // Keep each button's label on one line: long English labels used to wrap
+                        // letter by letter inside a squeezed button on a narrow strip; instead the
+                        // whole button moves to the next row.
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         ui.spacing_mut().item_spacing = vec2(5.0, 2.0);
                         ui.label(RichText::new(crate::tl!("KS Paper")).strong().color(t.text));
                         ui.add_space(2.0);
@@ -161,10 +165,11 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
                         ui.spacing_mut().button_padding = vec2(5.0, 2.0);
                         use crate::managers::ks_parts::{PartButton, PartGroup};
-                        let menus: [(PartGroup, &str, &[PartButton]); 3] = [
+                        let menus: [(PartGroup, &str, &[PartButton]); 4] = [
                             (PartGroup::Fastener, "KS menu fasteners", &PartButton::FASTENER_MENU),
                             (PartGroup::Steel, "KS menu steel", &PartButton::STEEL_MENU),
                             (PartGroup::Hole, "KS menu hole tap", &PartButton::HOLE_MENU),
+                            (PartGroup::Mech, "KS menu mech", &PartButton::MECH_MENU),
                         ];
                         for (group, label_key, buttons) in menus {
                             let group_active = active_part.is_some_and(|b| b.group() == group);
