@@ -1637,3 +1637,62 @@ menu	Util	유틸
 	Enter width b and thickness t directly instead of picking a table size	표의 호칭 대신 폭 b와 두께 t를 직접 입력합니다
 	Width b (mm)	폭 b (mm)
 	Thickness t (mm)	두께 t (mm)
+	KS part pipe	원형 강관
+	KS part round bar	환봉·육각봉
+	KS part countersunk bolt	접시머리볼트
+	KS part round head bolt	둥근머리볼트
+	KS part set screw	무두볼트
+	KS part threaded rod	전산볼트
+	KS part eye bolt	아이볼트
+	KS part anchor bolt	앵커볼트
+	KS part flange nut	플랜지너트
+	KS part cap nut	캡너트
+	KS part wing nut	나비너트
+	KS part M tap	M탭
+	KS part PT PF tap	PT/PF탭
+	KS part counterbore	C'Bore
+	KS part countersink	C'Sink
+	KS part through hole	관통홀
+	KS part slot	장공
+	KS menu fasteners	체결류
+	KS menu steel	형강
+	KS menu hole tap	홀·탭
+	BOM	BOM
+	Pick a part from this group and open the KS parts palette	이 분류의 부품을 골라 KS 부품 팔레트를 엽니다
+	Scan the drawing's KS part blocks and open the BOM (parts list) view	도면의 KS 부품 블록을 집계해 BOM(부품표) 보기를 엽니다
+	Group into a block (with attributes)	블록으로 묶기 (속성 포함)
+	Insert one DXF block with its part information as attributes (BOM); off inserts loose lines	부품 정보를 속성으로 담은 DXF 블록 하나로 삽입합니다 (BOM 자동 집계) · 끄면 낱개 선으로 삽입
+	Special part	특수 볼트·너트
+	Hole kind	홀·탭 종류
+	Thread series	나사 계열
+	Plate thickness (mm)	판 두께 (mm)
+	Tap depth (mm)	탭 깊이 (mm)
+	Fit class	공차 등급
+	Fine	정밀
+	Medium	보통
+	Coarse	거친
+	Slot	장공
+	Short slot	짧은 장공
+	Long slot	긴 장공
+	Pipe family	강관 계열
+	SPP (piping)	SPP (배관용)
+	STK/SGT (structural)	STK/SGT (구조용)
+	Bar kind	봉 종류
+	Round bar	환봉
+	Hex bar	육각봉
+	Plan view	평면
+	Plan + section	평면+단면
+	Parts	부품
+	BOM (parts list)	BOM (부품표)
+	KS part blocks: {scanned} · holes left out: {holes}	KS 부품 블록 {scanned}개 · 홀 제외 {holes}개
+	No KS part blocks in this drawing	도면에 KS 부품 블록이 없습니다
+	Part	품명
+	Spec	규격
+	L	길이
+	Qty	수량
+	Total kg	총중량(kg)
+	Total: {qty} pcs · {mass} kg	합계: {qty}개 · {mass} kg
+	Insert BOM table into drawing	도면에 BOM 표 삽입
+	Click the table's top-left corner in the drawing	도면에서 표의 왼쪽 위 모서리를 클릭하세요
+	Export BOM CSV (Excel)	CSV 내보내기 (Excel)
+	UTF-8 BOM CSV so Korean shows correctly in Excel	UTF-8 BOM을 붙여 Excel에서 한글이 깨지지 않는 CSV로 저장합니다

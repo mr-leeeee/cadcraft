@@ -629,82 +629,104 @@ fn section_sub_kinds_custom_flatbar_and_params_flow() {
 }
 
 #[test]
-fn toolbar_strip_has_eleven_part_buttons_that_open_the_palette() {
+fn toolbar_has_three_part_menus_and_a_bom_button() {
     let _g = lock();
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
-    assert_eq!(PartButton::ALL.len(), 11);
+    assert_eq!(PartButton::ALL.len(), 28, "체결류 14 + 형강 8 + 홀·탭 6");
+    assert_eq!(PartButton::FASTENER_MENU.len(), 14);
+    assert_eq!(PartButton::STEEL_MENU.len(), 8);
+    assert_eq!(PartButton::HOLE_MENU.len(), 6);
     let app = app_with_drawing();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(1280.0, 120.0))
+        .with_size(egui::vec2(1280.0, 140.0))
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
-    // All eleven part buttons exist and stay inside the 1280 px window (compact strip, no clipping).
-    for b in PartButton::ALL {
-        let label = crate::i18n::t(b.label_key());
-        let node = h.get_by_label(label);
-        let r = node.rect();
+    // The old eleven individual buttons are replaced by three category menus and the BOM button.
+    for label in ["체결류 ▾", "형강 ▾", "홀·탭 ▾", "BOM"] {
+        let r = h.get_by_label(label).rect();
         assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
-        assert!(r.bottom() <= 120.5, "{label} is not clipped vertically: {r:?}");
+        assert!(r.bottom() <= 140.5, "{label} is not clipped vertically: {r:?}");
     }
-    h.get_by_label("KS part bolt").click();
+    // 체결류 ▾ → 볼트
+    h.get_by_label("체결류 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("볼트").click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
-    assert!(st.open && st.kind == PartKind::HexBoltPartial, "bolt button opened the palette");
-    h.get_by_label("KS part spring washer").click();
+    assert!(st.open && st.kind == PartKind::HexBoltPartial, "bolt item opened the palette");
+    assert_eq!(active_button(&h.ctx), Some(PartButton::Bolt));
+    // 체결류 ▾ → 접시머리볼트 (special)
+    h.get_by_label("체결류 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("접시머리볼트").click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
-    assert_eq!(st.kind, PartKind::SpringWasher);
-    h.get_by_label("KS part I-beam").click();
+    assert_eq!((st.category, st.special_kind), (Category::Special, SpecialKind::Countersunk));
+    // 형강 ▾ → 각관 / 원형 강관 / 환봉·육각봉
+    h.get_by_label("형강 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("각관").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).category, Category::Tube);
+    h.get_by_label("형강 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("원형 강관").click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
-    assert_eq!(st.category, Category::HBeam);
-    assert_eq!(st.beam_group, Some(HBeamGroup::I));
-    h.get_by_label("KS part angle").click();
+    assert_eq!((st.category, st.pipe_name.as_str()), (Category::Pipe, "SPP-15A"));
+    h.get_by_label("형강 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("환봉·육각봉").click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
-    assert_eq!(st.category, Category::Angle);
-    assert_eq!(st.angle_name, "L-75×75×6");
-    h.get_by_label("KS part channel").click();
+    assert_eq!((st.category, st.roundbar_name.as_str()), (Category::RoundBar, "Ø16"));
+    // 홀·탭 ▾ → M탭 / 장공
+    h.get_by_label("홀·탭 ▾").click();
     h.run_steps(2);
-    assert_eq!(state_of(&h.ctx).category, Category::Channel);
-    h.get_by_label("KS part flat bar").click();
-    h.run_steps(2);
-    assert_eq!(state_of(&h.ctx).category, Category::FlatBar);
-    h.get_by_label("KS part tube").click();
+    h.get_by_label("M탭").click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
-    assert_eq!(st.category, Category::Tube);
-    assert_eq!(st.tube_name, "□-100×100×4.5");
-    assert_eq!(active_button(&h.ctx), Some(PartButton::Tube));
+    assert_eq!((st.category, st.hole_kind), (Category::Hole, HoleKind::MTap));
+    h.get_by_label("홀·탭 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("장공").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.category, st.hole_kind), (Category::Hole, HoleKind::Slot));
+    assert_eq!(active_button(&h.ctx), Some(PartButton::HoleSlot));
+    // BOM button requests the palette's BOM view.
+    h.get_by_label("BOM").click();
+    h.run_steps(1);
+    assert!(OPEN_BOM_REQUEST.swap(false, Ordering::Relaxed), "BOM button requests the BOM view");
 }
 
 #[test]
-fn toolbar_strip_wraps_on_a_narrow_window_without_losing_buttons() {
+fn toolbar_strip_wraps_on_a_narrow_window_without_losing_menus() {
     let _g = lock();
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable as _;
     let app = app_with_drawing();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(900.0, 120.0))
+        .with_size(egui::vec2(900.0, 140.0))
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
-    for b in PartButton::ALL {
-        let label = crate::i18n::t(b.label_key());
+    for label in ["체결류 ▾", "형강 ▾", "홀·탭 ▾", "BOM"] {
         let r = h.get_by_label(label).rect();
-        assert!(r.right() <= 900.5 && r.bottom() <= 120.5, "{label} visible on the narrow strip: {r:?}");
+        assert!(r.right() <= 900.5 && r.bottom() <= 140.5, "{label} visible on the narrow strip: {r:?}");
     }
-    h.get_by_label("KS part H-beam").click();
+    h.get_by_label("형강 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("H형강").click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::HBeam);
-    h.get_by_label("KS part angle").click();
+    h.get_by_label("형강 ▾").click();
+    h.run_steps(2);
+    h.get_by_label("L형강").click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::Angle);
-    h.get_by_label("KS part tube").click();
-    h.run_steps(2);
-    assert_eq!(state_of(&h.ctx).category, Category::Tube);
 }
 
 #[test]
@@ -747,16 +769,17 @@ fn palette_buttons_insert_continuously_rotate_and_close() {
     assert!(st.picking && st.kind == PartKind::HexNut, "still placing with the nut selected");
     assert!(st.active_params.as_ref().is_some_and(|p| p["kind"] == json!("hex_nut")), "placement restarted with the nut: {:?}", st.active_params);
     assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("ksparts"));
-    let before = h.state().session.doc().unwrap().model.iter().count();
+    let refs = |app: &CadApp| app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count();
+    let before = refs(h.state());
     h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(10.0, 10.0))).unwrap();
     h.run_steps(2);
-    let after1 = h.state().session.doc().unwrap().model.iter().count();
-    assert!(after1 > before + 10, "first point inserted a block: {after1} vs {before}");
+    let after1 = refs(h.state());
+    assert_eq!(after1, before + 1, "first point inserted one block reference: {after1} vs {before}");
     assert!(h.state().session.running.is_some(), "still placing after the first point");
     h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(80.0, 10.0))).unwrap();
     h.run_steps(2);
-    let after2 = h.state().session.doc().unwrap().model.iter().count();
-    assert_eq!(after2 - after1, after1 - before, "second point inserts another block");
+    let after2 = refs(h.state());
+    assert_eq!(after2, after1 + 1, "second point inserts another block");
     // Esc / cancel ends the placement and the palette clears its placing flag.
     h.state_mut().session.cancel();
     h.run_steps(2);
@@ -788,6 +811,22 @@ fn palette_labels_are_translated_to_korean() {
         ("KS part channel", "ㄷ형강"),
         ("KS part flat bar", "평철"),
         ("KS part tube", "각관"),
+        ("KS part pipe", "원형 강관"),
+        ("KS part round bar", "환봉·육각봉"),
+        ("KS part countersunk bolt", "접시머리볼트"),
+        ("KS part wing nut", "나비너트"),
+        ("KS part M tap", "M탭"),
+        ("KS part slot", "장공"),
+        ("KS menu fasteners", "체결류"),
+        ("KS menu steel", "형강"),
+        ("KS menu hole tap", "홀·탭"),
+        ("Group into a block (with attributes)", "블록으로 묶기 (속성 포함)"),
+        ("Material", "재질"),
+        ("Special part", "특수 볼트·너트"),
+        ("Hole kind", "홀·탭 종류"),
+        ("Insert BOM table into drawing", "도면에 BOM 표 삽입"),
+        ("Export BOM CSV (Excel)", "CSV 내보내기 (Excel)"),
+        ("BOM (parts list)", "BOM (부품표)"),
         ("Angle kind", "L형강 종류"),
         ("Equal angle", "등변"),
         ("Unequal angle", "부등변"),
@@ -859,10 +898,148 @@ fn palette_labels_are_translated_to_korean() {
         ("KS part channel", "槽钢"),
         ("KS part flat bar", "扁钢"),
         ("KS part tube", "方矩管"),
+        ("KS part pipe", "圆管"),
+        ("KS part round bar", "圆钢·六角钢"),
+        ("KS part countersunk bolt", "沉头螺栓"),
+        ("KS menu fasteners", "紧固件"),
+        ("KS menu steel", "型钢"),
+        ("KS menu hole tap", "孔·攻丝"),
+        ("Group into a block (with attributes)", "合并为块（含属性）"),
         ("Equal angle", "等边"),
         ("Unequal angle", "不等边"),
         ("Custom size (width · thickness)", "自定义尺寸 (宽·厚)"),
     ] {
         assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
     }
+}
+
+#[test]
+#[allow(clippy::cognitive_complexity)]
+fn v3_parts_flow_from_buttons_into_engine_params_and_previews() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    // Every part button opens its category with clean defaults and an engine-computable preview.
+    for btn in PartButton::ALL {
+        open_button(&mut app, &ctx, btn);
+        let st = state_of(&ctx);
+        assert_eq!(active_button(&ctx), Some(btn), "{btn:?}");
+        assert!(st.include_block, "{btn:?}: block + attributes is ON by default");
+        assert_eq!(st.material, "SS400");
+        let p = st.params();
+        assert_eq!(p["include_block"], json!(true), "{btn:?}");
+        assert_eq!(p["material"], json!("SS400"), "{btn:?}");
+        assert_eq!(p["include_center"], json!(true), "{btn:?}");
+        assert_eq!(p["include_dims"], json!(false), "{btn:?}");
+        assert_eq!(p["include_title"], json!(false), "{btn:?}");
+        let prev = compute_state(&st).unwrap_or_else(|e| panic!("{btn:?}: {e}"));
+        assert!(!preview_parts(&prev).1.outline.is_empty(), "{btn:?} preview geometry");
+        assert!(preview_parts(&prev).1.labels.is_empty(), "{btn:?} clean preview");
+        assert_eq!(preview_verdict(&prev), Verdict::Ok, "{btn:?}");
+    }
+    // Pipe: SPP / STK toggle and name list.
+    open_button(&mut app, &ctx, PartButton::Pipe);
+    let mut st = state_of(&ctx);
+    assert_eq!(st.params()["category"], json!("pipe"));
+    assert_eq!(st.params()["name"], json!("SPP-15A"));
+    st.pipe_kind = PipeKind::Sgt;
+    st.pipe_name = default_pipe_name(PipeKind::Sgt).to_string();
+    let p = st.params();
+    assert_eq!((p["category"].as_str(), p["name"].as_str()), (Some("pipe"), Some("STK-48.6×2.3")));
+    // Round bar: hex switch.
+    st.category = Category::RoundBar;
+    st.roundbar_kind = RoundBarKind::Hex;
+    st.roundbar_name = default_roundbar_name(RoundBarKind::Hex).to_string();
+    assert_eq!(st.params()["name"], json!("HEX-19"));
+    // Material and block toggle flow.
+    st.material = "SUS304".to_string();
+    st.include_block = false;
+    let prev = compute_state(&st).expect("round bar computes");
+    assert!(matches!(prev, Preview::Section(_)));
+    let p = st.params();
+    assert_eq!((p["material"].as_str(), p["include_block"].as_bool()), (Some("SUS304"), Some(false)));
+    // Special: kind/size/length flow into the params and mass.
+    open_button(&mut app, &ctx, PartButton::Special(SpecialKind::Countersunk));
+    let mut st = state_of(&ctx);
+    let p = st.params();
+    assert_eq!((p["category"].as_str(), p["kind"].as_str()), (Some("special"), Some("countersunk")));
+    assert!(p.get("L").is_some());
+    st.special_kind = SpecialKind::CapNut;
+    st.normalize_special();
+    let p = st.params();
+    assert_eq!(p["kind"], json!("capnut"));
+    assert!(p.get("L").is_none(), "cap nut has no length");
+    // Hole: mtap → slot switch resets the size and toggles the extra params.
+    open_button(&mut app, &ctx, PartButton::HoleMTap);
+    let mut st = state_of(&ctx);
+    let p = st.params();
+    assert_eq!((p["category"].as_str(), p["kind"].as_str(), p["view"].as_str()), (Some("hole"), Some("mtap"), Some("plan")));
+    assert!(p.get("depth").is_some() && p.get("thickness").is_some());
+    st.hole_kind = HoleKind::Slot;
+    st.normalize_hole();
+    let p = st.params();
+    assert_eq!(p["kind"], json!("slot"));
+    assert!(p.get("depth").is_none() && p.get("slotLen").is_some());
+    st.hole_kind = HoleKind::PipeTap;
+    st.normalize_hole();
+    st.hole_thread = PipeThread::Pf;
+    let p = st.params();
+    assert_eq!(p["thread"], json!("pf"));
+    st.hole_kind = HoleKind::Through;
+    st.normalize_hole();
+    st.hole_fit = HoleFit::Coarse;
+    assert_eq!(st.params()["fit"], json!("coarse"));
+    // Hole drawing view switch.
+    st.hole_view = HoleView::Both;
+    assert!(compute_state(&st).is_ok());
+}
+
+#[test]
+fn bom_view_scans_inserted_parts_and_renders_in_the_palette() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    for _ in 0..2 {
+        app.session.execute("ksparts", &json!({ "kind": "hex_bolt_partial", "series": "ks", "size": "12", "L": 50 })).unwrap();
+    }
+    app.session.execute("ksparts", &json!({ "category": "angle", "name": "L-75×75×6", "length": 6000 })).unwrap();
+    app.session.execute("ksparts", &json!({ "category": "hole", "kind": "mtap", "size": "M10" })).unwrap();
+    let table = ksparts::scan_bom(app.session.doc().unwrap());
+    assert_eq!((table.scanned, table.excluded_holes, table.total_qty), (3, 1, 3));
+
+    // The BOM button path: open_bom → palette reads the request → BOM view state.
+    open_bom(&mut app);
+    run_palette(&mut app, &ctx, 1280.0, 800.0);
+    let st = state_of(&ctx);
+    assert!(st.open && st.bom_view, "palette opened on its BOM view");
+    assert!(bom_view_active(&ctx));
+    // Run a few frames on the BOM view (draws the grid) without panicking.
+    for _ in 0..3 {
+        run_palette(&mut app, &ctx, 1280.0, 800.0);
+    }
+    assert!(state_of(&ctx).bom_view);
+    // The BOM view's insert action starts the interactive table placement.
+    app.session.start_ksbom_placement(&json!({ "textHeight": 3.0 })).unwrap();
+    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("ksbom"));
+    let before = app.session.doc().unwrap().model.iter().count();
+    app.session.input(cadcraft_engine::Input::Point(Vec2::new(0.0, -100.0))).unwrap();
+    assert!(app.session.doc().unwrap().model.iter().count() > before + 20, "BOM table entities inserted");
+    // Switching back to the Parts tab restores the part inputs.
+    let mut st = state_of(&ctx);
+    st.bom_view = false;
+    set_temp(&ctx, STATE_KEY, st);
+    run_palette(&mut app, &ctx, 1280.0, 800.0);
+    assert!(!state_of(&ctx).bom_view);
+}
+
+#[test]
+fn ksbom_command_route_opens_the_palette_bom_view() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    let r = crate::managers::route(&mut app, "ksbom", &json!({})).expect("ksbom route exists");
+    assert!(r.is_ok(), "ksbom palette route succeeds");
+    run_palette(&mut app, &ctx, 1280.0, 800.0);
+    let st = state_of(&ctx);
+    assert!(st.open && st.bom_view, "ksbom route opened the BOM view");
 }

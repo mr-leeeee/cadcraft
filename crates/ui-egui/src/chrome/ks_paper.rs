@@ -92,6 +92,7 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut state = app.ui.ks_paper.clone();
     let mut changed = false;
     let mut part_button: Option<crate::managers::ks_parts::PartButton> = None;
+    let mut bom_clicked = false;
     let active_part = crate::managers::ks_parts::active_button(ui.ctx());
     // On a narrow window the strip wraps onto a second row instead of clipping the part buttons.
     let narrow = ui.available_width() < 1560.0;
@@ -159,16 +160,53 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         ui.label(RichText::new(crate::tl!("KS parts:")).strong().color(t.text));
                         ui.spacing_mut().item_spacing = vec2(3.0, 2.0);
                         ui.spacing_mut().button_padding = vec2(5.0, 2.0);
-                        for b in crate::managers::ks_parts::PartButton::ALL {
-                            let active = active_part == Some(b);
-                            let text = RichText::new(crate::i18n::t(b.label_key())).color(if active { Color32::WHITE } else { t.text });
-                            let button = egui::Button::new(text)
-                                .fill(if active { ACTIVE_BLUE } else { t.control })
-                                .stroke(Stroke::NONE)
-                                .min_size(vec2(0.0, 22.0));
-                            if ui.add(button).on_hover_text(crate::tl!("Select this part and open the KS parts palette")).clicked() {
-                                part_button = Some(b);
-                            }
+                        use crate::managers::ks_parts::{PartButton, PartGroup};
+                        let menus: [(PartGroup, &str, &[PartButton]); 3] = [
+                            (PartGroup::Fastener, "KS menu fasteners", &PartButton::FASTENER_MENU),
+                            (PartGroup::Steel, "KS menu steel", &PartButton::STEEL_MENU),
+                            (PartGroup::Hole, "KS menu hole tap", &PartButton::HOLE_MENU),
+                        ];
+                        for (group, label_key, buttons) in menus {
+                            let group_active = active_part.is_some_and(|b| b.group() == group);
+                            let title =
+                                RichText::new(format!("{} ▾", crate::i18n::t(label_key))).color(if group_active { Color32::WHITE } else { t.text });
+                            let fill = if group_active { ACTIVE_BLUE } else { t.control };
+                            ui.scope(|ui| {
+                                let v = &mut ui.visuals_mut().widgets;
+                                v.inactive.weak_bg_fill = fill;
+                                v.hovered.weak_bg_fill = fill;
+                                v.active.weak_bg_fill = fill;
+                                ui.style_mut().spacing.button_padding = vec2(7.0, 2.0);
+                                ui.menu_button(title, |ui| {
+                                    for b in buttons {
+                                        let active = active_part == Some(*b);
+                                        let text = RichText::new(crate::i18n::t(b.label_key())).color(if active { Color32::WHITE } else { t.text });
+                                        let button = egui::Button::new(text)
+                                            .fill(if active { ACTIVE_BLUE } else { t.control })
+                                            .stroke(Stroke::NONE)
+                                            .min_size(vec2(168.0, 22.0));
+                                        if ui.add(button).clicked() {
+                                            part_button = Some(*b);
+                                            ui.close();
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text(crate::tl!("Pick a part from this group and open the KS parts palette"));
+                            });
+                        }
+                        let bom_active = crate::managers::ks_parts::bom_view_active(ui.ctx());
+                        let bom_text = RichText::new(crate::tl!("BOM")).strong().color(if bom_active { Color32::WHITE } else { t.text });
+                        let bom_button = egui::Button::new(bom_text)
+                            .fill(if bom_active { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(0.0, 22.0));
+                        if ui
+                            .add(bom_button)
+                            .on_hover_text(crate::tl!("Scan the drawing's KS part blocks and open the BOM (parts list) view"))
+                            .clicked()
+                        {
+                            bom_clicked = true;
                         }
                     });
                 },
@@ -178,6 +216,8 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     app.ui.ks_paper = state.clone();
     if let Some(btn) = part_button {
         crate::managers::ks_parts::open_button(app, ui.ctx(), btn);
+    } else if bom_clicked {
+        crate::managers::ks_parts::open_bom(app);
     } else if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }

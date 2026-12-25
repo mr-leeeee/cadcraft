@@ -7,7 +7,7 @@ fn clean() -> DrawOptions {
 }
 
 fn annot(dims: bool, title: bool) -> DrawOptions {
-    DrawOptions { include_center: true, include_dims: dims, include_title: title, include_plate: false }
+    DrawOptions { include_center: true, include_dims: dims, include_title: title, include_plate: false, include_block: false }
 }
 
 fn fin(kind: PartKind, series: Series, size: &str, length: f64, mode: InsertMode, plate_t: f64) -> FastenerInput {
@@ -372,7 +372,7 @@ fn set_assembly_stack_protrusion_and_warning_verdicts() {
 #[test]
 fn set_annotation_plate_and_side_views() {
     // Dimensions (with the plate shown, so T is dimensioned too) and title.
-    let plate_annot = DrawOptions { include_center: true, include_dims: true, include_title: true, include_plate: true };
+    let plate_annot = DrawOptions { include_center: true, include_dims: true, include_title: true, include_plate: true, include_block: false };
     let ann = bolt_with(PartKind::HexBoltPartial, Series::Ks, "12", 50.0, InsertMode::Set, 20.0, FastenerView::Front, plate_annot);
     assert!(has_h_label(&ann.drawing, "T=20") && has_h_label(&ann.drawing, "돌출=15") && has_h_label(&ann.drawing, "L=50"));
     assert!(ann.drawing.labels.iter().any(|l| l.text.contains("평와샤 M12") && l.text.contains("스프링와샤 M12") && l.text.contains("너트 M12")));
@@ -588,20 +588,63 @@ fn rotation_turns_the_drawing_about_the_insertion_point() {
 }
 
 #[test]
-fn clean_command_inserts_only_outline_and_centre_line() {
+#[allow(clippy::cognitive_complexity)]
+fn clean_command_inserts_one_block_with_attributes_by_default() {
+    use cadcraft_doc::EntityKind;
     let mut s = Session::new();
     s.execute("new", &json!({})).unwrap();
-    // Default call: clean part block — no text or dimension entities, centre lines only.
+    // Default call (3rd patch): one INSERT on KSP_PART whose block holds the clean geometry and the
+    // eight invisible ATTDEF/ATTRIB values.
     let clean_r = s.execute("ksparts", &json!({ "kind": "hex_nut", "series": "ks", "size": "M10", "at": [10, 20] })).unwrap();
     assert_eq!(clean_r["view"], json!("front"));
-    assert_eq!(clean_r["options"], json!({ "center": true, "dims": false, "title": false, "plate": false }));
+    assert_eq!(clean_r["options"], json!({ "center": true, "dims": false, "title": false, "plate": false, "block": true }));
     assert_eq!(clean_r["rotation"], json!(0.0));
+    assert_eq!(clean_r["block"], json!(true));
+    assert_eq!(clean_r["material"], json!("SS400"));
+    let name = clean_r["blockName"].as_str().unwrap();
+    assert!(name.starts_with("KSP_FAST_M10_"), "block name: {name}");
+    let d = s.doc().unwrap();
+    let handles = clean_r["handles"].as_array().unwrap();
+    assert_eq!(handles.len(), 1, "one INSERT only");
+    assert_eq!(d.model.iter().count(), 1);
+    let e = d.model.iter().next().unwrap();
+    assert_eq!(e.common.layer, LAYER_PART);
+    let EntityKind::Insert(ins) = &e.kind else { panic!("expected INSERT, got {:?}", e.kind) };
+    assert_eq!(ins.block, name);
+    assert_eq!((ins.insert.x, ins.insert.y), (10.0, 20.0));
+    assert_eq!(ins.attribs.len(), 8, "eight ATTRIBs");
+    let attr = |tag: &str| ins.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+    assert_eq!(attr("CATEGORY"), "체결류");
+    assert_eq!(attr("SPEC"), "M10");
+    assert_eq!(attr("LENGTH"), "0");
+    assert_eq!(attr("MATERIAL"), "SS400");
+    assert!(!attr("KS_STD").is_empty() && !attr("PART_NAME").is_empty() && !attr("MASS").is_empty());
+    assert!(ins.attribs.iter().all(|a| a.invisible), "ATTRIBs are hidden on the drawing");
+    // The block definition carries the clean geometry: outline + centre only, no text/dim geometry.
+    let b = d.block(name).expect("block defined");
+    let on_blk = |layer: &str| b.entities.iter().filter(|e| e.common.layer == layer).count();
+    assert!(on_blk(LAYER_OUTLINE) > 0 && on_blk(LAYER_CENTER) > 0);
+    assert_eq!(on_blk(LAYER_THIN), 0, "no hidden/thread thin lines on a clean nut elevation");
+    assert_eq!(on_blk(LAYER_DIM), 0, "no dimension entities by default");
+    let attdefs: Vec<&str> =
+        b.entities.iter().filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.tag.as_str()) } else { None }).collect();
+    assert_eq!(attdefs, vec!["KS_STD", "CATEGORY", "PART_NAME", "SPEC", "LENGTH", "MATERIAL", "UNIT_MASS", "MASS"]);
+    // A second identical insertion reuses the block definition.
+    let r2 = s.execute("ksparts", &json!({ "kind": "hex_nut", "series": "ks", "size": "M10", "at": [80, 20] })).unwrap();
+    assert_eq!(r2["blockName"], clean_r["blockName"]);
+    assert_eq!(s.doc().unwrap().blocks.len(), 1, "same part reuses the same block");
+
+    // include_block = false keeps the 1st/2nd patch behaviour: loose geometry on the KSP layers.
+    let loose = s.execute("ksparts", &json!({ "kind": "hex_nut", "series": "ks", "size": "M10", "at": [150, 20], "include_block": false })).unwrap();
+    assert_eq!(loose["block"], json!(false));
+    assert_eq!(loose["options"], json!({ "center": true, "dims": false, "title": false, "plate": false, "block": false }));
     let d = s.doc().unwrap();
     let on = |layer: &str| d.model.iter().filter(|e| e.common.layer == layer).count();
-    assert!(on(LAYER_OUTLINE) > 0 && on(LAYER_CENTER) > 0, "outline and centre line inserted");
-    assert_eq!(on(LAYER_THIN), 0, "no hidden/thread thin lines on a clean nut elevation");
-    assert_eq!(on(LAYER_DIM), 0, "no dimension entities by default");
-    assert_eq!(on(LAYER_TEXT), 0, "no text entities by default");
+    assert!(on(LAYER_OUTLINE) > 0 && on(LAYER_CENTER) > 0, "outline and centre line inserted loose");
+    assert_eq!(on(LAYER_THIN), 0);
+    assert_eq!(on(LAYER_DIM), 0);
+    assert_eq!(on(LAYER_TEXT), 0);
+    assert_eq!(on(LAYER_PART), 2, "only the two block INSERTs stay on KSP_PART");
 }
 
 #[test]
@@ -613,13 +656,13 @@ fn command_inserts_entities_on_ksparts_layers_and_placement_runs() {
         .execute(
             "ksparts",
             &json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 50, "mode": "set", "T": 20,
-                     "include_dims": true, "include_title": true, "include_plate": true, "view": "both", "at": [200, 20] }),
+                     "include_dims": true, "include_title": true, "include_plate": true, "view": "both", "at": [200, 20], "include_block": false }),
         )
         .unwrap();
     assert_eq!(r["kind"], json!("hex_bolt_partial"));
     assert_eq!(r["verdict"], json!("ok"));
     assert_eq!(r["view"], json!("both"));
-    assert_eq!(r["options"], json!({ "center": true, "dims": true, "title": true, "plate": true }));
+    assert_eq!(r["options"], json!({ "center": true, "dims": true, "title": true, "plate": true, "block": false }));
     assert!((r["stack"].as_f64().unwrap() - 35.0).abs() < 1e-9);
     let handles = r["handles"].as_array().unwrap();
     assert!(handles.len() > 40, "entities inserted: {}", handles.len());
@@ -659,23 +702,25 @@ fn command_inserts_entities_on_ksparts_layers_and_placement_runs() {
 fn continuous_placement_inserts_per_point_until_esc() {
     let mut s = Session::new();
     s.execute("new", &json!({})).unwrap();
-    let before = s.doc().unwrap().model.iter().count();
+    let inserts = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count();
+    let before = inserts(&s);
     let params = json!({ "category": "fastener", "kind": "hex_nut", "series": "ks", "size": "M10" });
     s.start_ksparts_placement(&params).unwrap();
     assert!(s.running.is_some());
     let preview = s.running.as_ref().unwrap().machine.preview(&s, Vec2::new(5.0, 5.0));
-    assert!(preview.len() > 5);
+    assert!(preview.len() > 5, "preview shows the loose preview geometry");
     s.cmdline("5,5").unwrap();
-    let after1 = s.doc().unwrap().model.iter().count();
-    assert!(after1 > before + 5, "placed entities: {after1} > {before}");
+    let after1 = inserts(&s);
+    assert_eq!(after1, before + 1, "first click places one block reference");
     assert!(s.running.is_some(), "placement stays active after the first point");
     s.cmdline("40,5").unwrap();
-    let after2 = s.doc().unwrap().model.iter().count();
-    assert_eq!(after2 - after1, after1 - before, "second point inserts the same block again");
+    let after2 = inserts(&s);
+    assert_eq!(after2, after1 + 1, "second point inserts the same block again");
+    assert_eq!(s.doc().unwrap().blocks.len(), 1, "one shared block definition");
     assert!(s.running.is_some());
     s.input(Input::Cancel).ok();
     assert!(s.running.is_none(), "Esc ends the continuous placement");
-    assert_eq!(s.doc().unwrap().model.iter().count(), after2, "ending inserts nothing more");
+    assert_eq!(inserts(&s), after2, "ending inserts nothing more");
 }
 
 #[test]
@@ -806,7 +851,7 @@ fn dimension_and_title_labels_never_overlap_in_any_annotated_view() {
         assert_no_label_overlap(&format!("hbeam small {view:?}"), &res.drawing);
     }
     for view in FastenerView::ALL {
-        let opts = DrawOptions { include_center: true, include_dims: true, include_title: true, include_plate: true };
+        let opts = DrawOptions { include_center: true, include_dims: true, include_title: true, include_plate: true, include_block: false };
         for (kind, len, mode) in [
             (PartKind::HexBoltPartial, 50.0, InsertMode::Single),
             (PartKind::HexBoltFull, 40.0, InsertMode::Single),

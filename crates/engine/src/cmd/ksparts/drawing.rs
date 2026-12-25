@@ -19,7 +19,7 @@ use cadcraft_geom::Vec2;
 use super::super::sheetmetal::{Bounds2, format_number, text_width};
 use super::{
     AngleSection, BeamView, ChannelSection, DrawOptions, FastenerResult, FastenerView, FlatBarSection, HBeam, HBeamResult, KsCheck, PartKind,
-    SectionProfile, SectionResult, SetParts, TubeSection, Verdict,
+    PipeSection, RoundBarKind, RoundBarSection, SectionProfile, SectionResult, SetParts, TubeSection, Verdict,
 };
 
 /// A text placed on a KSPARTS drawing (baseline-left anchor, height in mm, CCW rotation).
@@ -86,24 +86,24 @@ impl KsDrawing {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy)]
-enum Layer {
+pub(super) enum Layer {
     Outline,
     Thin,
     Center,
     Dims,
 }
 
-struct Draw {
-    outline: Vec<Vec<Vec2>>,
-    thin: Vec<Vec<Vec2>>,
-    center: Vec<Vec<Vec2>>,
-    dims: Vec<Vec<Vec2>>,
-    labels: Vec<KsText>,
-    th: f64,
-    opts: DrawOptions,
+pub(super) struct Draw {
+    pub(super) outline: Vec<Vec<Vec2>>,
+    pub(super) thin: Vec<Vec<Vec2>>,
+    pub(super) center: Vec<Vec<Vec2>>,
+    pub(super) dims: Vec<Vec<Vec2>>,
+    pub(super) labels: Vec<KsText>,
+    pub(super) th: f64,
+    pub(super) opts: DrawOptions,
 }
 
-fn arc_pts(c: Vec2, r: f64, a0_deg: f64, a1_deg: f64, segs: usize) -> Vec<Vec2> {
+pub(super) fn arc_pts(c: Vec2, r: f64, a0_deg: f64, a1_deg: f64, segs: usize) -> Vec<Vec2> {
     let n = segs.max(2);
     (0..=n)
         .map(|i| {
@@ -129,11 +129,11 @@ fn grow(min: &mut Vec2, max: &mut Vec2, p: Vec2) {
 }
 
 impl Draw {
-    fn new(th: f64, opts: DrawOptions) -> Self {
+    pub(super) fn new(th: f64, opts: DrawOptions) -> Self {
         Draw { outline: Vec::new(), thin: Vec::new(), center: Vec::new(), dims: Vec::new(), labels: Vec::new(), th, opts }
     }
 
-    fn push(&mut self, l: Layer, pts: Vec<Vec2>) {
+    pub(super) fn push(&mut self, l: Layer, pts: Vec<Vec2>) {
         match l {
             Layer::Outline => self.outline.push(pts),
             Layer::Thin => self.thin.push(pts),
@@ -142,13 +142,13 @@ impl Draw {
         }
     }
 
-    fn line(&mut self, l: Layer, a: Vec2, b: Vec2) {
+    pub(super) fn line(&mut self, l: Layer, a: Vec2, b: Vec2) {
         if (b - a).len() > 1e-12 {
             self.push(l, vec![a, b]);
         }
     }
 
-    fn closed(&mut self, l: Layer, pts: &[Vec2]) {
+    pub(super) fn closed(&mut self, l: Layer, pts: &[Vec2]) {
         let mut v = pts.to_vec();
         if let Some(first) = v.first().copied() {
             v.push(first);
@@ -156,26 +156,26 @@ impl Draw {
         }
     }
 
-    fn rect(&mut self, l: Layer, x0: f64, y0: f64, x1: f64, y1: f64) {
+    pub(super) fn rect(&mut self, l: Layer, x0: f64, y0: f64, x1: f64, y1: f64) {
         let (xa, xb) = (x0.min(x1), x0.max(x1));
         let (ya, yb) = (y0.min(y1), y0.max(y1));
         self.closed(l, &[Vec2::new(xa, ya), Vec2::new(xb, ya), Vec2::new(xb, yb), Vec2::new(xa, yb)]);
     }
 
-    fn circle(&mut self, l: Layer, c: Vec2, r: f64, segs: usize) {
+    pub(super) fn circle(&mut self, l: Layer, c: Vec2, r: f64, segs: usize) {
         if r > 0.0 {
             self.push(l, arc_pts(c, r, 0.0, 360.0, segs));
         }
     }
 
-    fn arc(&mut self, l: Layer, c: Vec2, r: f64, a0: f64, a1: f64, segs: usize) {
+    pub(super) fn arc(&mut self, l: Layer, c: Vec2, r: f64, a0: f64, a1: f64, segs: usize) {
         if r > 0.0 {
             self.push(l, arc_pts(c, r, a0, a1, segs));
         }
     }
 
     /// Dashed polyline from `a` to `b` (dash and gap lengths in mm).
-    fn dashed(&mut self, l: Layer, a: Vec2, b: Vec2, dash: f64, gap: f64) {
+    pub(super) fn dashed(&mut self, l: Layer, a: Vec2, b: Vec2, dash: f64, gap: f64) {
         let d = b - a;
         let len = d.len();
         if !(len.is_finite() && len > 1e-9 && dash > 0.0) {
@@ -192,22 +192,22 @@ impl Draw {
         }
     }
 
-    fn text_sized(&mut self, at: Vec2, s: &str, rot: f64, th: f64) {
+    pub(super) fn text_sized(&mut self, at: Vec2, s: &str, rot: f64, th: f64) {
         self.labels.push(KsText { at, text: s.to_string(), height: th, rotation: rot });
     }
 
-    fn label_h(&mut self, cx: f64, baseline: f64, s: &str) {
+    pub(super) fn label_h(&mut self, cx: f64, baseline: f64, s: &str) {
         let w = text_width(s, self.th);
         self.text_sized(Vec2::new(cx - w / 2.0, baseline), s, 0.0, self.th);
     }
 
-    fn label_v(&mut self, x: f64, cy: f64, s: &str) {
+    pub(super) fn label_v(&mut self, x: f64, cy: f64, s: &str) {
         let w = text_width(s, self.th);
         self.text_sized(Vec2::new(x, cy - w / 2.0), s, PI / 2.0, self.th);
     }
 
     /// Arrowhead with its tip at `tip`, pointing along the unit vector `dir`.
-    fn arrow(&mut self, tip: Vec2, dir: Vec2) {
+    pub(super) fn arrow(&mut self, tip: Vec2, dir: Vec2) {
         let len = (self.th * 0.9).max(1.2);
         let half = len * 0.16;
         let perp = Vec2::new(-dir.y, dir.x);
@@ -217,7 +217,7 @@ impl Draw {
 
     /// Horizontal dimension between `x1` and `x2` on the line `y`; extension lines start at the
     /// object points `(x1, y_from1)` and `(x2, y_from2)`. Nothing is drawn without `include_dims`.
-    fn dim_h(&mut self, x1: f64, x2: f64, y: f64, y_from1: f64, y_from2: f64, s: &str) {
+    pub(super) fn dim_h(&mut self, x1: f64, x2: f64, y: f64, y_from1: f64, y_from2: f64, s: &str) {
         if !self.opts.include_dims {
             return;
         }
@@ -243,7 +243,7 @@ impl Draw {
 
     /// Vertical dimension between `y1` and `y2` on the line `x`; extension lines start at the
     /// object points `(x_from1, y1)` and `(x_from2, y2)`. Nothing is drawn without `include_dims`.
-    fn dim_v(&mut self, y1: f64, y2: f64, x: f64, x_from1: f64, x_from2: f64, s: &str) {
+    pub(super) fn dim_v(&mut self, y1: f64, y2: f64, x: f64, x_from1: f64, x_from2: f64, s: &str) {
         if !self.opts.include_dims {
             return;
         }
@@ -269,7 +269,7 @@ impl Draw {
 
     /// Leader from `from` to `elbow` with an arrowhead at `from` and the text at the elbow.
     /// Nothing is drawn without `include_dims`.
-    fn leader(&mut self, from: Vec2, elbow: Vec2, s: &str) {
+    pub(super) fn leader(&mut self, from: Vec2, elbow: Vec2, s: &str) {
         if !self.opts.include_dims {
             return;
         }
@@ -287,7 +287,7 @@ impl Draw {
     }
 
     /// Bounding box of everything drawn so far (lines and text labels).
-    fn bounds_now(&self) -> (Vec2, Vec2) {
+    pub(super) fn bounds_now(&self) -> (Vec2, Vec2) {
         let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);
         let mut max = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for list in [&self.outline, &self.thin, &self.center, &self.dims] {
@@ -305,7 +305,7 @@ impl Draw {
         (min, max)
     }
 
-    fn finish(self) -> KsDrawing {
+    pub(super) fn finish(self) -> KsDrawing {
         let (min, max) = self.bounds_now();
         let (min, max) =
             if !(min.x.is_finite() && min.y.is_finite() && max.x.is_finite() && max.y.is_finite()) { (Vec2::ZERO, Vec2::ZERO) } else { (min, max) };
@@ -354,18 +354,18 @@ pub(super) fn rotated(d: &KsDrawing, deg: f64) -> KsDrawing {
 // Shared fastener geometry
 // ---------------------------------------------------------------------------------------------
 
-fn fmt(v: f64) -> String {
+pub(super) fn fmt(v: f64) -> String {
     format_number(v)
 }
 
 /// Chamfer at the free end of a threaded shank (mm).
-fn end_chamfer(d: f64, p: f64) -> f64 {
+pub(super) fn end_chamfer(d: f64, p: f64) -> f64 {
     (0.1 * d).clamp(0.25, p.max(0.25))
 }
 
 /// Bolt head elevation: hexagon profile `e` tall with the 30° chamfer arc at the bearing face
 /// (`x + h`), flats edges at `±s/2`.
-fn hex_head_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
+pub(super) fn hex_head_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
     let e2 = e / 2.0;
     let s2 = s / 2.0;
     let rho = ((e - s) / 2.0).max(0.05);
@@ -381,7 +381,7 @@ fn hex_head_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
 }
 
 /// Hex nut elevation: both ends chamfered, spanning `x .. x + h`.
-fn hex_nut_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
+pub(super) fn hex_nut_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
     let e2 = e / 2.0;
     let s2 = s / 2.0;
     let rho = ((e - s) / 2.0).max(0.05);
@@ -398,13 +398,13 @@ fn hex_nut_elevation(g: &mut Draw, x: f64, h: f64, s: f64, e: f64) {
     g.line(Layer::Outline, Vec2::new(x, -s2), Vec2::new(x1, -s2));
 }
 
-fn centre_axis(g: &mut Draw, x0: f64, x1: f64) {
+pub(super) fn centre_axis(g: &mut Draw, x0: f64, x1: f64) {
     if g.opts.include_center {
         g.dashed(Layer::Center, Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), 5.0 * g.th, 1.2 * g.th);
     }
 }
 
-fn centre_cross(g: &mut Draw, c: Vec2, r: f64) {
+pub(super) fn centre_cross(g: &mut Draw, c: Vec2, r: f64) {
     if g.opts.include_center {
         let (dash, gap) = (5.0 * g.th, 1.2 * g.th);
         g.dashed(Layer::Center, Vec2::new(c.x - r, c.y), Vec2::new(c.x + r, c.y), dash, gap);
@@ -414,7 +414,7 @@ fn centre_cross(g: &mut Draw, c: Vec2, r: f64) {
 
 /// Thread end-view circles: thick circle at the crest (external) or root (internal) diameter and
 /// a thin 3/4 circle for the other (KS simple thread representation).
-fn thread_circles(g: &mut Draw, c: Vec2, major_r: f64, minor_r: f64, internal: bool) {
+pub(super) fn thread_circles(g: &mut Draw, c: Vec2, major_r: f64, minor_r: f64, internal: bool) {
     let (thick_r, thin_r) = if internal { (minor_r, major_r) } else { (major_r, minor_r) };
     g.circle(Layer::Outline, c, thick_r, 56);
     if thin_r > 0.0 {
@@ -424,7 +424,7 @@ fn thread_circles(g: &mut Draw, c: Vec2, major_r: f64, minor_r: f64, internal: b
 
 /// End view of a hex head / nut: hexagon (across flats `s` horizontal, across corners `e`
 /// vertical), chamfer circle `s/2`, and optional thread circles.
-fn hex_face(g: &mut Draw, c: Vec2, s: f64, e: f64, thread: Option<(f64, f64, bool)>) {
+pub(super) fn hex_face(g: &mut Draw, c: Vec2, s: f64, e: f64, thread: Option<(f64, f64, bool)>) {
     let r = e / 2.0;
     let verts: Vec<Vec2> = (0..6)
         .map(|i| {
@@ -441,7 +441,7 @@ fn hex_face(g: &mut Draw, c: Vec2, s: f64, e: f64, thread: Option<(f64, f64, boo
 
 /// Dimensions of a hexagon end view centred at `c` with its lowest rim at `c.y - outer_r`:
 /// `s` below the view and `e` at its left.
-fn hex_face_dims(g: &mut Draw, c: Vec2, s: f64, e: f64, outer_r: f64) {
+pub(super) fn hex_face_dims(g: &mut Draw, c: Vec2, s: f64, e: f64, outer_r: f64) {
     let th = g.th;
     g.dim_h(c.x - s / 2.0, c.x + s / 2.0, c.y - outer_r - 1.9 * th, c.y - e / 4.0, c.y - e / 4.0, &format!("s={}", fmt(s)));
     g.dim_v(c.y - e / 2.0, c.y + e / 2.0, c.x - outer_r - 1.9 * th, c.x, c.x, &format!("e={}", fmt(e)));
@@ -470,7 +470,7 @@ fn shank_single(g: &mut Draw, x0: f64, x1: f64, dia: f64, p: f64, thread_len: f6
 
 /// Place the title block above everything drawn so far (dimensions included), left-aligned with
 /// it, so it never collides with dimension labels. Skipped unless `include_title` is on.
-fn title_block(g: &mut Draw, lines: &[String]) {
+pub(super) fn title_block(g: &mut Draw, lines: &[String]) {
     if !g.opts.include_title || lines.is_empty() {
         return;
     }
@@ -1023,6 +1023,8 @@ pub(super) fn build_section(res: &SectionResult) -> KsDrawing {
         SectionProfile::Channel(c) => build_channel(&mut g, res, c, th),
         SectionProfile::FlatBar(f) => build_flatbar(&mut g, res, f, th),
         SectionProfile::Tube(t) => build_tube(&mut g, res, t, th),
+        SectionProfile::Pipe(p) => build_pipe_section(&mut g, res, p, th),
+        SectionProfile::RoundBar(r) => build_roundbar(&mut g, res, r, th),
     }
     let mut lines = vec![res.title.clone()];
     lines.extend(res.summary.iter().skip(1).cloned());
@@ -1031,7 +1033,7 @@ pub(super) fn build_section(res: &SectionResult) -> KsDrawing {
 }
 
 /// Red crosshair centre lines through the section's bounding-box centre, slightly past it.
-fn section_center_cross(g: &mut Draw, hw: f64, hh: f64, th: f64) {
+pub(super) fn section_center_cross(g: &mut Draw, hw: f64, hh: f64, th: f64) {
     if g.opts.include_center {
         let (dash, gap) = (5.0 * th, 1.2 * th);
         g.dashed(Layer::Center, Vec2::new(-hw - 1.5 * th, 0.0), Vec2::new(hw + 1.5 * th, 0.0), dash, gap);
@@ -1294,6 +1296,92 @@ fn build_tube(g: &mut Draw, res: &SectionResult, t: &TubeSection, th: f64) {
             tube_section(g, t, th);
             tube_dims(g, t, th);
             section_elevation_box(g, hw + 4.2 * th, hh, res.length, th, &inner);
+        }
+    }
+}
+
+// ---- 원형 강관 (pipes — 3차 패치) -----------------------------------------------------------------
+
+fn pipe_section(g: &mut Draw, p: &PipeSection, th: f64) {
+    let r = p.od / 2.0;
+    g.circle(Layer::Outline, Vec2::ZERO, r, 72);
+    g.circle(Layer::Outline, Vec2::ZERO, r - p.t, 72);
+    section_center_cross(g, r, r, th);
+}
+
+fn pipe_dims(g: &mut Draw, p: &PipeSection, th: f64) {
+    let r = p.od / 2.0;
+    g.dim_h(-r, r, -r - 1.9 * th, -r, -r, &format!("D={}", fmt(p.od)));
+    // Wall thickness leader from the middle of the top wall.
+    let from_t = Vec2::new(0.0, r - p.t / 2.0);
+    let elbow_t = Vec2::new(from_t.x + 2.2 * th, r + 2.2 * th);
+    g.leader(from_t, elbow_t, &format!("t={}", fmt(p.t)));
+}
+
+fn build_pipe_section(g: &mut Draw, res: &SectionResult, p: &PipeSection, th: f64) {
+    let r = p.od / 2.0;
+    let inner = [r - p.t, -r + p.t];
+    match res.view {
+        BeamView::Section => {
+            pipe_section(g, p, th);
+            pipe_dims(g, p, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, r, res.length, th, &inner);
+            g.dim_v(-r, r, -1.9 * th, 0.0, 0.0, &format!("D={}", fmt(p.od)));
+        }
+        BeamView::Both => {
+            pipe_section(g, p, th);
+            pipe_dims(g, p, th);
+            section_elevation_box(g, r + 4.2 * th, r, res.length, th, &inner);
+        }
+    }
+}
+
+// ---- 환봉·육각봉 (round & hex bars — 3차 패치) --------------------------------------------------
+
+/// Hexagon with across-flats `s`, flats horizontal (vertices at 0°, 60° …), centred on the origin.
+fn hexbar_contour(s: f64) -> Vec<Vec2> {
+    let r = s / 3.0_f64.sqrt();
+    (0..6).map(|i| Vec2::new(r * (i as f64 * 60.0).to_radians().cos(), r * (i as f64 * 60.0).to_radians().sin())).collect()
+}
+
+fn roundbar_section(g: &mut Draw, r: &RoundBarSection, th: f64) {
+    let half = r.d / 2.0;
+    match r.kind {
+        RoundBarKind::Round => g.circle(Layer::Outline, Vec2::ZERO, half, 72),
+        RoundBarKind::Hex => g.closed(Layer::Outline, &hexbar_contour(r.d)),
+    }
+    section_center_cross(g, half, half, th);
+}
+
+fn roundbar_dims(g: &mut Draw, r: &RoundBarSection, th: f64) {
+    let half = r.d / 2.0;
+    match r.kind {
+        RoundBarKind::Round => g.dim_h(-half, half, -half - 1.9 * th, -half, -half, &format!("Ø{}", fmt(r.d))),
+        RoundBarKind::Hex => g.dim_v(-half, half, -half - 1.9 * th, -half, -half, &format!("s={}", fmt(r.d))),
+    }
+}
+
+fn build_roundbar(g: &mut Draw, res: &SectionResult, r: &RoundBarSection, th: f64) {
+    let half = r.d / 2.0;
+    match res.view {
+        BeamView::Section => {
+            roundbar_section(g, r, th);
+            roundbar_dims(g, r, th);
+        }
+        BeamView::Elevation => {
+            section_elevation_box(g, 0.0, half, res.length, th, &[]);
+            let dim = match r.kind {
+                RoundBarKind::Round => format!("Ø{}", fmt(r.d)),
+                RoundBarKind::Hex => format!("s={}", fmt(r.d)),
+            };
+            g.dim_v(-half, half, -1.9 * th, 0.0, 0.0, &dim);
+        }
+        BeamView::Both => {
+            roundbar_section(g, r, th);
+            roundbar_dims(g, r, th);
+            section_elevation_box(g, half + 4.2 * th, half, res.length, th, &[]);
         }
     }
 }

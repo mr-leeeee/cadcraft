@@ -1,0 +1,87 @@
+# KS 홀·탭 데이터 — ksparts v3. 열: kind size d p drill a b c
+# mtap: M 미터 보통나사 탭 기초홀 (KS B 0201 / ISO 965 6H, 절삭탭). d, p, drill = d − P 반올림.
+#   출처: excone.co.kr/미터나사-탭-기공-기초홀/ · machinehub.co.kr/tools/thread · protorfq.com tap-drill-chart (2026-12-25 확인).
+# pipetap: 관용나사 PT(테이퍼)·PF(평행) 탭 기초홀 (KS B 0222 / JIS B 0203). d = 기준 외경, drill = PT 드릴, a = PF 드릴.
+#   출처: toolrex.co.kr PT/PS/PF 탭 드릴 표 · bitbong.tistory.com/429 · gubong33.tistory.com (제조사·규격판에 따라 ±0.2 mm 차이 있음).
+# clearance: 볼트 관통홀 (ISO 273). drill = 보통(medium), a = 정밀(fine), c = 거친(coarse).
+#   출처: excone.co.kr/볼트-관통홀-카운터보어-치수표/ · calibr.pro ISO 273 표 (2026-12-25 확인).
+# cbore: 렌치볼트(ISO 4762) 카운터보어 관용 치수 (JIS B 1176 발췌, 한국미스미 기술자료). drill = 관통홀(ISO 273 보통), a = 카운터보어 지름, b = 깊이.
+#   DIN 974-1 은 M5 10·M8 15·M10 18·M20 33·M24 40 로 0.5~1 mm 큽니다. 규격 강제값이 아닌 설계 관용값입니다.
+# csink: 접시머리볼트(ISO 10642) 90° 카운터싱크. drill = 관통홀(ISO 273 보통), a = 싱크 지름(이론 머리 지름), b = 머리 높이(깊이).
+# slot: 볼트 장공 (EN 1090-2 표 11 / AISC 360 표 J3.3M, 구조용 강재). a = 폭, b = 짧은 장공 길이(전장), c = 긴 장공 길이(전장).
+#   출처: jpa-design.co.uk/bolt-hole-sizes · mindmealai.com/bolt-hole-size-chart (2026-12-25 확인). 기계용 장공은 규격이 없어 싣지 않았습니다.
+mtap	M3	3	0.5	2.5			
+mtap	M4	4	0.7	3.3			
+mtap	M5	5	0.8	4.2			
+mtap	M6	6	1	5			
+mtap	M8	8	1.25	6.8			
+mtap	M10	10	1.5	8.5			
+mtap	M12	12	1.75	10.2			
+mtap	M14	14	2	12			
+mtap	M16	16	2	14			
+mtap	M18	18	2.5	15.5			
+mtap	M20	20	2.5	17.5			
+mtap	M22	22	2.5	19.5			
+mtap	M24	24	3	21			
+mtap	M27	27	3	24			
+mtap	M30	30	3.5	26.5			
+mtap	M33	33	3.5	29.5			
+mtap	M36	36	4	32			
+pipetap	1/8	9.728	0.907	8.2	8.7		
+pipetap	1/4	13.157	1.337	11	11.7		
+pipetap	3/8	16.662	1.337	14.5	15.2		
+pipetap	1/2	20.955	1.814	18	19		
+pipetap	3/4	26.441	1.814	23.5	24.5		
+pipetap	1	33.249	2.309	29.5	30.7		
+pipetap	1-1/4	41.91	2.309	38	39.4		
+pipetap	1-1/2	47.803	2.309	44	45.3		
+pipetap	2	59.614	2.309	55.5	57.1		
+clearance	M3	3		3.4	3.2		3.6
+clearance	M4	4		4.5	4.3		4.8
+clearance	M5	5		5.5	5.3		5.8
+clearance	M6	6		6.6	6.4		7
+clearance	M8	8		9	8.4		10
+clearance	M10	10		11	10.5		12
+clearance	M12	12		13.5	13		14.5
+clearance	M14	14		15.5	15		16.5
+clearance	M16	16		17.5	17		18.5
+clearance	M18	18		20	19		21
+clearance	M20	20		22	21		24
+clearance	M22	22		24	23		26
+clearance	M24	24		26	25		28
+clearance	M27	27		30	28		32
+clearance	M30	30		33	31		35
+cbore	M3	3		3.4	6.5	3.3	
+cbore	M4	4		4.5	8	4.4	
+cbore	M5	5		5.5	9.5	5.4	
+cbore	M6	6		6.6	11	6.5	
+cbore	M8	8		9	14	8.6	
+cbore	M10	10		11	17.5	10.8	
+cbore	M12	12		13.5	20	13	
+cbore	M14	14		15.5	23	15.2	
+cbore	M16	16		17.5	26	17.5	
+cbore	M18	18		20	29	19.5	
+cbore	M20	20		22	32	21.5	
+cbore	M22	22		24	35	23.5	
+cbore	M24	24		26	39	25.5	
+cbore	M27	27		30	43	29	
+cbore	M30	30		33	48	32	
+csink	M3	3		3.4	6.72	1.86	90
+csink	M4	4		4.5	8.96	2.48	90
+csink	M5	5		5.5	11.2	3.1	90
+csink	M6	6		6.6	13.44	3.72	90
+csink	M8	8		9	17.92	4.96	90
+csink	M10	10		11	22.4	6.2	90
+csink	M12	12		13.5	26.88	7.44	90
+csink	M14	14		15.5	30.8	8.4	90
+csink	M16	16		17.5	33.6	8.8	90
+csink	M20	20		22	40.32	10.16	90
+slot	M12	12			13	16	30
+slot	M14	14			15	18	35
+slot	M16	16			18	22	40
+slot	M18	18			20	24	45
+slot	M20	20			22	26	50
+slot	M22	22			24	28	55
+slot	M24	24			26	32	60
+slot	M27	27			30	37	67
+slot	M30	30			33	40	75

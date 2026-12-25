@@ -16,7 +16,7 @@ fn clean() -> DrawOptions {
 }
 
 fn annot(dims: bool, title: bool) -> DrawOptions {
-    DrawOptions { include_center: true, include_dims: dims, include_title: title, include_plate: false }
+    DrawOptions { include_center: true, include_dims: dims, include_title: title, include_plate: false, include_block: false }
 }
 
 fn has_segment(d: &KsDrawing, a: (f64, f64), b: (f64, f64), tol: f64) -> bool {
@@ -490,15 +490,15 @@ fn section_dimension_and_title_labels_never_overlap_in_any_annotated_view() {
 fn section_command_json_and_continuous_placement() {
     let mut s = Session::new();
     s.execute("new", &json!({})).unwrap();
-    // Angle inserted by category; clean default leaves no text/dim entities.
-    let r = s.execute("ksparts", &json!({ "category": "angle", "name": "L-75×75×6", "at": [10, 20] })).unwrap();
+    // Angle inserted by category as loose entities (include_block: false); clean default leaves no text/dim entities.
+    let r = s.execute("ksparts", &json!({ "category": "angle", "name": "L-75×75×6", "at": [10, 20], "include_block": false })).unwrap();
     assert_eq!(r["category"], json!("angle"));
     assert_eq!(r["kind"], json!("equal"));
     assert_eq!(r["name"], json!("L-75×75×6"));
     assert_eq!((r["A"].as_f64(), r["B"].as_f64(), r["t"].as_f64()), (Some(75.0), Some(75.0), Some(6.0)));
     assert_eq!((r["r1"].as_f64(), r["r2"].as_f64()), (Some(8.5), Some(4.0)));
     assert_eq!(r["view"], json!("section"));
-    assert_eq!(r["options"], json!({"center": true, "dims": false, "title": false, "plate": false}));
+    assert_eq!(r["options"], json!({"center": true, "dims": false, "title": false, "plate": false, "block": false}));
     assert_eq!(r["verdict"], json!("ok"));
     assert!(!r["totalKg"].is_null(), "a default length still reports the total mass");
     let d = s.doc().unwrap();
@@ -539,19 +539,21 @@ fn section_command_json_and_continuous_placement() {
     let e = s.execute("ksparts", &json!({ "category": "mystery" })).unwrap_err().to_string();
     assert!(e.contains("알 수 없는 `category`") && e.contains("tube"), "{e}");
 
-    // Continuous placement of a section: two clicks insert two blocks, Esc ends it.
+    // Continuous placement of a section: two clicks insert two block references, Esc ends it.
+    let inserts = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count();
+    let before_refs = inserts(&s);
     let before = s.doc().unwrap().model.iter().count();
     assert!(before > n_before);
     s.start_ksparts_placement(&json!({ "category": "angle", "name": "L-75×75×6" })).unwrap();
     let preview = s.running.as_ref().unwrap().machine.preview(&s, Vec2::new(5.0, 5.0));
     assert!(preview.len() > 5);
     s.cmdline("100,100").unwrap();
-    let a1 = s.doc().unwrap().model.iter().count();
-    assert!(a1 > before + 5);
+    let a1 = inserts(&s);
+    assert_eq!(a1, before_refs + 1);
     assert!(s.running.is_some(), "continuous placement stays active");
     s.cmdline("400,100").unwrap();
-    let a2 = s.doc().unwrap().model.iter().count();
-    assert_eq!(a2 - a1, a1 - before, "second point inserts the same block again");
+    let a2 = inserts(&s);
+    assert_eq!(a2, a1 + 1, "second point inserts the same block again");
     s.input(Input::Cancel).ok();
     assert!(s.running.is_none(), "Esc ends the continuous placement");
 }

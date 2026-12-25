@@ -80,6 +80,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             ks_parts::open(app);
             return Some(Ok(Value::Null));
         }
+        "ksbom" | "ks-bom" => {
+            // Docked palette on its BOM (parts list) view.
+            ks_parts::open_bom(app);
+            return Some(Ok(Value::Null));
+        }
         _ => return None,
     };
     app.ui.dialog = Some(dialog.into());

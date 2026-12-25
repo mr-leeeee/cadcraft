@@ -1,0 +1,8 @@
+# 앵커볼트(웨지 앵커) — 국내 유통 제조사 자료 (KDS 14 20 54 후설치 앵커). 열: size d nut_s insert_depth hole_depth
+# 출처: hanger.solvaaa.com/products/anchors/wedge-anchor · goodnightmall.com 철 웨지앙카 규격 · reviewmanager.tistory.com/80 웨지앙카 규격표 (2026-12-25 확인).
+# nut_s = 너트 외경(맞변), insert_depth = 최소 삽입 깊이, hole_depth = 드릴 최소 깊이. 드릴 지름 = d. 길이 L 은 사용자 입력(기본 100 mm).
+M8	8	13	30	45
+M10	10	17	40	50
+M12	12	19	50	70
+M16	16	24	65	80
+M20	20	30	75	100

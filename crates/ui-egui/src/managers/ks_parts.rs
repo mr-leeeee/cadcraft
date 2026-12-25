@@ -14,10 +14,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
-    self, AngleKind, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, InsertMode, KsCheck, KsDrawing, PartKind,
-    SectionCategory, SectionInput, Series, TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length,
-    default_channel_name, default_flatbar_name, default_tube_name, find_fastener, flatbar_names, hbeam_names, min_set_length, set_missing, sizes_of,
-    tube_names,
+    self, AngleKind, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, HoleFit, HoleInput, HoleKind, HoleView, InsertMode,
+    KsCheck, KsDrawing, PartKind, PipeKind, PipeThread, RoundBarKind, SectionCategory, SectionInput, Series, SlotLength, SpecialInput, SpecialKind,
+    TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length, default_channel_name, default_flatbar_name,
+    default_hole_thickness, default_pipe_name, default_roundbar_name, default_special_length, default_tap_depth, default_tube_name, find_fastener,
+    find_hole, find_special, flatbar_names, hbeam_names, hole_sizes, min_set_length, pipe_names, roundbar_names, set_missing, sizes_of,
+    special_sizes, tube_names,
 };
 use cadcraft_geom::Vec2;
 use egui::{Color32, RichText, Stroke, vec2};
@@ -31,6 +33,8 @@ static KS_PARTS_GEN: AtomicU32 = AtomicU32::new(0);
 /// Set by the `ksparts` command (no parameters) to open the palette on the next frame; the command
 /// route has no egui context, so the palette reads and clears it.
 static OPEN_REQUEST: AtomicBool = AtomicBool::new(false);
+/// Set by the `ksbom` command (no parameters) to open the palette on its BOM view.
+static OPEN_BOM_REQUEST: AtomicBool = AtomicBool::new(false);
 
 const STATE_KEY: &str = "ks_parts_state";
 /// Palette width (px) on the right edge of the window.
@@ -44,7 +48,9 @@ const ACTIVE_BLUE: Color32 = Color32::from_rgb(0x2f, 0x81, 0xf7);
 // Part buttons (the `KS 규격` strip)
 // ---------------------------------------------------------------------------------------------
 
-/// One part button of the `KS 규격` strip: `볼트 | 너트 | 평와샤 | 스프링와샤 | 렌치볼트 | H형강 | I형강`.
+/// One KS part entry of the toolbar category menus: `체결류 ▾` (bolts, nuts, washers, socket screws and
+/// the special bolts/nuts), `형강 ▾` (H/I-beams and the steel sections) and `홀·탭 ▾` (taps, counterbore,
+/// countersink, clearance hole, slot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartButton {
     /// Hex bolt (part thread).
@@ -57,6 +63,8 @@ pub(crate) enum PartButton {
     SpringWasher,
     /// Socket head cap screw (L-wrench bolt).
     SocketScrew,
+    /// 특수 볼트·너트 (접시/둥근/무두/전산/아이/앵커볼트, 플랜지/캡/나비너트).
+    Special(SpecialKind),
     /// H-beam.
     HBeam,
     /// I-beam.
@@ -69,23 +77,128 @@ pub(crate) enum PartButton {
     FlatBar,
     /// 각관 (hollow section).
     Tube,
+    /// 원형 강관 (SPP / STK·SGT).
+    Pipe,
+    /// 환봉·육각봉.
+    RoundBar,
+    /// M 미터나사 탭.
+    HoleMTap,
+    /// PT/PF 관용나사 탭.
+    HolePipeTap,
+    /// 렌치볼트 카운터보어.
+    HoleCBore,
+    /// 접시 카운터싱크.
+    HoleCSink,
+    /// 관통홀.
+    HoleThrough,
+    /// 장공 (Slot).
+    HoleSlot,
+}
+
+/// Toolbar category menu of a part button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PartGroup {
+    /// `체결류 ▾`.
+    Fastener,
+    /// `형강 ▾`.
+    Steel,
+    /// `홀·탭 ▾`.
+    Hole,
 }
 
 impl PartButton {
-    /// Every button, in strip order.
-    pub(crate) const ALL: [PartButton; 11] = [
+    /// Every part button: `체결류` 14 + `형강` 8 + `홀·탭` 6 (tests iterate them; the toolbar uses the three menus).
+    #[cfg(test)]
+    pub(crate) const ALL: [PartButton; 28] = [
         PartButton::Bolt,
         PartButton::Nut,
         PartButton::PlainWasher,
         PartButton::SpringWasher,
         PartButton::SocketScrew,
+        PartButton::Special(SpecialKind::Countersunk),
+        PartButton::Special(SpecialKind::RoundHead),
+        PartButton::Special(SpecialKind::SetScrew),
+        PartButton::Special(SpecialKind::ThreadedRod),
+        PartButton::Special(SpecialKind::EyeBolt),
+        PartButton::Special(SpecialKind::AnchorBolt),
+        PartButton::Special(SpecialKind::FlangeNut),
+        PartButton::Special(SpecialKind::CapNut),
+        PartButton::Special(SpecialKind::WingNut),
         PartButton::HBeam,
         PartButton::IBeam,
         PartButton::Angle,
         PartButton::Channel,
         PartButton::FlatBar,
         PartButton::Tube,
+        PartButton::Pipe,
+        PartButton::RoundBar,
+        PartButton::HoleMTap,
+        PartButton::HolePipeTap,
+        PartButton::HoleCBore,
+        PartButton::HoleCSink,
+        PartButton::HoleThrough,
+        PartButton::HoleSlot,
     ];
+
+    /// Buttons of the `체결류 ▾` menu, in menu order.
+    pub(crate) const FASTENER_MENU: [PartButton; 14] = [
+        PartButton::Bolt,
+        PartButton::Nut,
+        PartButton::PlainWasher,
+        PartButton::SpringWasher,
+        PartButton::SocketScrew,
+        PartButton::Special(SpecialKind::Countersunk),
+        PartButton::Special(SpecialKind::RoundHead),
+        PartButton::Special(SpecialKind::SetScrew),
+        PartButton::Special(SpecialKind::ThreadedRod),
+        PartButton::Special(SpecialKind::EyeBolt),
+        PartButton::Special(SpecialKind::AnchorBolt),
+        PartButton::Special(SpecialKind::FlangeNut),
+        PartButton::Special(SpecialKind::CapNut),
+        PartButton::Special(SpecialKind::WingNut),
+    ];
+
+    /// Buttons of the `형강 ▾` menu, in menu order.
+    pub(crate) const STEEL_MENU: [PartButton; 8] = [
+        PartButton::HBeam,
+        PartButton::IBeam,
+        PartButton::Angle,
+        PartButton::Channel,
+        PartButton::FlatBar,
+        PartButton::Tube,
+        PartButton::Pipe,
+        PartButton::RoundBar,
+    ];
+
+    /// Buttons of the `홀·탭 ▾` menu, in menu order.
+    pub(crate) const HOLE_MENU: [PartButton; 6] =
+        [PartButton::HoleMTap, PartButton::HolePipeTap, PartButton::HoleCBore, PartButton::HoleCSink, PartButton::HoleThrough, PartButton::HoleSlot];
+
+    /// Category menu this button lives in.
+    pub(crate) fn group(self) -> PartGroup {
+        match self {
+            PartButton::Bolt
+            | PartButton::Nut
+            | PartButton::PlainWasher
+            | PartButton::SpringWasher
+            | PartButton::SocketScrew
+            | PartButton::Special(_) => PartGroup::Fastener,
+            PartButton::HBeam
+            | PartButton::IBeam
+            | PartButton::Angle
+            | PartButton::Channel
+            | PartButton::FlatBar
+            | PartButton::Tube
+            | PartButton::Pipe
+            | PartButton::RoundBar => PartGroup::Steel,
+            PartButton::HoleMTap
+            | PartButton::HolePipeTap
+            | PartButton::HoleCBore
+            | PartButton::HoleCSink
+            | PartButton::HoleThrough
+            | PartButton::HoleSlot => PartGroup::Hole,
+        }
+    }
 
     /// English source label (translated through `i18n::t`).
     pub(crate) fn label_key(self) -> &'static str {
@@ -95,12 +208,31 @@ impl PartButton {
             PartButton::PlainWasher => "KS part plain washer",
             PartButton::SpringWasher => "KS part spring washer",
             PartButton::SocketScrew => "KS part socket screw",
+            PartButton::Special(k) => match k {
+                SpecialKind::Countersunk => "KS part countersunk bolt",
+                SpecialKind::RoundHead => "KS part round head bolt",
+                SpecialKind::SetScrew => "KS part set screw",
+                SpecialKind::ThreadedRod => "KS part threaded rod",
+                SpecialKind::EyeBolt => "KS part eye bolt",
+                SpecialKind::AnchorBolt => "KS part anchor bolt",
+                SpecialKind::FlangeNut => "KS part flange nut",
+                SpecialKind::CapNut => "KS part cap nut",
+                SpecialKind::WingNut => "KS part wing nut",
+            },
             PartButton::HBeam => "KS part H-beam",
             PartButton::IBeam => "KS part I-beam",
             PartButton::Angle => "KS part angle",
             PartButton::Channel => "KS part channel",
             PartButton::FlatBar => "KS part flat bar",
             PartButton::Tube => "KS part tube",
+            PartButton::Pipe => "KS part pipe",
+            PartButton::RoundBar => "KS part round bar",
+            PartButton::HoleMTap => "KS part M tap",
+            PartButton::HolePipeTap => "KS part PT PF tap",
+            PartButton::HoleCBore => "KS part counterbore",
+            PartButton::HoleCSink => "KS part countersink",
+            PartButton::HoleThrough => "KS part through hole",
+            PartButton::HoleSlot => "KS part slot",
         }
     }
 
@@ -117,6 +249,11 @@ impl PartButton {
                     _ => PartKind::SocketScrew,
                 };
                 st.normalize_fastener();
+            }
+            PartButton::Special(kind) => {
+                st.category = Category::Special;
+                st.special_kind = kind;
+                st.normalize_special();
             }
             PartButton::HBeam => {
                 st.category = Category::HBeam;
@@ -149,12 +286,44 @@ impl PartButton {
                 st.tube_name = default_tube_name(TubeKind::Square).to_string();
                 st.normalize_tube();
             }
+            PartButton::Pipe => {
+                st.category = Category::Pipe;
+                st.pipe_kind = PipeKind::Spp;
+                st.pipe_name = default_pipe_name(PipeKind::Spp).to_string();
+            }
+            PartButton::RoundBar => {
+                st.category = Category::RoundBar;
+                st.roundbar_kind = RoundBarKind::Round;
+                st.roundbar_name = default_roundbar_name(RoundBarKind::Round).to_string();
+            }
+            PartButton::HoleMTap
+            | PartButton::HolePipeTap
+            | PartButton::HoleCBore
+            | PartButton::HoleCSink
+            | PartButton::HoleThrough
+            | PartButton::HoleSlot => {
+                st.category = Category::Hole;
+                st.hole_kind = match self {
+                    PartButton::HoleMTap => HoleKind::MTap,
+                    PartButton::HolePipeTap => HoleKind::PipeTap,
+                    PartButton::HoleCBore => HoleKind::Counterbore,
+                    PartButton::HoleCSink => HoleKind::Countersink,
+                    PartButton::HoleThrough => HoleKind::Through,
+                    _ => HoleKind::Slot,
+                };
+                st.normalize_hole();
+            }
         }
         st.reset_view();
     }
 }
 
-/// The strip button matching the palette's current part, when the palette is open.
+/// Whether the palette is open on its BOM view (for the toolbar BOM button highlight).
+pub(crate) fn bom_view_active(ctx: &egui::Context) -> bool {
+    temp::<State>(ctx, STATE_KEY).is_some_and(|s| s.open && s.bom_view)
+}
+
+/// The part button matching the palette's current part, when the palette is open.
 pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
     let st = temp::<State>(ctx, STATE_KEY)?;
     if !st.open {
@@ -168,6 +337,7 @@ pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
             PartKind::SpringWasher => PartButton::SpringWasher,
             PartKind::SocketScrew => PartButton::SocketScrew,
         },
+        Category::Special => PartButton::Special(st.special_kind),
         Category::HBeam => {
             if st.beam_group == Some(HBeamGroup::I) {
                 PartButton::IBeam
@@ -179,6 +349,16 @@ pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
         Category::Channel => PartButton::Channel,
         Category::FlatBar => PartButton::FlatBar,
         Category::Tube => PartButton::Tube,
+        Category::Pipe => PartButton::Pipe,
+        Category::RoundBar => PartButton::RoundBar,
+        Category::Hole => match st.hole_kind {
+            HoleKind::MTap => PartButton::HoleMTap,
+            HoleKind::PipeTap => PartButton::HolePipeTap,
+            HoleKind::Counterbore => PartButton::HoleCBore,
+            HoleKind::Countersink => PartButton::HoleCSink,
+            HoleKind::Through => PartButton::HoleThrough,
+            HoleKind::Slot => PartButton::HoleSlot,
+        },
     })
 }
 
@@ -191,6 +371,8 @@ pub(crate) fn active_button(ctx: &egui::Context) -> Option<PartButton> {
 enum Category {
     /// bolts, nuts, washers, socket screws.
     Fastener,
+    /// 특수 볼트/너트 (접시/둥근/무두/전산/아이/앵커볼트, 플랜지/캡/나비너트).
+    Special,
     /// KS D 3502 H-beams (and I-beams).
     HBeam,
     /// KS D 3502 L형강 (angles).
@@ -201,6 +383,12 @@ enum Category {
     FlatBar,
     /// KS D 3568 각관 (hollow structural sections).
     Tube,
+    /// KS D 3507 / KS D 3566 원형 강관 (SPP · STK/SGT).
+    Pipe,
+    /// KS D 3051 환봉·육각봉.
+    RoundBar,
+    /// 홀·탭 (M탭, PT/PF탭, C'Bore, C'Sink, 관통홀, 장공).
+    Hole,
 }
 
 /// The computed preview of the current state.
@@ -208,6 +396,8 @@ enum Preview {
     Fastener(Box<ksparts::FastenerResult>),
     HBeam(Box<ksparts::HBeamResult>),
     Section(Box<ksparts::SectionResult>),
+    Special(Box<ksparts::SpecialResult>),
+    Hole(Box<ksparts::HoleResult>),
 }
 
 #[derive(Clone)]
@@ -234,12 +424,31 @@ struct State {
     flatbar_t: f64,
     tube_kind: TubeKind,
     tube_name: String,
+    pipe_kind: PipeKind,
+    pipe_name: String,
+    roundbar_kind: RoundBarKind,
+    roundbar_name: String,
+    special_kind: SpecialKind,
+    special_size: String,
+    special_length: f64,
+    hole_kind: HoleKind,
+    hole_size: String,
+    hole_view: HoleView,
+    hole_thread: PipeThread,
+    hole_thickness: f64,
+    hole_depth: f64,
+    hole_fit: HoleFit,
+    hole_slot_len: SlotLength,
     view: FastenerView,
     beam_view: BeamView,
     include_center: bool,
     include_dims: bool,
     include_title: bool,
     include_plate: bool,
+    include_block: bool,
+    material: String,
+    /// Palette shows the BOM (parts list) view instead of the part inputs.
+    bom_view: bool,
     rotation_deg: f64,
     zoom: f32,
     pan: egui::Vec2,
@@ -277,12 +486,30 @@ impl State {
             flatbar_t: 9.0,
             tube_kind: TubeKind::Square,
             tube_name: default_tube_name(TubeKind::Square).to_string(),
+            pipe_kind: PipeKind::Spp,
+            pipe_name: default_pipe_name(PipeKind::Spp).to_string(),
+            roundbar_kind: RoundBarKind::Round,
+            roundbar_name: default_roundbar_name(RoundBarKind::Round).to_string(),
+            special_kind: SpecialKind::Countersunk,
+            special_size: "M10".to_string(),
+            special_length: 30.0,
+            hole_kind: HoleKind::MTap,
+            hole_size: "M10".to_string(),
+            hole_view: HoleView::Plan,
+            hole_thread: PipeThread::Pt,
+            hole_thickness: 20.0,
+            hole_depth: 20.0,
+            hole_fit: HoleFit::Medium,
+            hole_slot_len: SlotLength::Short,
             view: FastenerView::Front,
             beam_view: BeamView::Section,
             include_center: true,
             include_dims: false,
             include_title: false,
             include_plate: false,
+            include_block: true,
+            material: "SS400".to_string(),
+            bom_view: false,
             rotation_deg: 0.0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
@@ -298,6 +525,8 @@ impl State {
             m.insert("include_center".into(), json!(self.include_center));
             m.insert("include_dims".into(), json!(self.include_dims));
             m.insert("include_title".into(), json!(self.include_title));
+            m.insert("include_block".into(), json!(self.include_block));
+            m.insert("material".into(), json!(self.material.trim()));
             m.insert("rotation".into(), json!(self.rotation_deg));
         };
         match self.category {
@@ -328,7 +557,44 @@ impl State {
                 common(&mut m);
                 Value::Object(m)
             }
-            Category::Angle | Category::Channel | Category::FlatBar | Category::Tube => {
+            Category::Special => {
+                let mut m = serde_json::Map::new();
+                m.insert("category".into(), json!("special"));
+                m.insert("kind".into(), json!(self.special_kind.key()));
+                m.insert("size".into(), json!(self.special_size));
+                if self.special_kind.has_length() {
+                    m.insert("L".into(), json!(self.special_length));
+                }
+                common(&mut m);
+                Value::Object(m)
+            }
+            Category::Hole => {
+                let mut m = serde_json::Map::new();
+                m.insert("category".into(), json!("hole"));
+                m.insert("kind".into(), json!(self.hole_kind.key()));
+                m.insert("size".into(), json!(self.hole_size));
+                m.insert("view".into(), json!(self.hole_view.key()));
+                m.insert("thickness".into(), json!(self.hole_thickness));
+                match self.hole_kind {
+                    HoleKind::MTap => {
+                        m.insert("depth".into(), json!(self.hole_depth));
+                    }
+                    HoleKind::PipeTap => {
+                        m.insert("depth".into(), json!(self.hole_depth));
+                        m.insert("thread".into(), json!(self.hole_thread.key()));
+                    }
+                    HoleKind::Through => {
+                        m.insert("fit".into(), json!(self.hole_fit.key()));
+                    }
+                    HoleKind::Slot => {
+                        m.insert("slotLen".into(), json!(self.hole_slot_len.key()));
+                    }
+                    HoleKind::Counterbore | HoleKind::Countersink => {}
+                }
+                common(&mut m);
+                Value::Object(m)
+            }
+            Category::Angle | Category::Channel | Category::FlatBar | Category::Tube | Category::Pipe | Category::RoundBar => {
                 let category = self.section_category();
                 let mut m = serde_json::Map::new();
                 m.insert("category".into(), json!(category.key()));
@@ -350,6 +616,12 @@ impl State {
                     SectionCategory::Tube => {
                         m.insert("name".into(), json!(self.tube_name));
                     }
+                    SectionCategory::Pipe => {
+                        m.insert("name".into(), json!(self.pipe_name));
+                    }
+                    SectionCategory::RoundBar => {
+                        m.insert("name".into(), json!(self.roundbar_name));
+                    }
                 }
                 m.insert("length".into(), json!(self.beam_length));
                 m.insert("view".into(), json!(self.beam_view.key()));
@@ -365,6 +637,8 @@ impl State {
             Category::Angle => SectionCategory::Angle,
             Category::Channel => SectionCategory::Channel,
             Category::FlatBar => SectionCategory::FlatBar,
+            Category::Pipe => SectionCategory::Pipe,
+            Category::RoundBar => SectionCategory::RoundBar,
             _ => SectionCategory::Tube,
         }
     }
@@ -383,6 +657,8 @@ impl State {
                 }
             }
             SectionCategory::Tube => (Some(self.tube_name.clone()), None, None),
+            SectionCategory::Pipe => (Some(self.pipe_name.clone()), None, None),
+            SectionCategory::RoundBar => (Some(self.roundbar_name.clone()), None, None),
         };
         SectionInput {
             category,
@@ -391,12 +667,43 @@ impl State {
             t,
             length: self.beam_length,
             view: self.beam_view,
-            options: ksparts::DrawOptions {
-                include_center: self.include_center,
-                include_dims: self.include_dims,
-                include_title: self.include_title,
-                include_plate: self.include_plate,
-            },
+            options: self.draw_options(),
+            rotation_deg: self.rotation_deg,
+        }
+    }
+
+    /// The shared annotation/block switches of the palette.
+    fn draw_options(&self) -> ksparts::DrawOptions {
+        ksparts::DrawOptions {
+            include_center: self.include_center,
+            include_dims: self.include_dims,
+            include_title: self.include_title,
+            include_plate: self.include_plate,
+            include_block: self.include_block,
+        }
+    }
+
+    fn special_input(&self) -> SpecialInput {
+        SpecialInput {
+            kind: self.special_kind,
+            size: self.special_size.clone(),
+            length: if self.special_kind.has_length() { self.special_length } else { 0.0 },
+            options: self.draw_options(),
+            rotation_deg: self.rotation_deg,
+        }
+    }
+
+    fn hole_input(&self) -> HoleInput {
+        HoleInput {
+            kind: self.hole_kind,
+            thread: self.hole_thread,
+            size: self.hole_size.clone(),
+            view: self.hole_view,
+            thickness: self.hole_thickness,
+            depth: if matches!(self.hole_kind, HoleKind::MTap | HoleKind::PipeTap) { self.hole_depth } else { 0.0 },
+            fit: self.hole_fit,
+            slot_len: self.hole_slot_len,
+            options: self.draw_options(),
             rotation_deg: self.rotation_deg,
         }
     }
@@ -410,12 +717,7 @@ impl State {
             mode: if self.kind.supports_set() { self.mode } else { InsertMode::Single },
             plate_t: self.plate_t,
             view: self.view,
-            options: ksparts::DrawOptions {
-                include_center: self.include_center,
-                include_dims: self.include_dims,
-                include_title: self.include_title,
-                include_plate: self.include_plate,
-            },
+            options: self.draw_options(),
             rotation_deg: self.rotation_deg,
         }
     }
@@ -425,12 +727,7 @@ impl State {
             name: self.beam_name.clone(),
             length: self.beam_length,
             view: self.beam_view,
-            options: ksparts::DrawOptions {
-                include_center: self.include_center,
-                include_dims: self.include_dims,
-                include_title: self.include_title,
-                include_plate: self.include_plate,
-            },
+            options: self.draw_options(),
             rotation_deg: self.rotation_deg,
         }
     }
@@ -503,6 +800,35 @@ impl State {
         }
     }
 
+    /// After a special-kind change: keep the call size when it exists, else the nearest one, and
+    /// reset the length to that kind's default.
+    fn normalize_special(&mut self) {
+        let sizes = special_sizes(self.special_kind);
+        if !sizes.iter().any(|s| *s == self.special_size)
+            && let Some(first) = sizes.first()
+        {
+            self.special_size = (*first).to_string();
+        }
+        if let Some(part) = find_special(self.special_kind, &self.special_size) {
+            self.special_length = default_special_length(self.special_kind, part.d);
+        }
+    }
+
+    /// After a hole-kind change: keep the call size when it exists, else the first, and reset the
+    /// plate thickness and tap depth to the kind's defaults.
+    fn normalize_hole(&mut self) {
+        let sizes = hole_sizes(self.hole_kind);
+        if !sizes.iter().any(|s| *s == self.hole_size)
+            && let Some(first) = sizes.first()
+        {
+            self.hole_size = (*first).to_string();
+        }
+        if let Some(row) = find_hole(self.hole_kind, &self.hole_size) {
+            self.hole_thickness = default_hole_thickness(row.d);
+            self.hole_depth = default_tap_depth(self.hole_kind, row.d).max(0.1);
+        }
+    }
+
     fn reset_view(&mut self) {
         self.zoom = 1.0;
         self.pan = egui::Vec2::ZERO;
@@ -512,10 +838,12 @@ impl State {
 fn compute_state(st: &State) -> Result<Preview, String> {
     match st.category {
         Category::Fastener => ksparts::compute_fastener(&st.fastener_input()).map(|r| Preview::Fastener(Box::new(r))),
+        Category::Special => ksparts::compute_special(&st.special_input()).map(|r| Preview::Special(Box::new(r))),
         Category::HBeam => ksparts::compute_hbeam(&st.hbeam_input()).map(|r| Preview::HBeam(Box::new(r))),
-        Category::Angle | Category::Channel | Category::FlatBar | Category::Tube => {
+        Category::Angle | Category::Channel | Category::FlatBar | Category::Tube | Category::Pipe | Category::RoundBar => {
             ksparts::compute_section(&st.section_input()).map(|r| Preview::Section(Box::new(r)))
         }
+        Category::Hole => ksparts::compute_hole(&st.hole_input()).map(|r| Preview::Hole(Box::new(r))),
     }
 }
 
@@ -524,6 +852,8 @@ fn preview_parts(p: &Preview) -> (&str, &KsDrawing, &[KsCheck]) {
         Preview::Fastener(r) => (&r.title, &r.drawing, &r.checks),
         Preview::HBeam(r) => (&r.title, &r.drawing, &r.checks),
         Preview::Section(r) => (&r.title, &r.drawing, &r.checks),
+        Preview::Special(r) => (&r.title, &r.drawing, &r.checks),
+        Preview::Hole(r) => (&r.title, &r.drawing, &r.checks),
     }
 }
 
@@ -532,6 +862,8 @@ fn preview_verdict(p: &Preview) -> Verdict {
         Preview::Fastener(r) => r.verdict,
         Preview::HBeam(r) => r.verdict,
         Preview::Section(r) => r.verdict,
+        Preview::Special(r) => r.verdict,
+        Preview::Hole(r) => r.verdict,
     }
 }
 
@@ -547,6 +879,12 @@ fn drawing_uid(app: &CadApp) -> Option<u64> {
 /// request on its next frame.
 pub(crate) fn open(_app: &mut CadApp) {
     OPEN_REQUEST.store(true, Ordering::Relaxed);
+}
+
+/// Open the KS parts palette on its BOM (parts list) view (the `ksbom` command without parameters,
+/// or the toolbar `BOM` button).
+pub(crate) fn open_bom(_app: &mut CadApp) {
+    OPEN_BOM_REQUEST.store(true, Ordering::Relaxed);
 }
 
 /// Open the palette with the part of a `KS 규격` strip button selected. When the palette is
@@ -637,6 +975,14 @@ fn view_key_beam(v: BeamView) -> &'static str {
         BeamView::Section => "Section view",
         BeamView::Elevation => "Elevation view",
         BeamView::Both => "Section + elevation",
+    }
+}
+
+fn view_key_hole(v: HoleView) -> &'static str {
+    match v {
+        HoleView::Plan => "Plan view",
+        HoleView::Section => "Section view",
+        HoleView::Both => "Plan + section",
     }
 }
 
@@ -963,16 +1309,238 @@ fn draw_tube_inputs(ui: &mut egui::Ui, st: &mut State) {
     section_length_and_view(ui, st);
 }
 
+fn draw_pipe_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Pipe family")).weak());
+    let mut kind = st.pipe_kind;
+    let labels: Vec<(PipeKind, &str)> =
+        vec![(PipeKind::Spp, crate::i18n::t("SPP (piping)")), (PipeKind::Sgt, crate::i18n::t("STK/SGT (structural)"))];
+    if kind_selector(ui, &mut kind, &labels) {
+        st.pipe_kind = kind;
+        if !pipe_names(Some(kind)).contains(&st.pipe_name.as_str()) {
+            st.pipe_name = default_pipe_name(kind).to_string();
+        }
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(crate::i18n::t("Section")).weak());
+    let names = pipe_names(Some(st.pipe_kind));
+    if section_name_combo(ui, "ks_parts_pipe_name", "ks_parts_pipe_list", &mut st.pipe_name, names) {
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
+fn draw_roundbar_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Bar kind")).weak());
+    let mut kind = st.roundbar_kind;
+    let labels: Vec<(RoundBarKind, &str)> = vec![(RoundBarKind::Round, crate::i18n::t("Round bar")), (RoundBarKind::Hex, crate::i18n::t("Hex bar"))];
+    if kind_selector(ui, &mut kind, &labels) {
+        st.roundbar_kind = kind;
+        if !roundbar_names(Some(kind)).contains(&st.roundbar_name.as_str()) {
+            st.roundbar_name = default_roundbar_name(kind).to_string();
+        }
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(crate::i18n::t("Section")).weak());
+    let names = roundbar_names(Some(st.roundbar_kind));
+    if section_name_combo(ui, "ks_parts_roundbar_name", "ks_parts_roundbar_list", &mut st.roundbar_name, names) {
+        st.reset_view();
+        st.error = None;
+    }
+    ui.add_space(4.0);
+    section_length_and_view(ui, st);
+}
+
+fn draw_special_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Special part")).weak());
+    egui::ComboBox::from_id_salt("ks_parts_special_kind").selected_text(st.special_kind.label()).width(ui.available_width().min(260.0)).show_ui(
+        ui,
+        |ui| {
+            for k in SpecialKind::ALL {
+                if ui.selectable_label(st.special_kind == k, k.label()).clicked() && st.special_kind != k {
+                    st.special_kind = k;
+                    st.normalize_special();
+                    st.reset_view();
+                    st.error = None;
+                }
+            }
+        },
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(crate::i18n::t("Call size")).weak());
+            egui::ComboBox::from_id_salt("ks_parts_special_size").selected_text(st.special_size.as_str()).width(110.0).show_ui(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("ks_parts_special_size_list").max_height(220.0).show(ui, |ui| {
+                    for size in special_sizes(st.special_kind) {
+                        if ui.selectable_label(st.special_size == size, size).clicked() && st.special_size != size {
+                            st.special_size = size.to_string();
+                            st.normalize_special();
+                            st.reset_view();
+                            st.error = None;
+                        }
+                    }
+                });
+            });
+        });
+        if st.special_kind.has_length() {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Length L (mm)")).weak());
+                let max = if st.special_kind == SpecialKind::ThreadedRod { 12000.0 } else { 3000.0 };
+                if ui.add(egui::DragValue::new(&mut st.special_length).speed(1.0).range(1.0..=max).max_decimals(1)).changed() {
+                    st.error = None;
+                }
+            });
+        }
+    });
+}
+
+fn draw_hole_inputs(ui: &mut egui::Ui, st: &mut State) {
+    ui.label(RichText::new(crate::i18n::t("Hole kind")).weak());
+    egui::ComboBox::from_id_salt("ks_parts_hole_kind").selected_text(st.hole_kind.label()).width(ui.available_width().min(260.0)).show_ui(ui, |ui| {
+        for k in HoleKind::ALL {
+            if ui.selectable_label(st.hole_kind == k, k.label()).clicked() && st.hole_kind != k {
+                st.hole_kind = k;
+                st.normalize_hole();
+                st.reset_view();
+                st.error = None;
+            }
+        }
+    });
+    if st.hole_kind == HoleKind::PipeTap {
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("Thread series")).weak());
+        let mut thread = st.hole_thread;
+        let labels: Vec<(PipeThread, &str)> = vec![(PipeThread::Pt, "PT"), (PipeThread::Pf, "PF")];
+        if kind_selector(ui, &mut thread, &labels) {
+            st.hole_thread = thread;
+            st.reset_view();
+            st.error = None;
+        }
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(crate::i18n::t("Call size")).weak());
+            egui::ComboBox::from_id_salt("ks_parts_hole_size").selected_text(st.hole_size.as_str()).width(110.0).show_ui(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("ks_parts_hole_size_list").max_height(220.0).show(ui, |ui| {
+                    for size in hole_sizes(st.hole_kind) {
+                        if ui.selectable_label(st.hole_size == size, size).clicked() && st.hole_size != size {
+                            st.hole_size = size.to_string();
+                            st.normalize_hole();
+                            st.reset_view();
+                            st.error = None;
+                        }
+                    }
+                });
+            });
+        });
+        ui.vertical(|ui| {
+            ui.label(RichText::new(crate::i18n::t("Plate thickness (mm)")).weak());
+            if ui.add(egui::DragValue::new(&mut st.hole_thickness).speed(0.5).range(1.0..=500.0).max_decimals(2)).changed() {
+                st.error = None;
+            }
+        });
+        if matches!(st.hole_kind, HoleKind::MTap | HoleKind::PipeTap) {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Tap depth (mm)")).weak());
+                let max = st.hole_thickness.max(0.1);
+                if ui.add(egui::DragValue::new(&mut st.hole_depth).speed(0.5).range(0.1..=max).max_decimals(2)).changed() {
+                    st.error = None;
+                }
+            });
+        }
+    });
+    match st.hole_kind {
+        HoleKind::Through => {
+            ui.add_space(4.0);
+            ui.label(RichText::new(crate::i18n::t("Fit class")).weak());
+            let mut fit = st.hole_fit;
+            let labels: Vec<(HoleFit, &str)> = HoleFit::ALL
+                .iter()
+                .map(|f| {
+                    (
+                        *f,
+                        crate::i18n::t(match f {
+                            HoleFit::Fine => "Fine",
+                            HoleFit::Medium => "Medium",
+                            HoleFit::Coarse => "Coarse",
+                        }),
+                    )
+                })
+                .collect();
+            if kind_selector(ui, &mut fit, &labels) {
+                st.hole_fit = fit;
+                st.reset_view();
+                st.error = None;
+            }
+        }
+        HoleKind::Slot => {
+            ui.add_space(4.0);
+            ui.label(RichText::new(crate::i18n::t("Slot")).weak());
+            let mut slot = st.hole_slot_len;
+            let labels: Vec<(SlotLength, &str)> =
+                vec![(SlotLength::Short, crate::i18n::t("Short slot")), (SlotLength::Long, crate::i18n::t("Long slot"))];
+            if kind_selector(ui, &mut slot, &labels) {
+                st.hole_slot_len = slot;
+                st.reset_view();
+                st.error = None;
+            }
+        }
+        _ => {}
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(crate::i18n::t("View direction")).weak());
+        egui::ComboBox::from_id_salt("ks_parts_hole_view").selected_text(crate::i18n::t(view_key_hole(st.hole_view))).width(116.0).show_ui(
+            ui,
+            |ui| {
+                for v in HoleView::ALL {
+                    if ui.selectable_label(st.hole_view == v, crate::i18n::t(view_key_hole(v))).clicked() && st.hole_view != v {
+                        st.hole_view = v;
+                        st.reset_view();
+                    }
+                }
+            },
+        );
+    });
+}
+
 fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
     match st.category {
         Category::Fastener => draw_fastener_inputs(ui, st),
+        Category::Special => draw_special_inputs(ui, st),
         Category::HBeam => draw_hbeam_inputs(ui, st),
         Category::Angle => draw_angle_inputs(ui, st),
         Category::Channel => draw_channel_inputs(ui, st),
         Category::FlatBar => draw_flatbar_inputs(ui, st),
         Category::Tube => draw_tube_inputs(ui, st),
+        Category::Pipe => draw_pipe_inputs(ui, st),
+        Category::RoundBar => draw_roundbar_inputs(ui, st),
+        Category::Hole => draw_hole_inputs(ui, st),
     }
     ui.add_space(4.0);
+    // Block + attributes switch (default ON) and the MATERIAL attribute of the inserted block.
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut st.include_block, crate::i18n::t("Group into a block (with attributes)"))
+            .on_hover_text(crate::i18n::t("Insert one DXF block with its part information as attributes (BOM); off inserts loose lines"))
+            .changed();
+        ui.label(RichText::new(crate::i18n::t("Material")).weak());
+        egui::ComboBox::from_id_salt("ks_parts_material").selected_text(st.material.as_str()).width(78.0).show_ui(ui, |ui| {
+            for m in ["SS400", "S45C", "SCM435", "SUS304"] {
+                if ui.selectable_label(st.material == m, m).clicked() && st.material != m {
+                    st.material = m.to_string();
+                    st.error = None;
+                }
+            }
+        });
+    });
+    ui.add_space(2.0);
     ui.label(RichText::new(crate::i18n::t("Drawing elements (default: clean part only)")).weak());
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -1056,6 +1624,16 @@ fn verdict_lines(p: &Preview) -> Vec<String> {
                 lines.push(s.clone());
             }
             if let Some(s) = r.summary.get(3) {
+                lines.push(s.clone());
+            }
+        }
+        Preview::Special(r) => {
+            if let Some(s) = r.summary.get(2) {
+                lines.push(s.clone());
+            }
+        }
+        Preview::Hole(r) => {
+            if let Some(s) = r.summary.get(2) {
                 lines.push(s.clone());
             }
         }
@@ -1168,6 +1746,8 @@ fn draw_preview_section(ui: &mut egui::Ui, st: &mut State, computed: &Result<Pre
         }
         Ok(Preview::HBeam(_)) => crate::i18n::t(view_key_beam(st.beam_view)),
         Ok(Preview::Section(_)) => crate::i18n::t(view_key_beam(st.beam_view)),
+        Ok(Preview::Special(_)) => crate::i18n::t("Single part"),
+        Ok(Preview::Hole(_)) => crate::i18n::t(view_key_hole(st.hole_view)),
         Err(_) => "",
     };
     ui.label(RichText::new(format!("{} ({})", crate::i18n::t("Live preview"), tag)).weak());
@@ -1213,11 +1793,45 @@ fn draw_verdict_box(ui: &mut egui::Ui, computed: &Result<Preview, String>) {
     }
 }
 
+/// The BOM view of the palette: parts aggregated from the drawing's KS `INSERT` blocks.
+fn draw_bom_view(ui: &mut egui::Ui, table: &ksparts::BomTable) {
+    let t = Tokens::get();
+    ui.label(
+        RichText::new(crate::tf!("KS part blocks: {scanned} · holes left out: {holes}", scanned = table.scanned, holes = table.excluded_holes))
+            .weak(),
+    );
+    if table.rows.is_empty() {
+        ui.add_space(8.0);
+        ui.label(RichText::new(crate::i18n::t("No KS part blocks in this drawing")).color(t.warn));
+        return;
+    }
+    ui.add_space(4.0);
+    egui::Grid::new("ks_bom_grid").num_columns(5).striped(true).spacing(vec2(4.0, 2.0)).show(ui, |ui| {
+        for h in ["Part", "Spec", "L", "Qty", "Total kg"] {
+            ui.label(RichText::new(crate::i18n::t(h)).strong());
+        }
+        ui.end_row();
+        for r in &table.rows {
+            ui.label(format!("{} {}", r.part_name, if r.material.is_empty() { String::new() } else { format!("·{}", r.material) }));
+            ui.label(r.spec.as_str());
+            ui.label(r.length.as_str());
+            ui.label(r.qty.to_string());
+            ui.label(format!("{:.3}", r.total_mass()));
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(RichText::new(crate::tf!("Total: {qty} pcs · {mass} kg", qty = table.total_qty, mass = format!("{:.3}", table.total_mass))).strong());
+}
+
 /// The KS parts palette. Drawn from `CadApp::draw` on the right edge of the window whenever it is
 /// open for the current drawing.
 pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    if OPEN_REQUEST.swap(false, Ordering::Relaxed) && app.session.doc().is_ok() {
+    let want_parts = OPEN_REQUEST.swap(false, Ordering::Relaxed);
+    let want_bom = OPEN_BOM_REQUEST.swap(false, Ordering::Relaxed);
+    if (want_parts || want_bom) && app.session.doc().is_ok() {
         if app.session.running.as_ref().is_some_and(|r| r.id != "ksparts") {
             app.session.cancel();
         }
@@ -1231,12 +1845,15 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     st.generation = KS_PARTS_GEN.load(Ordering::Relaxed);
                 }
                 st.open = true;
+                st.bom_view = want_bom && !want_parts;
+                st.error = None;
                 set_temp(&ctx, STATE_KEY, st);
             }
             None => {
                 KS_PARTS_GEN.fetch_add(1, Ordering::Relaxed);
                 let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
                 st.open = true;
+                st.bom_view = want_bom && !want_parts;
                 set_temp(&ctx, STATE_KEY, st);
             }
         }
@@ -1275,6 +1892,10 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut close_clicked = false;
     let mut insert_clicked = false;
     let mut rotate_clicked = false;
+    let mut bom_insert_clicked = false;
+    let mut bom_csv_clicked = false;
+    // The BOM view scans the current drawing's KS part blocks.
+    let bom_table = if st.bom_view { app.session.doc().map(ksparts::scan_bom).ok() } else { None };
 
     egui::Panel::right("cc_ks_parts")
         .exact_size(PALETTE_WIDTH)
@@ -1292,50 +1913,104 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
             });
             ui.separator();
-            let bottom = 86.0;
-            let list_h = (ui.available_height() - bottom).max(180.0);
-            egui::ScrollArea::vertical().id_salt("ks_parts_palette_scroll").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-                draw_inputs(ui, &mut st);
-                ui.add_space(6.0);
-                let res = compute_state(&st);
-                draw_preview_section(ui, &mut st, &res);
-                ui.add_space(6.0);
-                draw_verdict_box(ui, &res);
-                ui.label(RichText::new(crate::i18n::t("Wheel: zoom · Drag: pan · Double-click: fit")).weak());
-            });
-            ui.separator();
-            if let Some(err) = &st.error {
-                ui.label(RichText::new(err.as_str()).color(t.warn));
-            }
             ui.horizontal(|ui| {
                 let spacing = ui.spacing().item_spacing.x;
-                let rotate_w = 86.0;
-                let primary_w = (ui.available_width() - rotate_w - spacing).max(120.0);
-                let ok = compute_state(&st).is_ok();
-                let label = if st.picking { crate::i18n::t("Inserting... (Esc ends)") } else { crate::i18n::t("Insert into Drawing (continuous)") };
-                let btn = egui::Button::new(RichText::new(label).color(Color32::WHITE))
-                    .fill(ACTIVE_BLUE)
-                    .stroke(Stroke::NONE)
-                    .min_size(vec2(primary_w, 30.0));
-                let resp = ui
-                    .add_enabled(ok || st.picking, btn)
-                    .on_hover_text(crate::i18n::t("Click points in the drawing to place 1:1 blocks; Esc ends the placement"));
-                if resp.clicked() {
-                    insert_clicked = true;
-                }
-                let rotate = ui.button(RichText::new(crate::i18n::t("Rotate 90°")).strong()).on_hover_text(crate::tf!(
-                    "Rotate the inserted block by 90° counter-clockwise (current {deg}°)",
-                    deg = ks_parts_number(st.rotation_deg)
-                ));
-                if rotate.clicked() {
-                    rotate_clicked = true;
+                let w = ((ui.available_width() - spacing) / 2.0).max(80.0);
+                for (bom, key) in [(false, "Parts"), (true, "BOM (parts list)")] {
+                    let active = st.bom_view == bom;
+                    let rich = RichText::new(crate::i18n::t(key)).color(if active { Color32::WHITE } else { t.text });
+                    let btn = egui::Button::new(rich).fill(if active { ACTIVE_BLUE } else { t.control }).stroke(Stroke::NONE).min_size(vec2(w, 24.0));
+                    if ui.add(btn).clicked() && !active {
+                        st.bom_view = bom;
+                        st.error = None;
+                    }
                 }
             });
-            if st.rotation_deg != 0.0 {
-                ui.label(RichText::new(format!("{}: {}°", crate::i18n::t("Rotation"), ks_parts_number(st.rotation_deg))).weak());
+            let bottom = 86.0;
+            let list_h = (ui.available_height() - bottom).max(180.0);
+            if let Some(table) = &bom_table {
+                egui::ScrollArea::vertical().id_salt("ks_bom_palette_scroll").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                    draw_bom_view(ui, table);
+                });
+                ui.separator();
+                if let Some(err) = &st.error {
+                    ui.label(RichText::new(err.as_str()).color(t.warn));
+                }
+                let has_rows = !table.rows.is_empty();
+                let btn = egui::Button::new(RichText::new(crate::i18n::t("Insert BOM table into drawing")).color(Color32::WHITE))
+                    .fill(ACTIVE_BLUE)
+                    .stroke(Stroke::NONE)
+                    .min_size(vec2(ui.available_width(), 28.0));
+                let resp = ui.add_enabled(has_rows, btn).on_hover_text(crate::i18n::t("Click the table's top-left corner in the drawing"));
+                if resp.clicked() {
+                    bom_insert_clicked = true;
+                }
+                let csv_btn =
+                    egui::Button::new(RichText::new(crate::i18n::t("Export BOM CSV (Excel)")).strong()).min_size(vec2(ui.available_width(), 26.0));
+                let resp = ui.add_enabled(has_rows, csv_btn).on_hover_text(crate::i18n::t("UTF-8 BOM CSV so Korean shows correctly in Excel"));
+                if resp.clicked() {
+                    bom_csv_clicked = true;
+                }
+            } else {
+                egui::ScrollArea::vertical().id_salt("ks_parts_palette_scroll").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+                    draw_inputs(ui, &mut st);
+                    ui.add_space(6.0);
+                    let res = compute_state(&st);
+                    draw_preview_section(ui, &mut st, &res);
+                    ui.add_space(6.0);
+                    draw_verdict_box(ui, &res);
+                    ui.label(RichText::new(crate::i18n::t("Wheel: zoom · Drag: pan · Double-click: fit")).weak());
+                });
+                ui.separator();
+                if let Some(err) = &st.error {
+                    ui.label(RichText::new(err.as_str()).color(t.warn));
+                }
+                ui.horizontal(|ui| {
+                    let spacing = ui.spacing().item_spacing.x;
+                    let rotate_w = 86.0;
+                    let primary_w = (ui.available_width() - rotate_w - spacing).max(120.0);
+                    let ok = compute_state(&st).is_ok();
+                    let label =
+                        if st.picking { crate::i18n::t("Inserting... (Esc ends)") } else { crate::i18n::t("Insert into Drawing (continuous)") };
+                    let btn = egui::Button::new(RichText::new(label).color(Color32::WHITE))
+                        .fill(ACTIVE_BLUE)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(primary_w, 30.0));
+                    let resp = ui
+                        .add_enabled(ok || st.picking, btn)
+                        .on_hover_text(crate::i18n::t("Click points in the drawing to place 1:1 blocks; Esc ends the placement"));
+                    if resp.clicked() {
+                        insert_clicked = true;
+                    }
+                    let rotate = ui.button(RichText::new(crate::i18n::t("Rotate 90°")).strong()).on_hover_text(crate::tf!(
+                        "Rotate the inserted block by 90° counter-clockwise (current {deg}°)",
+                        deg = ks_parts_number(st.rotation_deg)
+                    ));
+                    if rotate.clicked() {
+                        rotate_clicked = true;
+                    }
+                });
+                if st.rotation_deg != 0.0 {
+                    ui.label(RichText::new(format!("{}: {}°", crate::i18n::t("Rotation"), ks_parts_number(st.rotation_deg))).weak());
+                }
             }
         });
 
+    if bom_insert_clicked {
+        st.error = None;
+        if let Err(e) = app.session.start_ksbom_placement(&json!({ "textHeight": 3.0 })) {
+            st.error = Some(e.to_string());
+        }
+    } else if bom_csv_clicked {
+        st.error = None;
+        let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
+        let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
+        let suggested = format!("{}-BOM.csv", stem.unwrap_or_else(|| "Drawing".into()));
+        let _ = app.pick_then(crate::Pick::Save(suggested), move |app, path| {
+            app.run("ksbom", json!({ "csv": path })).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        });
+    }
     if close_clicked {
         if st.picking && app.session.running.as_ref().map(|r| r.id.as_str()) == Some("ksparts") {
             app.session.cancel();

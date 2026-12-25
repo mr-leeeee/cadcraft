@@ -1664,3 +1664,62 @@ menu	Util	实用工具
 	Enter width b and thickness t directly instead of picking a table size	不选规格表尺寸，直接输入宽度 b 与厚度 t
 	Width b (mm)	宽度 b (mm)
 	Thickness t (mm)	厚度 t (mm)
+	KS part pipe	圆管
+	KS part round bar	圆钢·六角钢
+	KS part countersunk bolt	沉头螺栓
+	KS part round head bolt	圆头螺栓
+	KS part set screw	紧定螺钉
+	KS part threaded rod	全螺纹螺柱
+	KS part eye bolt	吊环螺栓
+	KS part anchor bolt	锚栓
+	KS part flange nut	法兰螺母
+	KS part cap nut	盖形螺母
+	KS part wing nut	蝶形螺母
+	KS part M tap	M螺纹孔
+	KS part PT PF tap	PT/PF管螺纹孔
+	KS part counterbore	C'Bore
+	KS part countersink	C'Sink
+	KS part through hole	通孔
+	KS part slot	长圆孔
+	KS menu fasteners	紧固件
+	KS menu steel	型钢
+	KS menu hole tap	孔·攻丝
+	BOM	BOM
+	Pick a part from this group and open the KS parts palette	从此分类选择零件并打开 KS 零件面板
+	Scan the drawing's KS part blocks and open the BOM (parts list) view	汇总图纸中的 KS 零件块并打开 BOM（零件表）视图
+	Group into a block (with attributes)	合并为块（含属性）
+	Insert one DXF block with its part information as attributes (BOM); off inserts loose lines	以带零件信息的属性插入一个 DXF 块（BOM 自动汇总）· 关闭则插入散线
+	Special part	特殊螺栓·螺母
+	Hole kind	孔·攻丝种类
+	Thread series	螺纹系列
+	Plate thickness (mm)	板厚 (mm)
+	Tap depth (mm)	攻丝深度 (mm)
+	Fit class	公差等级
+	Fine	精密
+	Medium	中等
+	Coarse	粗糙
+	Slot	长圆槽
+	Short slot	短槽孔
+	Long slot	长槽孔
+	Pipe family	钢管系列
+	SPP (piping)	SPP (管道用)
+	STK/SGT (structural)	STK/SGT (结构用)
+	Bar kind	棒材种类
+	Round bar	圆钢
+	Hex bar	六角钢
+	Plan view	平面视图
+	Plan + section	平面+断面
+	Parts	零件
+	BOM (parts list)	BOM（零件表）
+	KS part blocks: {scanned} · holes left out: {holes}	KS 零件块 {scanned} 个 · 排除孔 {holes} 个
+	No KS part blocks in this drawing	图纸中没有 KS 零件块
+	Part	零件
+	Spec	规格
+	L	长度
+	Qty	数量
+	Total kg	总重(kg)
+	Total: {qty} pcs · {mass} kg	合计：{qty} 个 · {mass} kg
+	Insert BOM table into drawing	插入 BOM 表到图纸
+	Click the table's top-left corner in the drawing	在图纸上点击表格左上角
+	Export BOM CSV (Excel)	导出 BOM CSV（Excel）
+	UTF-8 BOM CSV so Korean shows correctly in Excel	加 UTF-8 BOM，使 Excel 中韩文不乱码

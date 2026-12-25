@@ -1,10 +1,13 @@
-//! KS 강재 단면 4종 (2차 패치): L형강(등변·부등변 ㄱ형강), ㄷ형강(찬넬), 평철(FB), 각관(각형 강관).
+//! KS 강재 단면 6종: L형강(등변·부등변 ㄱ형강), ㄷ형강(찬넬), 평철(FB), 각관(각형 강관) — 2차 패치 —
+//! 와 원형 강관(SPP·STK), 환봉·육각봉 — 3차 패치 —.
 //!
 //! 내장 데이터(모두 `include_str!`, 런타임 네트워크 없음 — 출처는 `data/README.md`):
 //! - `data/angles.tsv`: KS D 3502 / JIS G 3192 ㄱ형강 53종(등변 40 + 부등변 13).
 //! - `data/channel.tsv`: KS D 3502 / JIS G 3192 경사두께 ㄷ형강 16종.
 //! - `data/flatbar.tsv`: KS D 3052 / JIS G 3194 평철 125종(표준 예시 + 국내 유통 치수).
 //! - `data/tube.tsv`: KS D 3568 / JIS G 3466 각형 강관 77종(정사각 45 + 직사각 32).
+//! - `data/pipe.tsv`: KS D 3507 SPP(15A~300A) 17종 + KS D 3566 STK/SGT(21.7~318.5) 53종.
+//! - `data/roundbar.tsv`: KS D 3051 환봉(Ø6~Ø200) 51종 + 육각봉(대변 6~70) 35종.
 //!
 //! 평철은 표의 호칭 대신 `b`(폭)·`t`(두께)를 직접 받아 사용자 치수로도 만들 수 있다
 //! (JIS G 3194 정의: 폭 500 mm 이하, 두께 100 mm 이하).
@@ -25,6 +28,10 @@ pub const CHANNEL_TSV: &str = include_str!("data/channel.tsv");
 pub const FLATBAR_TSV: &str = include_str!("data/flatbar.tsv");
 /// KS D 3568 / JIS G 3466 각형 강관 TSV (77행).
 pub const TUBE_TSV: &str = include_str!("data/tube.tsv");
+/// KS D 3507 SPP + KS D 3566 STK/SGT 원형 강관 TSV (17 + 53행).
+pub const PIPE_TSV: &str = include_str!("data/pipe.tsv");
+/// KS D 3051 환봉 + 육각봉 TSV (51 + 35행).
+pub const ROUNDBAR_TSV: &str = include_str!("data/roundbar.tsv");
 
 /// 사용자 평철 폭 상한 (mm) — JIS G 3194 정의(폭 500 mm 이하).
 pub const FLATBAR_MAX_B: f64 = 500.0;
@@ -35,7 +42,7 @@ pub const FLATBAR_MAX_T: f64 = 100.0;
 // Enums
 // ---------------------------------------------------------------------------------------------
 
-/// The four steel-section families added in the 2nd patch.
+/// The steel-section families: four added in the 2nd patch, pipe and round/hex bar in the 3rd.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SectionCategory {
     /// L형강 / ㄱ형강 (angles, KS D 3502).
@@ -46,11 +53,22 @@ pub enum SectionCategory {
     FlatBar,
     /// 각관 / 각형 강관 (hollow structural sections, KS D 3568).
     Tube,
+    /// 원형 강관 (SPP KS D 3507 / STK·SGT KS D 3566).
+    Pipe,
+    /// 환봉·육각봉 (round / hex bars, KS D 3051).
+    RoundBar,
 }
 
 impl SectionCategory {
     /// Every section family, in strip order.
-    pub const ALL: [SectionCategory; 4] = [SectionCategory::Angle, SectionCategory::Channel, SectionCategory::FlatBar, SectionCategory::Tube];
+    pub const ALL: [SectionCategory; 6] = [
+        SectionCategory::Angle,
+        SectionCategory::Channel,
+        SectionCategory::FlatBar,
+        SectionCategory::Tube,
+        SectionCategory::Pipe,
+        SectionCategory::RoundBar,
+    ];
 
     /// JSON `category` key.
     pub fn key(self) -> &'static str {
@@ -59,6 +77,8 @@ impl SectionCategory {
             SectionCategory::Channel => "channel",
             SectionCategory::FlatBar => "flatbar",
             SectionCategory::Tube => "tube",
+            SectionCategory::Pipe => "pipe",
+            SectionCategory::RoundBar => "roundbar",
         }
     }
 
@@ -70,6 +90,10 @@ impl SectionCategory {
             "channel" | "ㄷ형강" | "ㄷ" | "찬넬" | "채널" | "chan" | "[" | "c채널" => SectionCategory::Channel,
             "flatbar" | "fb" | "평철" | "평강" | "플랫바" | "flat" | "flatsteelbar" => SectionCategory::FlatBar,
             "tube" | "각관" | "각형강관" | "각파이프" | "사각관" | "사각파이프" | "shs" | "rhs" | "hollow" => SectionCategory::Tube,
+            "pipe" | "원형강관" | "원관" | "원형파이프" | "강관" | "파이프" | "steelpipe" | "roundpipe" => SectionCategory::Pipe,
+            "roundbar" | "round" | "환봉" | "원형봉" | "원형강" | "라운드바" | "육각봉" | "육각강" | "hexbar" | "hex" | "봉강" => {
+                SectionCategory::RoundBar
+            }
             _ => return None,
         })
     }
@@ -81,6 +105,8 @@ impl SectionCategory {
             SectionCategory::Channel => "ㄷ형강",
             SectionCategory::FlatBar => "평철",
             SectionCategory::Tube => "각관",
+            SectionCategory::Pipe => "원형 강관",
+            SectionCategory::RoundBar => "환봉",
         }
     }
 
@@ -90,6 +116,112 @@ impl SectionCategory {
             SectionCategory::Angle | SectionCategory::Channel => "KS D 3502",
             SectionCategory::FlatBar => "KS D 3052",
             SectionCategory::Tube => "KS D 3568",
+            SectionCategory::Pipe => "KS D 3507 / KS D 3566",
+            SectionCategory::RoundBar => "KS D 3051",
+        }
+    }
+}
+
+/// 원형 강관 계열: 배관용 SPP(KS D 3507) 또는 구조용 STK·SGT(KS D 3566).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PipeKind {
+    /// KS D 3507 배관용 탄소강관 (SPP, 구 JIS G 3452 SGP).
+    Spp,
+    /// KS D 3566 일반구조용 탄소강관 (구 STK400, 현행 SGT275).
+    Sgt,
+}
+
+impl PipeKind {
+    /// Both kinds, in dialog order.
+    pub const ALL: [PipeKind; 2] = [PipeKind::Spp, PipeKind::Sgt];
+
+    /// Data `kind` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            PipeKind::Spp => "spp",
+            PipeKind::Sgt => "sgt",
+        }
+    }
+
+    /// Parse a kind key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_lowercase().replace([' ', '\t'], "");
+        Some(match k.as_str() {
+            "spp" | "sgp" | "ksd3507" | "배관용" | "배관용탄소강관" | "일반배관용" => PipeKind::Spp,
+            "sgt" | "stk" | "stk400" | "sgt275" | "ksd3566" | "구조용" | "일반구조용" | "일반구조용탄소강관" => PipeKind::Sgt,
+            _ => return None,
+        })
+    }
+
+    /// Korean label.
+    pub fn label(self) -> &'static str {
+        match self {
+            PipeKind::Spp => "SPP (배관용)",
+            PipeKind::Sgt => "STK/SGT (구조용)",
+        }
+    }
+
+    /// Section description used in titles and summaries.
+    pub fn description(self) -> &'static str {
+        match self {
+            PipeKind::Spp => "배관용 탄소강관 (SPP)",
+            PipeKind::Sgt => "일반구조용 탄소강관 (STK/SGT)",
+        }
+    }
+
+    /// Dimension standard.
+    pub fn standard(self) -> &'static str {
+        match self {
+            PipeKind::Spp => "KS D 3507",
+            PipeKind::Sgt => "KS D 3566",
+        }
+    }
+}
+
+/// 환봉 계열: 원형(환봉) 또는 육각봉.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RoundBarKind {
+    /// 환봉 (원형강).
+    Round,
+    /// 육각봉 (육각강, 대변 거리).
+    Hex,
+}
+
+impl RoundBarKind {
+    /// Both kinds, in dialog order.
+    pub const ALL: [RoundBarKind; 2] = [RoundBarKind::Round, RoundBarKind::Hex];
+
+    /// Data `kind` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            RoundBarKind::Round => "round",
+            RoundBarKind::Hex => "hex",
+        }
+    }
+
+    /// Parse a kind key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_lowercase().replace([' ', '\t'], "");
+        Some(match k.as_str() {
+            "round" | "roundbar" | "환봉" | "원형봉" | "원형강" | "라운드바" => RoundBarKind::Round,
+            "hex" | "hexbar" | "육각" | "육각봉" | "육각강" => RoundBarKind::Hex,
+            _ => return None,
+        })
+    }
+
+    /// Korean label.
+    pub fn label(self) -> &'static str {
+        match self {
+            RoundBarKind::Round => "환봉",
+            RoundBarKind::Hex => "육각봉",
+        }
+    }
+
+    /// Section description used in titles and summaries.
+    pub fn description(self) -> &'static str {
+        match self {
+            RoundBarKind::Round => "환봉(원형강)",
+            RoundBarKind::Hex => "육각봉(육각강)",
         }
     }
 }
@@ -259,6 +391,40 @@ pub struct FlatBarSection {
     pub custom: bool,
 }
 
+/// One row of `pipe.tsv` (mm, cm², kg/m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipeSection {
+    /// Pipe family (SPP or STK/SGT).
+    pub kind: PipeKind,
+    /// Designation, e.g. `SPP-15A` or `STK-48.6×2.3`.
+    pub name: String,
+    /// Reference nominal size (`15A`); empty for structural sizes with no pipe call-out.
+    pub label: String,
+    /// Outside diameter `D` (mm).
+    pub od: f64,
+    /// Wall thickness `t` (mm).
+    pub t: f64,
+    /// Cross-section area (cm²) = π·t·(D − t)/100.
+    pub area_cm2: f64,
+    /// Unit mass (kg/m) = 0.02466·t·(D − t).
+    pub weight_kg_m: f64,
+}
+
+/// One row of `roundbar.tsv` (mm, cm², kg/m).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoundBarSection {
+    /// Round or hex.
+    pub kind: RoundBarKind,
+    /// Designation, e.g. `Ø16` or `HEX-19`.
+    pub name: String,
+    /// Diameter `d` (round) or across-flats `s` (hex), mm.
+    pub d: f64,
+    /// Cross-section area (cm²).
+    pub area_cm2: f64,
+    /// Unit mass (kg/m) = area × 0.785.
+    pub weight_kg_m: f64,
+}
+
 /// One row of `tube.tsv` (mm, cm², kg/m).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TubeSection {
@@ -406,6 +572,58 @@ pub fn tubes() -> &'static [TubeSection] {
     LIST.get_or_init(parse_tubes)
 }
 
+fn parse_pipes() -> Vec<PipeSection> {
+    tsv_rows(PIPE_TSV)
+        .filter_map(|c| {
+            if c.len() < 7 {
+                return None;
+            }
+            let kind = match c[0] {
+                "spp" => PipeKind::Spp,
+                "sgt" => PipeKind::Sgt,
+                _ => return None,
+            };
+            Some(PipeSection {
+                kind,
+                name: c[1].trim().to_string(),
+                label: c[2].trim().to_string(),
+                od: opt_f(c[3])?,
+                t: opt_f(c[4])?,
+                area_cm2: opt_f(c[5])?,
+                weight_kg_m: opt_f(c[6])?,
+            })
+        })
+        .collect()
+}
+
+fn parse_roundbars() -> Vec<RoundBarSection> {
+    tsv_rows(ROUNDBAR_TSV)
+        .filter_map(|c| {
+            if c.len() < 5 {
+                return None;
+            }
+            let kind = match c[0] {
+                "round" => RoundBarKind::Round,
+                "hex" => RoundBarKind::Hex,
+                _ => return None,
+            };
+            Some(RoundBarSection { kind, name: c[1].trim().to_string(), d: opt_f(c[2])?, area_cm2: opt_f(c[3])?, weight_kg_m: opt_f(c[4])? })
+        })
+        .collect()
+}
+
+/// All embedded KS pipe rows (70: SPP 17 + STK/SGT 53), parsed once.
+pub fn pipes() -> &'static [PipeSection] {
+    static LIST: OnceLock<Vec<PipeSection>> = OnceLock::new();
+    LIST.get_or_init(parse_pipes)
+}
+
+/// All embedded KS round/hex bar rows (86: round 51 + hex 35), parsed once.
+pub fn roundbars() -> &'static [RoundBarSection] {
+    static LIST: OnceLock<Vec<RoundBarSection>> = OnceLock::new();
+    LIST.get_or_init(parse_roundbars)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Name normalisation and lookup
 // ---------------------------------------------------------------------------------------------
@@ -524,6 +742,87 @@ pub fn default_tube_name(kind: TubeKind) -> &'static str {
     }
 }
 
+const PIPE_PREFIXES: [&str; 8] = ["원형강관-", "원형강관", "강관-", "강관", "SPP-", "SPP", "STK-", "STK"];
+const HEX_PREFIXES: [&str; 8] = ["HEX-", "HEX", "육각봉-", "육각봉", "육각-", "육각", "⬡-", "⬡"];
+const ROUND_PREFIXES: [&str; 10] = ["ROUNDBAR-", "ROUND-", "DIA-", "환봉-", "환봉", "Ø", "ø", "φ", "Φ", "D"];
+
+/// Look up a pipe by designation: `SPP-15A`, `15A` (SPP), `STK-48.6×2.3`, `48.6×2.3`, `SGT-114.3×4.5`.
+pub fn find_pipe(name: &str) -> Option<&'static PipeSection> {
+    let list = pipes();
+    let raw = name.trim();
+    let up = raw.to_ascii_uppercase().replace([' ', '\t'], "").replace(['*', 'X'], "×");
+    // By designation (`SPP-15A`, `STK-21.7×2.0`, `SGT-…`; a bare `15A` is SPP).
+    let target = if let Some(rest) = up.strip_prefix("SGT-") { format!("STK-{rest}") } else { up.clone() };
+    if let Some(p) = list.iter().find(|p| p.name.to_ascii_uppercase() == target) {
+        return Some(p);
+    }
+    if let Some(p) = list.iter().find(|p| !p.label.is_empty() && p.label.to_ascii_uppercase() == up) {
+        return Some(p);
+    }
+    // By `D×t` (the SPP row is checked first; structural pipe sizes differ).
+    if let Some(v) = parse_dim_name(raw, &PIPE_PREFIXES, 2)
+        && let Some(p) = list.iter().find(|p| close(p.od, v[0]) && close(p.t, v[1]))
+    {
+        return Some(p);
+    }
+    None
+}
+
+/// Pipe designations, optionally limited to one family.
+pub fn pipe_names(kind: Option<PipeKind>) -> Vec<&'static str> {
+    pipes().iter().filter(|p| kind.is_none_or(|k| p.kind == k)).map(|p| p.name.as_str()).collect()
+}
+
+/// Default pipe designation for each family (palette defaults; they exist in the table).
+pub fn default_pipe_name(kind: PipeKind) -> &'static str {
+    match kind {
+        PipeKind::Spp => "SPP-15A",
+        PipeKind::Sgt => "STK-48.6×2.3",
+    }
+}
+
+/// Look up a round or hex bar by designation: `Ø16`, `16`, `D16`, `HEX-19`, `육각 19`.
+pub fn find_roundbar(name: &str) -> Option<&'static RoundBarSection> {
+    let list = roundbars();
+    let raw = name.trim();
+    // Designations contain the letter X (`HEX-19`), so only the dimension parser folds `X`/`*` into `×`.
+    let up = raw.to_ascii_uppercase().replace([' ', '\t'], "");
+    if let Some(p) = list.iter().find(|p| p.name.to_ascii_uppercase() == up) {
+        return Some(p);
+    }
+    // Round bar first: a bare number (`16`) means a round bar; hex needs its `HEX-`/`육각` marker.
+    if let Some(v) = parse_dim_name(raw, &ROUND_PREFIXES, 1)
+        && let Some(p) = list.iter().find(|p| p.kind == RoundBarKind::Round && close(p.d, v[0]))
+    {
+        return Some(p);
+    }
+    let bare = up.strip_prefix('Ø').unwrap_or(&up);
+    if let Ok(v) = bare.parse::<f64>()
+        && let Some(p) = list.iter().find(|p| p.kind == RoundBarKind::Round && close(p.d, v))
+    {
+        return Some(p);
+    }
+    if let Some(v) = parse_dim_name(raw, &HEX_PREFIXES, 1)
+        && let Some(p) = list.iter().find(|p| p.kind == RoundBarKind::Hex && close(p.d, v[0]))
+    {
+        return Some(p);
+    }
+    None
+}
+
+/// Round/hex bar designations, optionally limited to one kind.
+pub fn roundbar_names(kind: Option<RoundBarKind>) -> Vec<&'static str> {
+    roundbars().iter().filter(|p| kind.is_none_or(|k| p.kind == k)).map(|p| p.name.as_str()).collect()
+}
+
+/// Default round/hex bar designation for each kind.
+pub fn default_roundbar_name(kind: RoundBarKind) -> &'static str {
+    match kind {
+        RoundBarKind::Round => "Ø16",
+        RoundBarKind::Hex => "HEX-19",
+    }
+}
+
 /// Guess the section family from a designation (used when `category` is omitted in JSON).
 /// Returns `None` for names that are not one of the four section families (e.g. H-beams).
 pub fn guess_section_category(name: &str) -> Option<SectionCategory> {
@@ -539,6 +838,12 @@ pub fn guess_section_category(name: &str) -> Option<SectionCategory> {
     if find_tube(name).is_some() {
         return Some(SectionCategory::Tube);
     }
+    if find_pipe(name).is_some() {
+        return Some(SectionCategory::Pipe);
+    }
+    if find_roundbar(name).is_some() {
+        return Some(SectionCategory::RoundBar);
+    }
     let up = name.trim().to_ascii_uppercase();
     if name.trim_start().starts_with('ㄱ') || up.starts_with("L-") || up.starts_with("L") {
         return Some(SectionCategory::Angle);
@@ -551,6 +856,22 @@ pub fn guess_section_category(name: &str) -> Option<SectionCategory> {
     }
     if name.trim_start().starts_with('□') || up.starts_with("SH") || up.starts_with("RH") || name.trim_start().starts_with("각관") {
         return Some(SectionCategory::Tube);
+    }
+    if up.starts_with("SPP")
+        || up.starts_with("STK")
+        || up.starts_with("SGT")
+        || name.trim_start().starts_with("원형")
+        || name.trim_start().starts_with("강관")
+    {
+        return Some(SectionCategory::Pipe);
+    }
+    if up.starts_with("HEX")
+        || name.trim_start().starts_with("환봉")
+        || name.trim_start().starts_with("육각")
+        || name.trim_start().starts_with('Ø')
+        || name.trim_start().starts_with('φ')
+    {
+        return Some(SectionCategory::RoundBar);
     }
     None
 }
@@ -591,6 +912,10 @@ pub enum SectionProfile {
     FlatBar(FlatBarSection),
     /// 각관.
     Tube(TubeSection),
+    /// 원형 강관.
+    Pipe(PipeSection),
+    /// 환봉·육각봉.
+    RoundBar(RoundBarSection),
 }
 
 impl SectionProfile {
@@ -601,6 +926,8 @@ impl SectionProfile {
             SectionProfile::Channel(c) => &c.name,
             SectionProfile::FlatBar(f) => &f.name,
             SectionProfile::Tube(t) => &t.name,
+            SectionProfile::Pipe(p) => &p.name,
+            SectionProfile::RoundBar(r) => &r.name,
         }
     }
 
@@ -611,6 +938,8 @@ impl SectionProfile {
             SectionProfile::Channel(c) => c.area_cm2,
             SectionProfile::FlatBar(f) => f.area_cm2,
             SectionProfile::Tube(t) => t.area_cm2,
+            SectionProfile::Pipe(p) => p.area_cm2,
+            SectionProfile::RoundBar(r) => r.area_cm2,
         }
     }
 
@@ -621,6 +950,8 @@ impl SectionProfile {
             SectionProfile::Channel(c) => c.weight_kg_m,
             SectionProfile::FlatBar(f) => f.weight_kg_m,
             SectionProfile::Tube(t) => t.weight_kg_m,
+            SectionProfile::Pipe(p) => p.weight_kg_m,
+            SectionProfile::RoundBar(r) => r.weight_kg_m,
         }
     }
 
@@ -631,6 +962,8 @@ impl SectionProfile {
             SectionProfile::Channel(c) => c.b,
             SectionProfile::FlatBar(f) => f.b,
             SectionProfile::Tube(t) => t.b,
+            SectionProfile::Pipe(p) => p.od,
+            SectionProfile::RoundBar(r) => r.d,
         }
     }
 
@@ -641,6 +974,8 @@ impl SectionProfile {
             SectionProfile::Channel(c) => c.h,
             SectionProfile::FlatBar(f) => f.t,
             SectionProfile::Tube(t) => t.h,
+            SectionProfile::Pipe(p) => p.od,
+            SectionProfile::RoundBar(r) => r.d,
         }
     }
 }
@@ -728,6 +1063,27 @@ fn resolve_profile(inp: &SectionInput) -> std::result::Result<SectionProfile, St
             })?;
             Ok(SectionProfile::Tube(row))
         }
+        SectionCategory::Pipe => {
+            let n = name.ok_or_else(|| "`name` (원형 강관 호칭, 예: SPP-15A, STK-48.6×2.3)이 필요합니다".to_string())?;
+            let row = find_pipe(n).cloned().ok_or_else(|| {
+                format!(
+                    "원형 강관 `{n}`이(가) 데이터에 없습니다 (예: SPP-15A · SPP 15A~300A 17종 + STK/SGT 21.7~318.5 53종, 전체 {}종)",
+                    pipes().len()
+                )
+            })?;
+            Ok(SectionProfile::Pipe(row))
+        }
+        SectionCategory::RoundBar => {
+            let n = name.ok_or_else(|| "`name` (환봉·육각봉 호칭, 예: Ø16, HEX-19)이 필요합니다".to_string())?;
+            let row = find_roundbar(n).cloned().ok_or_else(|| {
+                format!(
+                    "환봉·육각봉 `{n}`이(가) 데이터에 없습니다 (예: Ø16, HEX-19 · 환봉 Ø6~Ø200 {}종 + 육각봉 6~70 {}종)",
+                    roundbars().iter().filter(|r| r.kind == RoundBarKind::Round).count(),
+                    roundbars().iter().filter(|r| r.kind == RoundBarKind::Hex).count()
+                )
+            })?;
+            Ok(SectionProfile::RoundBar(row))
+        }
     }
 }
 
@@ -745,6 +1101,8 @@ fn section_title(profile: &SectionProfile) -> String {
         SectionProfile::Channel(c) => format!("{} · KS D 3502 · ㄷ형강(찬넬)", c.name),
         SectionProfile::FlatBar(f) => format!("{} · KS D 3052 · 평철(평강)", f.name),
         SectionProfile::Tube(t) => format!("{} · KS D 3568 · {}", t.name, t.kind.description()),
+        SectionProfile::Pipe(p) => format!("{} · {} · {}", p.name, p.kind.standard(), p.kind.description()),
+        SectionProfile::RoundBar(r) => format!("{} · KS D 3051 · {}", r.name, r.kind.description()),
     }
 }
 
@@ -778,6 +1136,26 @@ fn section_summary(profile: &SectionProfile) -> Vec<String> {
             format!("각관(각형 강관) · KS D 3568 · {}", t.kind.description()),
             format!("H {} · B {} · t {} · 모서리 R {} (2t) / 안쪽 R {}", fmt(t.h), fmt(t.b), fmt(t.t), fmt(t.r_out), fmt(t.r_in)),
             format!("단면적 {} cm² · 단위중량 {} kg/m", fmt(t.area_cm2), fmt(t.weight_kg_m)),
+        ],
+        SectionProfile::Pipe(p) => vec![
+            format!("원형 강관 · {} · {}", p.kind.standard(), p.kind.description()),
+            format!(
+                "D {} · t {}{} · 안지름 {}",
+                fmt(p.od),
+                fmt(p.t),
+                if p.label.is_empty() { String::new() } else { format!(" · 참고 호칭 {}", p.label) },
+                fmt(p.od - 2.0 * p.t)
+            ),
+            format!("단면적 {} cm² · 단위중량 {} kg/m", fmt(p.area_cm2), fmt(p.weight_kg_m)),
+        ],
+        SectionProfile::RoundBar(r) => vec![
+            format!("{} · KS D 3051 · {}", r.kind.label(), r.kind.description()),
+            if r.kind == RoundBarKind::Hex {
+                format!("대변 s {} · 대각 {}", fmt(r.d), fmt(r.d * 2.0 / 3.0_f64.sqrt()))
+            } else {
+                format!("지름 Ø{}", fmt(r.d))
+            },
+            format!("단면적 {} cm² · 단위중량 {} kg/m", fmt(r.area_cm2), fmt(r.weight_kg_m)),
         ],
     }
 }
@@ -814,6 +1192,23 @@ fn section_check(profile: &SectionProfile) -> KsCheck {
             fmt(t.weight_kg_m),
             fmt(t.r_out),
             t.kind.description()
+        ),
+        SectionProfile::Pipe(p) => format!(
+            "A = {} cm² · 단위중량 {} kg/m · D={} mm · t={} mm ({} {})",
+            fmt(p.area_cm2),
+            fmt(p.weight_kg_m),
+            fmt(p.od),
+            fmt(p.t),
+            p.kind.standard(),
+            p.kind.description()
+        ),
+        SectionProfile::RoundBar(r) => format!(
+            "A = {} cm² · 단위중량 {} kg/m · {}={} mm (KS D 3051 {})",
+            fmt(r.area_cm2),
+            fmt(r.weight_kg_m),
+            if r.kind == RoundBarKind::Hex { "대변 s" } else { "Ø" },
+            fmt(r.d),
+            r.kind.description()
         ),
     };
     KsCheck { id: "section", label: "단면 성능", verdict: Verdict::Ok, message }
@@ -881,7 +1276,20 @@ pub fn compute_section(inp: &SectionInput) -> std::result::Result<SectionResult,
 
 /// Parse the `ksparts` parameters of one of the four steel-section families.
 pub fn parse_section_params(cat: SectionCategory, p: &Value) -> std::result::Result<SectionInput, String> {
-    let name = str_param(p, &["name", "section"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut name = str_param(p, &["name", "section"]).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // Pipe and round bar also take the family with `kind` (and fall back to that kind's default designation).
+    if cat == SectionCategory::Pipe
+        && let Some(k) = str_param(p, &["kind"]).and_then(PipeKind::from_key)
+        && name.as_deref().is_none_or(|n| find_pipe(n).is_none_or(|r| r.kind != k))
+    {
+        name = Some(default_pipe_name(k).to_string());
+    }
+    if cat == SectionCategory::RoundBar
+        && let Some(k) = str_param(p, &["kind"]).and_then(RoundBarKind::from_key)
+        && name.as_deref().is_none_or(|n| find_roundbar(n).is_none_or(|r| r.kind != k))
+    {
+        name = Some(default_roundbar_name(k).to_string());
+    }
     let b = fopt(p, &["b", "width"], "b")?;
     let t = fopt(p, &["t", "thickness"], "t")?;
     let length = fopt(p, &["length", "L", "len"], "length")?.unwrap_or(1000.0);
@@ -930,6 +1338,19 @@ pub(super) fn section_json(res: &SectionResult, handles: &[cadcraft_doc::Handle]
             m.insert("t".into(), json!(t.t));
             m.insert("rOut".into(), json!(t.r_out));
             m.insert("rIn".into(), json!(t.r_in));
+        }
+        SectionProfile::Pipe(p) => {
+            m.insert("kind".into(), json!(p.kind.key()));
+            m.insert("label".into(), json!(p.label));
+            m.insert("D".into(), json!(p.od));
+            m.insert("t".into(), json!(p.t));
+            m.insert("id".into(), json!(p.od - 2.0 * p.t));
+            m.insert("standard".into(), json!(p.kind.standard()));
+        }
+        SectionProfile::RoundBar(r) => {
+            m.insert("kind".into(), json!(r.kind.key()));
+            m.insert("d".into(), json!(r.d));
+            m.insert("standard".into(), json!("KS D 3051"));
         }
     }
     m.insert("areaCm2".into(), json!(res.profile.area_cm2()));

@@ -84,3 +84,62 @@
 - `tube.tsv`: `kind name H B t r_out r_in area_cm2 weight_kg_m` — `kind` = `shs`(정사각) | `rhs`(직사각), `H` = 긴 변, `B` = 짧은 변
 
 데이터 생성 스크립트(표 원문 내장)는 레포 밖 `/workspace/.work-ks-parts-data/build_ks_sections_data.py` 에 둡니다.
+
+## 3차 패치(v3) 데이터 — 원형 강관 · 환봉/육각봉 · 특수 볼트/너트 · 홀/탭
+
+데이터 생성 스크립트는 레포 밖 `/workspace/.work-ks-parts-data/build_ks_v3_data.py` 에 둡니다.
+모든 표는 2026-12-25 공개 규격표·제조사 자료를 대조해 정리했고, DRM 이 걸린 유료 PDF(KS 원문 PDF·JIS 원문 PDF)는
+재배포하지 않았습니다. 아래 "미확인/주의" 항목을 먼저 읽어 주세요.
+
+### pipe.tsv — 원형 강관 70행 (SPP 17 + STK/SGT 53)
+
+- **출처**: KS D 3507 배관용 탄소강관(SPP, 구 JIS G 3452 SGP) 표는 excone.co.kr·drain.kr·주연스틸·신한철강 공개 규격표,
+  KS D 3566 일반구조용 탄소강관(구 STK400 → 현행 SGT275) 표는 excone.co.kr·앤에스·jooyeonsteel 공개 규격표를 대조했습니다.
+- 열: `kind name label od t area_cm2 weight_kg_m` — `kind` = `spp` | `sgt`, `name` = `SPP-15A` / `STK-48.6×2.3`,
+  `label` = 참고 호칭(`15A`, 구조용은 빈칸), 단위 mm·cm²·kg/m.
+- **단위중량은 공식 값 `0.02466·t·(D − t)` kg/m 를 3자리로 반올림**해 싣고, `단면적 = π·t·(D − t)/100 cm²`
+  (검산 `단면적 × 0.785` 일치, 전 70행 0.5% 이내).
+- **카탈로그 이상치 보고(솔직 메모)**: 유통 표에서 SPP `15A 1.25`(공식 1.24), `25A 2.45`(2.46), `65A 6.34`(6.54)처럼
+  공식값과 0.1~0.2 kg/m 어긋나는 행이 보였습니다(일부 표가 구 JIS SGP 두께를 혼용). 표는 공식값을 쓰고 그대로 반올림했습니다.
+- SPP 는 15A~300A 대표 전 규격(17종), STK/SGT 는 21.7×2.0 ~ 318.5×7.9 의 대표 두께 조합 53종입니다(전 두께 조합 아님).
+
+### roundbar.tsv — 환봉 51 + 육각봉 35 = 86행
+
+- **출처**: KS D 3051(환봉·육각봉) 공개 규격표(excone.co.kr·어진철강). 표준 지름은 단계별(Ø6~Ø200)이며 저탄소강 환봉의
+  단위중량 열을 그대로 대조했습니다.
+- 열: `kind name d area_cm2 weight_kg_m` — `kind` = `round` | `hex`, `name` = `Ø16` / `HEX-19`, `d` = 지름(환봉) 또는 대변(육각봉) mm.
+- 공식: 환봉 `A = π·d²/400 cm²`, 육각봉 `A = 0.866·s²/100 cm²`, `단위중량 = A × 0.785`.
+  예: Ø16 → 2.011 cm², 1.58 kg/m · HEX-19 → 3.126 cm², 2.454 kg/m.
+- **주의**: 육각봉은 규격표(KS D 3051 / JIS G 3191)의 대표 대변 치수 6~70 mm 중 국내 유통 행만 실었습니다(35종).
+  환봉은 Ø6~Ø200 의 표준 단계 지름 전부(51종)입니다.
+
+### special_*.tsv — 특수 볼트/너트 84행 (9개 표)
+
+| 표 | 행 수 | 규격(출처) | 열 |
+|---|---|---|---|
+| `special_countersunk.tsv` | 10 (M3~M24) | ISO 10642 / JIS B 1194 (구 DIN 7991) 접시머리볼트 90° | `size d p dk k s` |
+| `special_roundhead.tsv` | 7 (M5~M20) | DIN 603 (ISO 8677) 둥근머리볼트(사각목) | `size d p dk k v f` |
+| `special_setscrew.tsv` | 10 (M3~M20) | KS B 1028 / ISO 4026~4029 (구 DIN 913~916) 무두볼트(육각구멍) | `size d p s t dp dz` |
+| `special_threadedrod.tsv` | 16 (M3~M64) | DIN 975 / DIN 976-1 전산볼트 | `size d p kg_m` |
+| `special_eyebolt.tsv` | 10 (M6~M24) | DIN 580 아이볼트(카탈로그 개당 중량 포함) | `size d p d2 d3 d4 e h k l mass_pc` |
+| `special_anchor.tsv` | 5 (M8~M20) | 웨지 앵커 공개 제조사 자료(솔바행거·굿나잇몰) | `size d nut_s insert_depth hole_depth` |
+| `special_flangenut.tsv` | 8 (M5~M20) | ISO 4161 (DIN 6923 / EN 1661) 플랜지너트 | `size d p s e dc dw m c` |
+| `special_capnut.tsv` | 9 (M5~M20) | DIN 917 캡너트 | `size d p s e dw h t w` |
+| `special_wingnut.tsv` | 9 (M4~M16) | DIN 315 나비너트 | `size d p d2 d3 e g1 m h` |
+
+- **개당 중량**: 표에 카탈로그 값이 있는 아이볼트(`mass_pc`)·전산볼트(`kg_m`)는 표값을 쓰고, 나머지는 공식 치수로 계산한
+  **근사값**(7.85 g/cm³, 모서리·모따기·나사산 제외)입니다. 화면·BOM 의 중량은 이 근사값임을 감안하세요.
+- **주의(제조사·규격 차이)**: 렌치볼트 카운터보어는 JIS B 1176 발췌값을 쓰는데 DIN 974-1 은 지름이 0.5~1 mm 더 큽니다.
+  웨지 앵커는 제조사 공개 치수(5종)만 실었고 규격 표준이 아닙니다. 무두볼트는 평면(평면형) 기준이며 끝 모양(평면·뭉툭·뾰족)별 행은 나누지 않았습니다.
+
+### holes.tsv — 홀·탭 75행
+
+- 열: `kind size d p drill a b c` — `kind` = `mtap` | `pipetap` | `clearance` | `cbore` | `csink` | `slot`.
+  - `mtap` 17행 (M3~M36): `d` 공칭, `p` 피치, `drill` = 탭 드릴(= d − P, 절삭탭). 출처 KS B 0201 / ISO 965 6H 공개 표.
+  - `pipetap` 9행 (1/8~2inch): `d` 기준 외경, `p` 피치, `drill` = PT(테이퍼) 드릴, `a` = PF(평행) 드릴. 출처 KS B 0222 / JIS B 0203 공개 표.
+  - `clearance` 15행 (M3~M30): `d` 볼트 지름, `a` = 정밀, `drill` = 보통, `c` = 거친 관통홀(ISO 273).
+  - `cbore` 15행 (M3~M30): `drill` = 보통 관통홀, `a` = 카운터보어 지름, `b` = 깊이 (JIS B 1176 발췌, ISO 4762 머리 기준).
+  - `csink` 10행 (M3~M20): `drill` = 보통 관통홀, `a` = 싱크 지름(ISO 10642 이론 머리 지름, 90°), `b` = 깊이, `c` = 90(각도°).
+  - `slot` 9행 (M12~M30): `a` = 폭, `b` = 짧은 장공 전장, `c` = 긴 장공 전장 (EN 1090-2 표 11 / AISC 360 표 J3.3M).
+- **주의**: PT/PF 드릴 지름은 규격판·제조사에 따라 ±0.2 mm 차이가 있습니다. 장공은 구조용 볼트 장공만 실었고(기계용 장공은 표준이 없음)
+  상업용 장공 치수는 싣지 않았습니다.

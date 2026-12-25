@@ -13,8 +13,20 @@
 //!   형강 데이터는 <https://utilunit.com/ko/jis-h-beams/> (KS D 3502 / JIS G 3192 표, 2026-12-24 파싱)이다.
 //!   자세한 출처·열 정의는 `ksparts/data/README.md` 참조.
 //!
-//! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`])이고, 이 파일은 데이터 파싱,
-//! JSON 명령 실행(`ksparts`), 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
+//! 2차 패치(강재 단면 4종: L형강·ㄷ형강·평철·각관)에 이어 **3차 패치(v3)** 범위:
+//! - 원형 강관(SPP KS D 3507 / STK·SGT KS D 3566 70종), 환봉·육각봉(KS D 3051 86종),
+//!   특수 볼트·너트 9종 84행(접시/둥근/무두/전산/아이/앵커볼트, 플랜지/캡/나비너트),
+//!   홀·탭 75행(M탭, PT/PF탭, C'Bore, C'Sink, 관통홀, 장공) — `data/README.md` 참조.
+//! - 부품 삽입은 기본적으로 DXF 호환 `BLOCK`/`INSERT` + `ATTDEF`/`ATTRIB` 8개(`block.rs`):
+//!   `KS_STD`, `CATEGORY`, `PART_NAME`, `SPEC`, `LENGTH`, `MATERIAL`, `UNIT_MASS`, `MASS`
+//!   (기본 ON, `include_block: false` 면 1·2차처럼 낱개 엔티티). 블록명 `KSP_<분류>_<규격>_<해시>`.
+//! - BOM(`bom.rs`, 명령 `ksbom`): 도면의 KS `INSERT` 를 스캔해 `(KS_STD, PART_NAME, SPEC, LENGTH, MATERIAL)` 로
+//!   집계하고, 도면에 BOM 표를 삽입하거나 UTF-8 BOM CSV 를 내보낸다(홀·탭 블록은 제외).
+//!
+//! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`], [`compute_section`],
+//! [`compute_special`], [`compute_hole`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
+//! 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
+//! 공동 작업 표기: @mr-leeeee · 딱지 (Pickle AI).
 
 use std::f64::consts::PI;
 use std::sync::OnceLock;
@@ -31,13 +43,31 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 mod drawing;
 pub use drawing::{KsDrawing, KsText};
+mod drawing_hole;
+mod drawing_special;
 mod sections;
 use sections::section_json;
 pub use sections::{
-    ANGLES_TSV, AngleKind, AngleSection, CHANNEL_TSV, ChannelSection, FLATBAR_MAX_B, FLATBAR_MAX_T, FLATBAR_TSV, FlatBarSection, SectionCategory,
-    SectionInput, SectionProfile, SectionResult, TUBE_TSV, TubeKind, TubeSection, angle_names, angles, channel_names, channels, compute_section,
-    custom_flatbar, default_angle_name, default_channel_name, default_flatbar_name, default_tube_name, find_angle, find_channel, find_flatbar,
-    find_tube, flatbar_names, flatbars, guess_section_category, parse_section_params, tube_names, tubes,
+    ANGLES_TSV, AngleKind, AngleSection, CHANNEL_TSV, ChannelSection, FLATBAR_MAX_B, FLATBAR_MAX_T, FLATBAR_TSV, FlatBarSection, PIPE_TSV, PipeKind,
+    PipeSection, ROUNDBAR_TSV, RoundBarKind, RoundBarSection, SectionCategory, SectionInput, SectionProfile, SectionResult, TUBE_TSV, TubeKind,
+    TubeSection, angle_names, angles, channel_names, channels, compute_section, custom_flatbar, default_angle_name, default_channel_name,
+    default_flatbar_name, default_pipe_name, default_roundbar_name, default_tube_name, find_angle, find_channel, find_flatbar, find_pipe,
+    find_roundbar, find_tube, flatbar_names, flatbars, guess_section_category, parse_section_params, pipe_names, pipes, roundbar_names, roundbars,
+    tube_names, tubes,
+};
+mod block;
+pub use block::{ATTR_TAGS, KsAttribs, LAYER_PART, block_name_for};
+mod bom;
+pub use bom::{BomRow, BomTable, CSV_HEADERS as BOM_CSV_HEADERS, bom_csv, insert_bom_table, scan_bom};
+mod specials;
+pub use specials::{
+    Special, SpecialInput, SpecialKind, SpecialResult, compute_special, default_special_length, find_special, normalize_special_size, special_mass,
+    special_sizes, specials,
+};
+mod holes;
+pub use holes::{
+    HoleFit, HoleInput, HoleKind, HoleResult, HoleRow, HoleView, PipeThread, SlotLength, compute_hole, default_hole_thickness, default_tap_depth,
+    find_hole, hole_rows, hole_sizes, normalize_hole_size,
 };
 
 /// 외형선 레이어(흰색, 연속선).
@@ -308,7 +338,7 @@ impl BeamView {
 
 /// Optional annotation layers of an inserted drawing. The defaults give a clean part block:
 /// centre line on, everything else off (the title, dimensions and plate are dialog-only unless
-/// switched on).
+/// switched on), inserted as one DXF block (`BLOCK`/`INSERT` + `ATTDEF`/`ATTRIB`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrawOptions {
     /// Draw the centre lines (default `true`).
@@ -319,11 +349,14 @@ pub struct DrawOptions {
     pub include_title: bool,
     /// Draw the clamped plate section and its hatch in the set assembly (default `false`).
     pub include_plate: bool,
+    /// Wrap the part into one block reference with its attributes (default `true`, 3rd patch).
+    /// `false` inserts the loose geometry on the KSP layers as the 1st/2nd patches did.
+    pub include_block: bool,
 }
 
 impl Default for DrawOptions {
     fn default() -> Self {
-        DrawOptions { include_center: true, include_dims: false, include_title: false, include_plate: false }
+        DrawOptions { include_center: true, include_dims: false, include_title: false, include_plate: false, include_block: true }
     }
 }
 
@@ -335,6 +368,7 @@ impl DrawOptions {
             "dims": self.include_dims,
             "title": self.include_title,
             "plate": self.include_plate,
+            "block": self.include_block,
         })
     }
 }
@@ -742,6 +776,8 @@ pub struct FastenerResult {
     pub min_length: Option<f64>,
     /// Protrusion `L − stack` (mm) in set mode.
     pub protrusion: Option<f64>,
+    /// Approximate mass of one piece (kg; whole set in set mode) — steel 7.85 g/cm³.
+    pub mass_kg: f64,
     /// Overall verdict (worst check).
     pub verdict: Verdict,
     /// Checks.
@@ -844,6 +880,7 @@ pub fn compute_fastener(inp: &FastenerInput) -> std::result::Result<FastenerResu
     let stack = set_parts.as_ref().map(|s| inp.plate_t + s.plain.h.unwrap_or(0.0) + s.spring.h.unwrap_or(0.0) + s.nut.k.unwrap_or(0.0));
     let min_length = stack.map(|st| st + 2.0 * p);
     let protrusion = stack.map(|st| length - st);
+    let mass_kg = fastener_mass(&part, length, set_parts.as_ref());
     let checks = fastener_checks(inp, &part, length, thread_b_ref, stack, min_length, protrusion);
     let verdict = checks.iter().map(|c| c.verdict).max().unwrap_or(Verdict::Ok);
     let title = fastener_title(inp, &part, length);
@@ -861,6 +898,7 @@ pub fn compute_fastener(inp: &FastenerInput) -> std::result::Result<FastenerResu
         stack,
         min_length,
         protrusion,
+        mass_kg,
         verdict,
         checks,
         summary,
@@ -1117,6 +1155,41 @@ fn fastener_summary(
     out
 }
 
+/// Approximate mass per piece (kg) of a fastener (steel 7.85 g/cm³, threads and chamfers ignored;
+/// a set assembly adds its plain washer, spring washer and nut).
+pub fn fastener_mass(part: &Fastener, length: f64, set: Option<&SetParts>) -> f64 {
+    let cyl = |d: f64, h: f64| PI / 4.0 * d * d * h;
+    let hex = |s: f64, h: f64| (3.0_f64.sqrt() / 2.0) * s * s * h;
+    let vol = match part.kind {
+        PartKind::HexBoltPartial | PartKind::HexBoltFull => {
+            let s = part.s.unwrap_or(part.d * 1.5);
+            let k = part.k.unwrap_or(part.d * 0.65);
+            hex(s, k) + cyl(part.d, (length - k).max(0.0))
+        }
+        PartKind::HexNut => {
+            let s = part.s.unwrap_or(part.d * 1.5);
+            let m = part.k.unwrap_or(part.d * 0.8);
+            (hex(s, m) - cyl(part.d, m)).max(0.0)
+        }
+        PartKind::PlainWasher | PartKind::SpringWasher => {
+            let d1 = part.d1.unwrap_or(part.d);
+            let d2 = part.d2.unwrap_or(part.d * 2.0);
+            let h = part.h.unwrap_or(part.d * 0.15);
+            (cyl(d2, h) - cyl(d1, h)).max(0.0)
+        }
+        PartKind::SocketScrew => {
+            let dk = part.dk.unwrap_or(part.d * 1.6);
+            let k = part.k.unwrap_or(part.d);
+            cyl(dk, k) + cyl(part.d, (length - k).max(0.0))
+        }
+    };
+    let mut m = vol * 7.85e-6;
+    if let Some(sp) = set {
+        m += fastener_mass(&sp.plain, 0.0, None) + fastener_mass(&sp.spring, 0.0, None) + fastener_mass(&sp.nut, 0.0, None);
+    }
+    m
+}
+
 // ---------------------------------------------------------------------------------------------
 // H-beam calculation
 // ---------------------------------------------------------------------------------------------
@@ -1241,7 +1314,7 @@ fn bool_param(p: &Value, key: &str, default: bool) -> std::result::Result<bool, 
     }
 }
 
-/// The four annotation switches, each defaulting to the clean-block value.
+/// The annotation and block switches, each defaulting to the clean-block value.
 fn draw_options_params(p: &Value) -> std::result::Result<DrawOptions, String> {
     let d = DrawOptions::default();
     Ok(DrawOptions {
@@ -1249,7 +1322,23 @@ fn draw_options_params(p: &Value) -> std::result::Result<DrawOptions, String> {
         include_dims: bool_param(p, "include_dims", d.include_dims)?,
         include_title: bool_param(p, "include_title", d.include_title)?,
         include_plate: bool_param(p, "include_plate", d.include_plate)?,
+        include_block: bool_param(p, "include_block", d.include_block)?,
     })
+}
+
+/// The part material stored in the `MATERIAL` attribute (default `SS400`).
+fn material_param(p: &Value) -> std::result::Result<String, String> {
+    match str_param(p, &["material", "mat"]) {
+        None => Ok("SS400".to_string()),
+        Some(v) => {
+            let t = v.trim();
+            if t.is_empty() || t.len() > 40 { Err(format!("`material`은(는) 1~40자여야 합니다 (입력: {v:?})")) } else { Ok(t.to_string()) }
+        }
+    }
+}
+
+fn fmt_len(v: f64) -> String {
+    format_number(v)
 }
 
 /// Parse the `ksparts` fastener parameters.
@@ -1296,18 +1385,104 @@ pub fn parse_hbeam_params(p: &Value) -> std::result::Result<HBeamInput, String> 
     Ok(HBeamInput { name, length, view, options, rotation_deg })
 }
 
+/// A prepared `ksparts` result: the 1:1 drawing, its JSON info, the title, the block attributes and
+/// whether to wrap it in a block reference.
+struct Prepared {
+    drawing: KsDrawing,
+    info: Value,
+    title: String,
+    attribs: KsAttribs,
+    block: bool,
+}
+
+fn fmt_mass_attr(v: f64) -> String {
+    if v >= 1.0 { format!("{v:.3}") } else { format!("{v:.4}") }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attrs8(ks_std: &str, category: &str, part_name: &str, spec: &str, length: &str, material: &str, unit_mass: f64, mass: f64) -> KsAttribs {
+    KsAttribs::new([
+        ks_std.to_string(),
+        category.to_string(),
+        part_name.to_string(),
+        spec.to_string(),
+        length.to_string(),
+        material.to_string(),
+        fmt_mass_attr(unit_mass),
+        fmt_mass_attr(mass),
+    ])
+}
+
+fn section_attribs(res: &SectionResult, material: &str) -> KsAttribs {
+    let (ks_std, part_name) = match &res.profile {
+        SectionProfile::Angle(a) => ("KS D 3502", a.kind.description().to_string()),
+        SectionProfile::Channel(_) => ("KS D 3502", "ㄷ형강".to_string()),
+        SectionProfile::FlatBar(_) => ("KS D 3052", "평철".to_string()),
+        SectionProfile::Tube(t) => ("KS D 3568", t.kind.description().to_string()),
+        SectionProfile::Pipe(p) => (p.kind.standard(), p.kind.description().to_string()),
+        SectionProfile::RoundBar(r) => ("KS D 3051", r.kind.description().to_string()),
+    };
+    let w = res.profile.weight_kg_m();
+    attrs8(ks_std, "형강", &part_name, &res.name, &fmt_len(res.length), material, w, w * res.length / 1000.0)
+}
+
+fn fastener_attribs(res: &FastenerResult, material: &str) -> KsAttribs {
+    let p = &res.part;
+    let set = res.set_parts.is_some();
+    let part_name = if set { format!("{} 세트 조립", p.kind.label()) } else { p.kind.label().to_string() };
+    let bolt = p.kind.is_bolt_like();
+    let spec = if bolt { format!("{}×{}", p.size, fmt_len(res.input.length)) } else { p.size.clone() };
+    let len = if bolt { fmt_len(res.input.length) } else { "0".to_string() };
+    attrs8(p.kind.standard(res.input.series), "체결류", &part_name, &spec, &len, material, res.mass_kg, res.mass_kg)
+}
+
+fn hbeam_attribs(res: &HBeamResult, material: &str) -> KsAttribs {
+    let w = res.beam.weight_kg_m;
+    let mass = w * res.input.length / 1000.0;
+    attrs8("KS D 3502", "형강", res.beam.group.description(), &res.beam.name, &fmt_len(res.input.length), material, w, mass)
+}
+
+fn special_attribs(res: &SpecialResult, material: &str) -> KsAttribs {
+    let p = &res.part;
+    let len = if p.kind.has_length() { fmt_len(res.length) } else { "0".to_string() };
+    let spec = if p.kind.has_length() { format!("{}×{}", p.size, fmt_len(res.length)) } else { p.size.clone() };
+    let unit_mass = if p.kind == SpecialKind::ThreadedRod { p.mass_kg_m.unwrap_or(res.mass_kg) } else { res.mass_kg };
+    attrs8(p.kind.standard(), "체결류", p.kind.label(), &spec, &len, material, unit_mass, res.mass_kg)
+}
+
+fn hole_attribs(res: &HoleResult, material: &str) -> KsAttribs {
+    let r = &res.row;
+    let spec = match res.input.kind {
+        HoleKind::PipeTap => format!("{} {}", res.input.thread.key().to_ascii_uppercase(), r.size),
+        HoleKind::Slot => format!("{} {}", r.size, res.input.slot_len.key()),
+        _ => r.size.clone(),
+    };
+    attrs8(res.input.kind.standard(), "홀·탭", res.input.kind.label(), &spec, &fmt_len(res.input.thickness), material, 0.0, 0.0)
+}
+
 /// Drawing and JSON info for one `ksparts` parameter set (without `at`/handles). Used by both the
 /// command and the interactive placement.
-fn prepare(p: &Value) -> std::result::Result<(KsDrawing, Value, String), String> {
+fn prepare(p: &Value) -> std::result::Result<Prepared, String> {
+    let material = material_param(p)?;
     let cat = match str_param(p, &["category", "cat"]) {
         Some(c) => c.trim().to_ascii_lowercase(),
         None if p.get("name").is_some() => {
             let name = str_param(p, &["name", "section"]).unwrap_or("");
-            // Without `category`, a section designation (L-…, ㄷ-…, FB-…, □-…) picks its own family;
-            // anything else keeps the v1 default (H-beam when `name` is given).
+            // Without `category`, a section designation (L-…, ㄷ-…, FB-…, □-…, SPP-…, Ø…, HEX-…) picks
+            // its own family; anything else keeps the v1 default (H-beam when `name` is given).
             match guess_section_category(name) {
                 Some(c) => c.key().to_string(),
                 None => "hbeam".into(),
+            }
+        }
+        None if p.get("kind").is_some() => {
+            let kind = str_param(p, &["kind"]).unwrap_or("");
+            if SpecialKind::from_key(kind).is_some() {
+                "special".into()
+            } else if HoleKind::from_key(kind).is_some() {
+                "hole".into()
+            } else {
+                "fastener".into()
             }
         }
         None => "fastener".into(),
@@ -1315,23 +1490,47 @@ fn prepare(p: &Value) -> std::result::Result<(KsDrawing, Value, String), String>
     if let Some(c) = SectionCategory::from_key(&cat) {
         let inp = parse_section_params(c, p)?;
         let res = compute_section(&inp)?;
+        let attribs = section_attribs(&res, &material);
         let info = section_json(&res, &[]);
-        return Ok((res.drawing, info, res.title));
+        return Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block });
     }
     match cat.as_str() {
         "hbeam" | "h-beam" | "h_beam" | "형강" => {
             let inp = parse_hbeam_params(p)?;
             let res = compute_hbeam(&inp)?;
+            let attribs = hbeam_attribs(&res, &material);
             let info = hbeam_json(&res, &[]);
-            Ok((res.drawing, info, res.title))
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
+        }
+        "fastener" | "bolt" | "체결류" if p.get("kind").and_then(Value::as_str).and_then(SpecialKind::from_key).is_some() => {
+            let inp = specials::parse_special_params(p)?;
+            let res = compute_special(&inp)?;
+            let attribs = special_attribs(&res, &material);
+            let info = specials::special_json(&res, &[]);
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
         }
         "fastener" | "bolt" | "체결류" => {
             let inp = parse_fastener_params(p)?;
             let res = compute_fastener(&inp)?;
+            let attribs = fastener_attribs(&res, &material);
             let info = fastener_json(&res, &[]);
-            Ok((res.drawing, info, res.title))
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
         }
-        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam, angle, channel, flatbar, tube")),
+        "special" | "특수" | "특수볼트" | "특수볼트너트" | "specialbolt" | "specialparts" => {
+            let inp = specials::parse_special_params(p)?;
+            let res = compute_special(&inp)?;
+            let attribs = special_attribs(&res, &material);
+            let info = specials::special_json(&res, &[]);
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
+        }
+        "hole" | "홀" | "탭" | "홀·탭" | "홀탭" | "holetap" => {
+            let inp = holes::parse_hole_params(p)?;
+            let res = compute_hole(&inp)?;
+            let attribs = hole_attribs(&res, &material);
+            let info = holes::hole_json(&res, &[]);
+            Ok(Prepared { drawing: res.drawing, info, title: res.title, attribs, block: inp.options.include_block })
+        }
+        other => Err(format!("알 수 없는 `category` `{other}`: fastener, hbeam, angle, channel, flatbar, tube, pipe, roundbar, special, hole")),
     }
 }
 
@@ -1452,7 +1651,7 @@ fn bounds_json(d: &KsDrawing) -> Value {
 
 /// Create the five KSPARTS layers when absent: `KSP_OUTLINE` (white), `KSP_THIN` (grey),
 /// `KSP_CENTER` (red, CENTER when available), `KSP_DIM` (green) and `KSP_TEXT` (yellow).
-fn ensure_layers(s: &mut Session) -> Result<()> {
+pub(super) fn ensure_layers(s: &mut Session) -> Result<()> {
     let d = s.doc()?;
     let need_center = d.linetype("CENTER").is_none();
     if need_center {
@@ -1472,6 +1671,7 @@ fn ensure_layers(s: &mut Session) -> Result<()> {
         (LAYER_CENTER, Color::Index(1), true),
         (LAYER_DIM, Color::Index(3), false),
         (LAYER_TEXT, Color::Index(2), false),
+        (LAYER_PART, Color::Index(7), false),
     ] {
         if d.layer(name).is_some() {
             continue;
@@ -1485,13 +1685,13 @@ fn ensure_layers(s: &mut Session) -> Result<()> {
     Ok(())
 }
 
-fn poly_kind(points: &[Vec2], at: Vec2) -> EntityKind {
+pub(super) fn poly_kind(points: &[Vec2], at: Vec2) -> EntityKind {
     let vs: Vec<PolyVertex> = points.iter().map(|p| PolyVertex::new(*p + at)).collect();
     EntityKind::LwPolyline(cadcraft_doc::LwPolyline { vertices: vs, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false })
 }
 
 /// Translate a KSPARTS drawing into entities tagged with the layer each one goes on.
-fn drawing_entities(s: &Session, draw: &KsDrawing, at: Vec2) -> Vec<(EntityKind, &'static str)> {
+pub(super) fn drawing_entities(s: &Session, draw: &KsDrawing, at: Vec2) -> Vec<(EntityKind, &'static str)> {
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
     let mut out: Vec<(EntityKind, &'static str)> = Vec::new();
     for t in &draw.labels {
@@ -1524,26 +1724,43 @@ pub fn insert_ksparts(s: &mut Session, draw: &KsDrawing, at: Vec2) -> Result<Vec
 // ---------------------------------------------------------------------------------------------
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
-        CommandSpec::new("ksparts", "KS Parts (Bolts, Nuts, H-Beams)...", run)
+    let mut v = vec![
+        CommandSpec::new("ksparts", "KS Parts (Bolts, Nuts, Sections, Holes, BOM)...", run)
             .alias(&["kspart"])
             .params(
-                "category?: fastener|hbeam|angle|channel|flatbar|tube (default: derived from `name` — L-…/ㄷ-…/FB-…/□-… pick that section family, H-…/I-… hbeam; else fastener). Common options: view?: fastener front|side|both (default front), beam/section section|elevation|both (default section); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false, set assembly plate hatch); rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?: bolt length (mm), mode?: single|set (default single), T?: clamped plate thickness (mm, required in set mode; spaces the washers and nut), at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000; elevation views need > 0), at?: [x, y]}. Steel sections: angle {name: L-75×75×6 | L-100×75×7}, channel {name: ㄷ-150×75×6.5×10}, flatbar {name: FB-100×9} or custom {b: width mm (≤500), t: thickness mm (≤100)}, tube {name: □-100×100×4.5}; same length/view/options/rotation/at → {title, category, view, options, rotation, ..., areaCm2, weightKgM, ...dimensions, verdict, checks, summary, counts, bounds, handles}: inserts the clean 1:1 mm KS part block by default (outer lines, KS thread simple lines, centre line; no title, dimensions or plate) on KSP_OUTLINE, KSP_THIN, KSP_CENTER and, when switched on, KSP_DIM and KSP_TEXT; without parameters the app opens the KS parts palette",
+                "category?: fastener|hbeam|angle|channel|flatbar|tube|pipe|roundbar|special|hole (default: derived from `name` — L-…/ㄷ-…/FB-…/□-…/SPP-…/STK-…/Ø…/HEX-… pick that section family, H-…/I-… hbeam; from `kind` — special kinds → special, hole kinds → hole; else fastener). Common options: view?: fastener front|side|both (default front), beam/section section|elevation|both (default section), hole plan|section|both (default plan); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false); include_block?: bool (default true → one DXF BLOCK/INSERT with 8 invisible ATTRIBs: KS_STD, CATEGORY, PART_NAME, SPEC, LENGTH, MATERIAL, UNIT_MASS, MASS; false → loose entities); material?: default SS400; rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?, mode?: single|set, T?, at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000)}. Steel sections: angle {name: L-75×75×6}, channel {name: ㄷ-150×75×6.5×10}, flatbar {name: FB-100×9} or {b, t}, tube {name: □-100×100×4.5}, pipe {kind?: spp|sgt, name: SPP-15A | STK-48.6×2.3}, roundbar {kind?: round|hex, name: Ø16 | HEX-19}. Special: {kind: countersunk|roundhead|setscrew|threadedrod|eyebolt|anchor|flangenut|capnut|wingnut, size: M3..M24, L?}. Hole: {kind: mtap|pipetap|cbore|csink|through|slot, size: M3..M36 | 1/8..2, view?, thickness?: mm, depth?: mm (taps), thread?: pt|pf, fit?: fine|medium|coarse, slotLen?: short|long} → {title, category, ..., options (incl. block), rotation, verdict, checks, summary, counts, bounds, handles, block, blockName?, attribs?, material}. Without parameters the app opens the KS parts palette",
             ),
-    ]
+    ];
+    v.extend(bom::specs());
+    v
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let (drawing, mut info, title) = prepare(p).map_err(|m| bad("ksparts", m))?;
+    let prep = prepare(p).map_err(|m| bad("ksparts", m))?;
     let at = match p.get("at") {
         None | Some(Value::Null) => Vec2::ZERO,
         Some(_) => point_param(p, "at").ok_or_else(|| bad("ksparts", "`at`은(는) [x, y] 좌표여야 합니다"))?,
     };
-    let handles = insert_ksparts(s, &drawing, at)?;
+    let handles = if prep.block { block::insert_ksparts_block(s, &prep.drawing, &prep.attribs, at)? } else { insert_ksparts(s, &prep.drawing, at)? };
+    let mut info = prep.info;
     if let Some(o) = info.as_object_mut() {
         o.insert("handles".into(), json!(handles.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+        o.insert("block".into(), json!(prep.block));
+        o.insert("material".into(), json!(prep.attribs.get("MATERIAL")));
+        if prep.block {
+            o.insert("blockName".into(), json!(block::block_name_for(&prep.drawing, &prep.attribs)));
+            let mut am = serde_json::Map::new();
+            for (k, v) in prep.attribs.pairs() {
+                am.insert(k.to_string(), json!(v));
+            }
+            o.insert("attribs".into(), Value::Object(am));
+        }
     }
-    s.echo(format!("{title}: 객체 {}개를 삽입했습니다.", handles.len()));
+    if prep.block {
+        s.echo(format!("{}: 블록 1개(속성 포함)를 삽입했습니다.", prep.title));
+    } else {
+        s.echo(format!("{}: 객체 {}개를 삽입했습니다.", prep.title, handles.len()));
+    }
     Ok(info)
 }
 
@@ -1553,6 +1770,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 
 struct KsPartsM {
     drawing: KsDrawing,
+    attribs: KsAttribs,
+    block: bool,
     title: String,
 }
 
@@ -1571,8 +1790,13 @@ impl Interactive for KsPartsM {
         match i {
             Input::Cancel | Input::Enter => Ok(Step::Cancel),
             Input::Point(p) => {
-                let handles = insert_ksparts(s, &self.drawing, p)?;
-                s.echo(format!("{}: 객체 {}개를 삽입했습니다. (Esc 종료)", self.title, handles.len()));
+                if self.block {
+                    block::insert_ksparts_block(s, &self.drawing, &self.attribs, p)?;
+                    s.echo(format!("{}: 블록 1개(속성 포함)를 삽입했습니다. (Esc 종료)", self.title));
+                } else {
+                    let handles = insert_ksparts(s, &self.drawing, p)?;
+                    s.echo(format!("{}: 객체 {}개를 삽입했습니다. (Esc 종료)", self.title, handles.len()));
+                }
                 Ok(Step::Continue)
             }
             _ => Ok(Step::Continue),
@@ -1589,9 +1813,13 @@ impl Session {
     /// JSON parameters without `at`): the drawing is computed now, follows the cursor and is
     /// placed at each clicked point 1:1 until Esc ends the command.
     pub fn start_ksparts_placement(&mut self, params: &Value) -> Result<()> {
-        let (drawing, _info, title) = prepare(params).map_err(|m| bad("ksparts", m))?;
+        let prep = prepare(params).map_err(|m| bad("ksparts", m))?;
         let enabled = crate::find_command("ksparts").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive("ksparts", enabled, Box::new(KsPartsM { drawing, title }))
+        self.launch_interactive(
+            "ksparts",
+            enabled,
+            Box::new(KsPartsM { drawing: prep.drawing, attribs: prep.attribs, block: prep.block, title: prep.title }),
+        )
     }
 }
 
