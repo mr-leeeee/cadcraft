@@ -169,7 +169,7 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         for (group, label_key, buttons) in menus {
                             let group_active = active_part.is_some_and(|b| b.group() == group);
                             let title =
-                                RichText::new(format!("{} ▾", crate::i18n::t(label_key))).color(if group_active { Color32::WHITE } else { t.text });
+                                RichText::new(format!("{} v", crate::i18n::t(label_key))).color(if group_active { Color32::WHITE } else { t.text });
                             let fill = if group_active { ACTIVE_BLUE } else { t.control };
                             ui.scope(|ui| {
                                 let v = &mut ui.visuals_mut().widgets;

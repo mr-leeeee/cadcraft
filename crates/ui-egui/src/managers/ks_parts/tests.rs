@@ -643,61 +643,66 @@ fn toolbar_has_three_part_menus_and_a_bom_button() {
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
+    // Labels are localized (tests run in the English source locale) and the dropdown indicator is
+    // ASCII `v`: egui's default font has no glyph for U+25BE, which used to abort the frame.
+    let menu = |key: &str| format!("{} v", crate::i18n::t(key));
+    let item = |key: &str| crate::i18n::t(key).to_string();
+    let bom = item("BOM");
     // The old eleven individual buttons are replaced by three category menus and the BOM button.
-    for label in ["체결류 ▾", "형강 ▾", "홀·탭 ▾", "BOM"] {
-        let r = h.get_by_label(label).rect();
+    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), bom.clone()] {
+        let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
         assert!(r.bottom() <= 140.5, "{label} is not clipped vertically: {r:?}");
     }
-    // 체결류 ▾ → 볼트
-    h.get_by_label("체결류 ▾").click();
+    // 체결류 v → 볼트
+    h.get_by_label(menu("KS menu fasteners").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("볼트").click();
+    h.get_by_label(item("KS part bolt").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert!(st.open && st.kind == PartKind::HexBoltPartial, "bolt item opened the palette");
     assert_eq!(active_button(&h.ctx), Some(PartButton::Bolt));
-    // 체결류 ▾ → 접시머리볼트 (special)
-    h.get_by_label("체결류 ▾").click();
+    // 체결류 v → 접시머리볼트 (special)
+    h.get_by_label(menu("KS menu fasteners").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("접시머리볼트").click();
+    h.get_by_label(item("KS part countersunk bolt").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.special_kind), (Category::Special, SpecialKind::Countersunk));
-    // 형강 ▾ → 각관 / 원형 강관 / 환봉·육각봉
-    h.get_by_label("형강 ▾").click();
+    // 형강 v → 각관 / 원형 강관 / 환봉·육각봉
+    h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("각관").click();
+    h.get_by_label(item("KS part tube").as_str()).click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::Tube);
-    h.get_by_label("형강 ▾").click();
+    h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("원형 강관").click();
+    h.get_by_label(item("KS part pipe").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.pipe_name.as_str()), (Category::Pipe, "SPP-15A"));
-    h.get_by_label("형강 ▾").click();
+    h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("환봉·육각봉").click();
+    h.get_by_label(item("KS part round bar").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.roundbar_name.as_str()), (Category::RoundBar, "Ø16"));
-    // 홀·탭 ▾ → M탭 / 장공
-    h.get_by_label("홀·탭 ▾").click();
+    // 홀·탭 v → M탭 / 장공
+    h.get_by_label(menu("KS menu hole tap").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("M탭").click();
+    h.get_by_label(item("KS part M tap").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.hole_kind), (Category::Hole, HoleKind::MTap));
-    h.get_by_label("홀·탭 ▾").click();
+    h.get_by_label(menu("KS menu hole tap").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("장공").click();
+    h.get_by_label(item("KS part slot").as_str()).click();
     h.run_steps(2);
     let st = state_of(&h.ctx);
     assert_eq!((st.category, st.hole_kind), (Category::Hole, HoleKind::Slot));
     assert_eq!(active_button(&h.ctx), Some(PartButton::HoleSlot));
     // BOM button requests the palette's BOM view.
-    h.get_by_label("BOM").click();
+    h.get_by_label(bom.as_str()).click();
     h.run_steps(1);
     assert!(OPEN_BOM_REQUEST.swap(false, Ordering::Relaxed), "BOM button requests the BOM view");
 }
@@ -713,18 +718,20 @@ fn toolbar_strip_wraps_on_a_narrow_window_without_losing_menus() {
         .with_accessibility_check(false)
         .build_ui_state(|ui, app: &mut CadApp| crate::chrome::ks_paper::toolbar(app, ui), app);
     h.run_steps(2);
-    for label in ["체결류 ▾", "형강 ▾", "홀·탭 ▾", "BOM"] {
-        let r = h.get_by_label(label).rect();
+    let menu = |key: &str| format!("{} v", crate::i18n::t(key));
+    let item = |key: &str| crate::i18n::t(key).to_string();
+    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), item("BOM")] {
+        let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 900.5 && r.bottom() <= 140.5, "{label} visible on the narrow strip: {r:?}");
     }
-    h.get_by_label("형강 ▾").click();
+    h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("H형강").click();
+    h.get_by_label(item("KS part H-beam").as_str()).click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::HBeam);
-    h.get_by_label("형강 ▾").click();
+    h.get_by_label(menu("KS menu steel").as_str()).click();
     h.run_steps(2);
-    h.get_by_label("L형강").click();
+    h.get_by_label(item("KS part angle").as_str()).click();
     h.run_steps(2);
     assert_eq!(state_of(&h.ctx).category, Category::Angle);
 }
@@ -1037,8 +1044,11 @@ fn ksbom_command_route_opens_the_palette_bom_view() {
     let _g = lock();
     let ctx = headless_ctx();
     let mut app = app_with_drawing();
-    let r = crate::managers::route(&mut app, "ksbom", &json!({})).expect("ksbom route exists");
+    // Typed commands reach `route` with null params (like `multiplot`, `spring`): JSON/script calls
+    // carrying parameters go to the engine command instead.
+    let r = crate::managers::route(&mut app, "ksbom", &Value::Null).expect("ksbom route exists");
     assert!(r.is_ok(), "ksbom palette route succeeds");
+    assert!(crate::managers::route(&mut app, "ksbom", &json!({ "csv": "x.csv" })).is_none(), "parameterized ksbom runs the engine command");
     run_palette(&mut app, &ctx, 1280.0, 800.0);
     let st = state_of(&ctx);
     assert!(st.open && st.bom_view, "ksbom route opened the BOM view");

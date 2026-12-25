@@ -2,7 +2,7 @@
 //!
 //! 공개 `ksparts` API 로만 검증합니다(무거운 엔진 라이브러리 테스트와 분리).
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, HAlign};
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::ksparts::{
     ATTR_TAGS, BOM_CSV_HEADERS, DrawOptions, HoleFit, HoleInput, HoleKind, HoleView, KsDrawing, LAYER_OUTLINE, LAYER_TEXT, PipeKind, RoundBarKind,
@@ -537,4 +537,133 @@ fn hole_command_builds_blocks_and_is_excluded_from_bom() {
 fn public_drawing_api_is_usable() {
     let d = KsDrawing::empty();
     assert!(d.outline.is_empty() && d.labels.is_empty());
+}
+
+#[test]
+fn v3_1_centerlines_follow_the_part_axis() {
+    let opts = DrawOptions::default();
+    // Eye bolt M10 stands upright: the centre line is the vertical bolt axis (below the shank tip
+    // to above the ring) plus a horizontal crosshair through the ring centre — never a horizontal
+    // line along the collar (y = 0) running out to x = h.
+    let eye =
+        compute_special(&SpecialInput { kind: SpecialKind::EyeBolt, size: "M10".into(), length: 0.0, options: opts, rotation_deg: 0.0 }).unwrap();
+    let part = find_special(SpecialKind::EyeBolt, "M10").unwrap();
+    let (l, h, d3) = (part.l.unwrap(), part.h.unwrap(), part.e.unwrap());
+    let cy = h - d3 / 2.0;
+    let th = (d3 / 14.0).clamp(2.5, 10.0);
+    let pts: Vec<_> = eye.drawing.center.iter().flatten().copied().collect();
+    assert!(pts.iter().any(|p| p.x.abs() < 1e-9 && p.y < -l), "eye bolt axis reaches below the shank tip");
+    assert!(pts.iter().any(|p| p.x.abs() < 1e-9 && p.y > h), "eye bolt axis reaches above the ring top");
+    assert!(pts.iter().filter(|p| (p.y - cy).abs() < 1e-9).count() >= 2, "horizontal crosshair through the ring centre (y={cy})");
+    assert!(
+        pts.iter().all(|p| p.y.abs() > 1e-9 || p.x.abs() <= d3 / 2.0 + 1.3 * th + 1e-6),
+        "no horizontal centre line runs out along the collar at y=0"
+    );
+    assert!(
+        pts.iter().all(|p| (p.y - cy).abs() > 1e-9 || p.x.abs() <= d3 / 2.0 + 1.3 * th + 1e-6),
+        "ring crosshair overhangs the ring by one centre-line margin"
+    );
+    // The collar shoulder (top edge of the collar rectangle at y = e) is real outline geometry,
+    // spanning the collar diameter, and the ring's outer arc stops at the collar corners.
+    let e = part.w.unwrap();
+    let d2 = part.dk.unwrap();
+    let shoulder = eye.drawing.outline.iter().any(|line| {
+        line.iter().any(|p| (p.x + d2 / 2.0).abs() < 1e-6 && (p.y - e).abs() < 1e-6)
+            && line.iter().any(|p| (p.x - d2 / 2.0).abs() < 1e-6 && (p.y - e).abs() < 1e-6)
+    });
+    assert!(shoulder, "collar rectangle 0..e × d2 carries its top shoulder edge");
+    assert!(
+        !eye.drawing.outline.iter().flatten().any(|p| p.x.abs() < d2 / 2.0 - 1e-6 && p.y > 1e-6 && p.y < e - 1e-6),
+        "no ring outline inside the collar rectangle"
+    );
+
+    // Anchor bolt M8 also stands upright: vertical axis only, from above the head to the embedded end.
+    let anchor =
+        compute_special(&SpecialInput { kind: SpecialKind::AnchorBolt, size: "M8".into(), length: 100.0, options: opts, rotation_deg: 0.0 }).unwrap();
+    let ap: Vec<_> = anchor.drawing.center.iter().flatten().copied().collect();
+    assert!(ap.iter().all(|p| p.x.abs() < 1e-9), "anchor bolt centre line is the vertical axis only");
+    assert!(ap.iter().any(|p| p.y < -100.0) && ap.iter().any(|p| p.y > 0.8 * 8.0), "anchor axis spans head to embedded end");
+
+    // Wing nut: the only centre line is the horizontal thread axis (no vertical tick across the body).
+    let wing =
+        compute_special(&SpecialInput { kind: SpecialKind::WingNut, size: "M10".into(), length: 0.0, options: opts, rotation_deg: 0.0 }).unwrap();
+    let wp: Vec<_> = wing.drawing.center.iter().flatten().copied().collect();
+    assert!(wp.iter().any(|p| p.y.abs() < 1e-9), "wing nut horizontal axis");
+    assert!(!wp.iter().any(|p| p.x.abs() < 1e-9 && p.y.abs() > 1e-9), "wing nut has no vertical centre line across its body");
+
+    // M tap plan: one crosshair at the full major (thread) diameter, not a second smaller one at the drill.
+    let mtap = compute_hole(&HoleInput {
+        kind: HoleKind::MTap,
+        thread: cadcraft_engine::cmd::ksparts::PipeThread::Pt,
+        size: "M10".into(),
+        view: HoleView::Plan,
+        thickness: 20.0,
+        depth: 20.0,
+        fit: HoleFit::Medium,
+        slot_len: SlotLength::Short,
+        options: opts,
+        rotation_deg: 0.0,
+    })
+    .unwrap();
+    let hp: Vec<_> = mtap.drawing.center.iter().flatten().copied().collect();
+    let major_r = mtap.major_d / 2.0;
+    let hole_th = (mtap.major_d / 22.0).clamp(2.5, 8.0);
+    let reach = major_r + 1.4 * hole_th;
+    assert!(hp.iter().any(|p| (p.x.abs() - reach).abs() < 1e-6 && p.y.abs() < 1e-9), "tap crosshair reaches the major radius");
+    let drill_reach = mtap.hole_d / 2.0 + 1.4 * hole_th;
+    assert!(!hp.iter().any(|p| (p.x.abs() - drill_reach).abs() < 1e-6 && p.y.abs() < 1e-9), "no second, shorter crosshair at the tap-drill diameter");
+}
+
+#[test]
+fn v3_1_bom_right_aligned_cells_anchor_on_their_own_right_edge() {
+    let s = sample_scene();
+    let t = scan_bom(s.doc().unwrap());
+    let mut s2 = new_session();
+    let text_h = 3.0;
+    let pad = 0.8 * text_h;
+    insert_bom_table(&mut s2, &t, cadcraft_geom::Vec2::new(10.0, 100.0), text_h).unwrap();
+    let d = s2.doc().unwrap();
+    // Column boundaries are the vertical grid lines (11 columns -> 12 lines).
+    let mut xs: Vec<f64> = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::LwPolyline(p) if p.vertices.len() == 2 && (p.vertices[0].p.x - p.vertices[1].p.x).abs() < 1e-9 => Some(p.vertices[0].p.x),
+            _ => None,
+        })
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    assert_eq!(xs.len(), 12, "11 columns -> 12 vertical rules: {xs:?}");
+    let text = |value: &str| -> (f64, HAlign) {
+        d.model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Text(t) if t.value == value => Some((t.insert.x, t.halign)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("text {value} not found"))
+    };
+    // Right-aligned headers sit at the RIGHT edge of their own column (xs[c + 1] - pad), not at the
+    // left edge of the next cell (the old xs[c] bug pushed them into the previous column).
+    for (value, col) in [("NO", 0usize), ("길이(mm)", 4), ("수량", 6), ("단위중량(kg)", 7), ("개당중량(kg)", 8), ("총중량(kg)", 9)] {
+        let (x, halign) = text(value);
+        assert_eq!(halign, HAlign::Right, "{value} is right-aligned");
+        assert!((x - (xs[col + 1] - pad)).abs() < 1e-6, "{value}: {x} vs right edge {} - {pad}", xs[col + 1]);
+        assert!(x > xs[col], "{value} stays inside its own column");
+    }
+    // Left-aligned headers anchor at their column's left edge plus padding.
+    for (value, col) in [("분류", 1usize), ("품명", 2), ("규격", 3), ("재질", 5), ("KS 규격", 10)] {
+        let (x, halign) = text(value);
+        assert_eq!(halign, HAlign::Left, "{value} is left-aligned");
+        assert!((x - (xs[col] + pad)).abs() < 1e-6, "{value}: {x} vs left edge {} + {pad}", xs[col]);
+    }
+    // Total row: qty in column 6 and mass in column 9, anchored at their right edges.
+    let (qx, qh) = text(&t.total_qty.to_string());
+    assert_eq!(qh, HAlign::Right);
+    assert!((qx - (xs[7] - pad)).abs() < 1e-6, "total qty right edge: {qx} vs {}", xs[7] - pad);
+    let mass_s = format!("{:.3}", t.total_mass);
+    let (mx, mh) = text(&mass_s);
+    assert_eq!(mh, HAlign::Right);
+    assert!((mx - (xs[10] - pad)).abs() < 1e-6, "total mass right edge: {mx} vs {}", xs[10] - pad);
 }

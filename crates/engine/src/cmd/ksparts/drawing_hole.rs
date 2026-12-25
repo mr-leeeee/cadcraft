@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 use cadcraft_geom::Vec2;
 
-use super::drawing::{Draw, Layer, fmt, section_center_cross, title_block};
+use super::drawing::{Draw, Layer, fmt, title_block};
 use super::{HoleKind, HoleResult, HoleView};
 
 /// Build the 1:1 drawing of a hole/tap.
@@ -69,7 +69,7 @@ fn plan(g: &mut Draw, res: &HoleResult, cx: f64, th: f64, plate_w: f64) {
             g.circle(Layer::Outline, c, r, 48);
             // Internal thread: major diameter thin 3/4 circle (KS drawing practice).
             g.arc(Layer::Thin, c, res.major_d / 2.0, 0.0, 270.0, 48);
-            section_center_cross(g, r, r, th);
+            // One crosshair covering the full major (thread) diameter.
             section_center_lines(g, cx, res.major_d / 2.0, th);
             g.dim_h(cx - r, cx + r, -res.major_d / 2.0 - 1.9 * th, -r, -r, &format!("drill Ø{}", fmt(res.hole_d)));
         }

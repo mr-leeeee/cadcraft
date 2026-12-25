@@ -229,7 +229,8 @@ pub fn insert_bom_table(s: &mut Session, t: &BomTable, at: Vec2, text_h: f64) ->
     widths[6] = widths[6].max(text_width(&qty_s, text_h));
     widths[9] = widths[9].max(text_width(&mass_s_total, text_h));
     let pad = 0.8 * text_h;
-    let widths: Vec<f64> = widths.iter().map(|w| w + 2.0 * pad).collect();
+    // Hangul and symbols (□, Ø, ×) are wider than the 0.62·h ASCII estimate: leave 18% slack.
+    let widths: Vec<f64> = widths.iter().map(|w| w * 1.18 + 2.0 * pad).collect();
     let row_h = 2.3 * text_h;
     let n_rows = rows.len() as f64;
     let total_h = row_h * (n_rows + 2.0); // header + rows + total row
@@ -279,20 +280,26 @@ pub fn insert_bom_table(s: &mut Session, t: &BomTable, at: Vec2, text_h: f64) ->
     let baseline = |row_top: f64| row_top - row_h + (row_h - text_h) * 0.5;
     let header_base = baseline(at.y);
     for (c, h) in headers.iter().enumerate() {
-        add_text(&mut handles, xs[c], header_base, h, right_cols.contains(&c))?;
+        let right = right_cols.contains(&c);
+        // Right-aligned cells anchor on the cell's right edge (xs[c + 1]); left-aligned on xs[c].
+        let x = if right { xs[c + 1] } else { xs[c] };
+        add_text(&mut handles, x, header_base, h, right)?;
     }
     for (i, row) in rows.iter().enumerate() {
         let top = at.y - row_h * (i as f64 + 1.0);
         let base = baseline(top);
         for (c, (cell, _)) in row.iter().enumerate() {
-            add_text(&mut handles, xs[c], base, cell, right_cols.contains(&c))?;
+            let right = right_cols.contains(&c);
+            let x = if right { xs[c + 1] } else { xs[c] };
+            add_text(&mut handles, x, base, cell, right)?;
         }
     }
     let total_top = at.y - row_h * (n_rows + 1.0);
     let total_base = baseline(total_top);
     add_text(&mut handles, xs[2], total_base, total_label, false)?;
-    add_text(&mut handles, xs[6], total_base, &qty_s, true)?;
-    add_text(&mut handles, xs[9], total_base, &mass_s_total, true)?;
+    // Total qty belongs to column 6 and total mass to column 9: anchor at their right edges.
+    add_text(&mut handles, xs[7], total_base, &qty_s, true)?;
+    add_text(&mut handles, xs[10], total_base, &mass_s_total, true)?;
     Ok(handles)
 }
 

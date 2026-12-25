@@ -404,6 +404,20 @@ pub(super) fn centre_axis(g: &mut Draw, x0: f64, x1: f64) {
     }
 }
 
+/// Vertical centre axis along `x = 0`, from `y0` to `y1` (for upright parts such as eye bolts and anchor bolts).
+pub(super) fn centre_axis_v(g: &mut Draw, y0: f64, y1: f64) {
+    if g.opts.include_center {
+        g.dashed(Layer::Center, Vec2::new(0.0, y0), Vec2::new(0.0, y1), 5.0 * g.th, 1.2 * g.th);
+    }
+}
+
+/// Horizontal centre line at height `y` from `x0` to `x1` (for crosshairs off the origin, e.g. an eye-bolt ring centre).
+pub(super) fn centre_line_h(g: &mut Draw, y: f64, x0: f64, x1: f64) {
+    if g.opts.include_center {
+        g.dashed(Layer::Center, Vec2::new(x0, y), Vec2::new(x1, y), 5.0 * g.th, 1.2 * g.th);
+    }
+}
+
 pub(super) fn centre_cross(g: &mut Draw, c: Vec2, r: f64) {
     if g.opts.include_center {
         let (dash, gap) = (5.0 * g.th, 1.2 * g.th);

@@ -39,6 +39,10 @@ static OPEN_BOM_REQUEST: AtomicBool = AtomicBool::new(false);
 const STATE_KEY: &str = "ks_parts_state";
 /// Palette width (px) on the right edge of the window.
 const PALETTE_WIDTH: f32 = 320.0;
+/// Horizontal inner margin of the palette frame (px, each side).
+const PALETTE_MARGIN_X: i8 = 10;
+/// Fixed width (px) of the rotate button so long insert labels cannot push it out.
+const ROTATE_WIDTH: f32 = 86.0;
 /// Height (px) of the live preview box.
 const PREVIEW_HEIGHT: f32 = 150.0;
 /// Accent fill of the active choice and the primary insert button.
@@ -48,8 +52,8 @@ const ACTIVE_BLUE: Color32 = Color32::from_rgb(0x2f, 0x81, 0xf7);
 // Part buttons (the `KS 규격` strip)
 // ---------------------------------------------------------------------------------------------
 
-/// One KS part entry of the toolbar category menus: `체결류 ▾` (bolts, nuts, washers, socket screws and
-/// the special bolts/nuts), `형강 ▾` (H/I-beams and the steel sections) and `홀·탭 ▾` (taps, counterbore,
+/// One KS part entry of the toolbar category menus: `체결류 v` (bolts, nuts, washers, socket screws and
+/// the special bolts/nuts), `형강 v` (H/I-beams and the steel sections) and `홀·탭 v` (taps, counterbore,
 /// countersink, clearance hole, slot).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartButton {
@@ -98,11 +102,11 @@ pub(crate) enum PartButton {
 /// Toolbar category menu of a part button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartGroup {
-    /// `체결류 ▾`.
+    /// `체결류 v`.
     Fastener,
-    /// `형강 ▾`.
+    /// `형강 v`.
     Steel,
-    /// `홀·탭 ▾`.
+    /// `홀·탭 v`.
     Hole,
 }
 
@@ -140,7 +144,7 @@ impl PartButton {
         PartButton::HoleSlot,
     ];
 
-    /// Buttons of the `체결류 ▾` menu, in menu order.
+    /// Buttons of the `체결류 v` menu, in menu order.
     pub(crate) const FASTENER_MENU: [PartButton; 14] = [
         PartButton::Bolt,
         PartButton::Nut,
@@ -158,7 +162,7 @@ impl PartButton {
         PartButton::Special(SpecialKind::WingNut),
     ];
 
-    /// Buttons of the `형강 ▾` menu, in menu order.
+    /// Buttons of the `형강 v` menu, in menu order.
     pub(crate) const STEEL_MENU: [PartButton; 8] = [
         PartButton::HBeam,
         PartButton::IBeam,
@@ -170,7 +174,7 @@ impl PartButton {
         PartButton::RoundBar,
     ];
 
-    /// Buttons of the `홀·탭 ▾` menu, in menu order.
+    /// Buttons of the `홀·탭 v` menu, in menu order.
     pub(crate) const HOLE_MENU: [PartButton; 6] =
         [PartButton::HoleMTap, PartButton::HolePipeTap, PartButton::HoleCBore, PartButton::HoleCSink, PartButton::HoleThrough, PartButton::HoleSlot];
 
@@ -1900,8 +1904,11 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     egui::Panel::right("cc_ks_parts")
         .exact_size(PALETTE_WIDTH)
         .resizable(false)
-        .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(10, 8)))
+        .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(PALETTE_MARGIN_X, 8)))
         .show(ui, |ui| {
+            // Pin the content width to the dock width: some egui builds size a non-resizable panel
+            // from its content after the first frame, which would shrink the dock.
+            ui.set_min_width((PALETTE_WIDTH - 2.0 * f32::from(PALETTE_MARGIN_X)).max(120.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(crate::i18n::t("KS Parts Palette")).strong().color(t.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1966,28 +1973,28 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     ui.label(RichText::new(err.as_str()).color(t.warn));
                 }
                 ui.horizontal(|ui| {
-                    let spacing = ui.spacing().item_spacing.x;
-                    let rotate_w = 86.0;
-                    let primary_w = (ui.available_width() - rotate_w - spacing).max(120.0);
                     let ok = compute_state(&st).is_ok();
+                    // Rotate first at a fixed width: a long localized "Insert" label must never push
+                    // the rotate button out of the dock (it was clipped in the English UI).
+                    let rotate = ui
+                        .add_sized(vec2(ROTATE_WIDTH, 30.0), egui::Button::new(RichText::new(crate::i18n::t("Rotate 90°")).strong()).truncate())
+                        .on_hover_text(crate::tf!(
+                            "Rotate the inserted block by 90° counter-clockwise (current {deg}°)",
+                            deg = ks_parts_number(st.rotation_deg)
+                        ));
+                    if rotate.clicked() {
+                        rotate_clicked = true;
+                    }
+                    let primary_w = ui.available_width().max(120.0);
                     let label =
                         if st.picking { crate::i18n::t("Inserting... (Esc ends)") } else { crate::i18n::t("Insert into Drawing (continuous)") };
-                    let btn = egui::Button::new(RichText::new(label).color(Color32::WHITE))
-                        .fill(ACTIVE_BLUE)
-                        .stroke(Stroke::NONE)
-                        .min_size(vec2(primary_w, 30.0));
+                    let btn = egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(ACTIVE_BLUE).stroke(Stroke::NONE).truncate();
                     let resp = ui
-                        .add_enabled(ok || st.picking, btn)
+                        .add_enabled_ui(ok || st.picking, |ui| ui.add_sized(vec2(primary_w, 30.0), btn))
+                        .inner
                         .on_hover_text(crate::i18n::t("Click points in the drawing to place 1:1 blocks; Esc ends the placement"));
                     if resp.clicked() {
                         insert_clicked = true;
-                    }
-                    let rotate = ui.button(RichText::new(crate::i18n::t("Rotate 90°")).strong()).on_hover_text(crate::tf!(
-                        "Rotate the inserted block by 90° counter-clockwise (current {deg}°)",
-                        deg = ks_parts_number(st.rotation_deg)
-                    ));
-                    if rotate.clicked() {
-                        rotate_clicked = true;
                     }
                 });
                 if st.rotation_deg != 0.0 {

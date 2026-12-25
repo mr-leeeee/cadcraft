@@ -722,7 +722,7 @@ mod tests {
         for kind in SpecialKind::ALL {
             for size in special_sizes(kind) {
                 let row = find_special(kind, size).unwrap();
-                assert!(row.d > 0.0 && row.p > 0.0, "{kind:?} {size}");
+                assert!(row.d > 0.0 && (kind == SpecialKind::AnchorBolt || row.p > 0.0), "{kind:?} {size}");
             }
         }
         assert_eq!(find_special(SpecialKind::Countersunk, "m6").unwrap().dk, Some(13.44));

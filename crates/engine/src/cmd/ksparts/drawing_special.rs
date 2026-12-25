@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 use cadcraft_geom::Vec2;
 
-use super::drawing::{Draw, Layer, centre_axis, centre_cross, fmt, hex_nut_elevation, title_block};
+use super::drawing::{Draw, Layer, centre_axis, centre_axis_v, centre_line_h, fmt, hex_nut_elevation, title_block};
 use super::{KsDrawing, Special, SpecialKind, SpecialResult};
 
 /// Build the 1:1 drawing of a special bolt or nut.
@@ -130,17 +130,33 @@ fn eyebolt(g: &mut Draw, part: &Special, th: f64) {
     let e = part.w.unwrap_or(d);
     let h = part.h.unwrap_or(6.0 * d);
     let l = part.l.unwrap_or(2.2 * d);
-    // Bearing face at y=0: eye ring above (outer d3, inner d4), boss and threaded shank below.
+    // Upright part: bearing face at y=0, threaded shank below, collar (d2 × e) on the face, eye ring
+    // (outer d3, inner d4) centred at (0, cy) with its top at y = h. The ring is in the plane of the
+    // view; only its arc outside the collar silhouette is drawn (the collar is in front of it).
     let cy = h - d3 / 2.0;
+    let r3 = d3 / 2.0;
     let c = Vec2::new(0.0, cy);
-    g.circle(Layer::Outline, c, d3 / 2.0, 60);
+    let collar_half = d2 / 2.0;
+    let collar_top = e.min(h);
+    // The ring outline disappears behind the collar where it passes inside the collar rectangle.
+    let y_hidden_end = if collar_half < r3 { (cy - (r3 * r3 - collar_half * collar_half).sqrt()).min(collar_top) } else { collar_top };
+    if cy - r3 < y_hidden_end - 1e-9 {
+        let s = ((y_hidden_end - cy) / r3).clamp(-1.0, 1.0);
+        let psi = s.asin().to_degrees();
+        g.arc(Layer::Outline, c, r3, psi, 180.0 - psi, 60);
+    } else {
+        g.circle(Layer::Outline, c, r3, 60);
+    }
     g.circle(Layer::Outline, c, d4 / 2.0, 48);
-    // Boss from the bearing face up to the ring, collar line at y=e.
-    g.rect(Layer::Outline, -d2 / 2.0, 0.0, d2 / 2.0, (cy - d3 / 2.0).max(e * 0.5));
-    g.line(Layer::Outline, Vec2::new(-d2 / 2.0, e), Vec2::new(d2 / 2.0, e));
+    // Collar: rectangle d2 wide, e tall, resting on the bearing face; its top edge is the visible
+    // shoulder line where the eye emerges.
+    g.rect(Layer::Outline, -collar_half, 0.0, collar_half, collar_top);
     // Threaded shank below the bearing face.
     g.rect(Layer::Outline, -d / 2.0, -l, d / 2.0, 0.0);
-    centre_axis(g, -1.2 * th, h + 0.8 * th);
+    // Centre lines: vertical bolt axis from below the shank tip to above the ring, plus a horizontal
+    // crosshair through the ring centre.
+    centre_axis_v(g, -l - 1.2 * th, h + 1.2 * th);
+    centre_line_h(g, cy, -r3 - 1.2 * th, r3 + 1.2 * th);
     g.dim_v(-l, h, d3.max(d2) / 2.0 + 2.0 * th, 0.0, 0.0, &format!("h={}", fmt(h)));
     g.dim_v(-l, 0.0, -d3.max(d2) / 2.0 - 2.0 * th, -d / 2.0, 0.0, &format!("l={}", fmt(l)));
     g.dim_h(-d3 / 2.0, d3 / 2.0, h + 1.9 * th, cy, cy, &format!("d3={}", fmt(d3)));
@@ -167,7 +183,8 @@ fn anchor(g: &mut Draw, part: &Special, length: f64, th: f64) {
             Vec2::new(-d / 2.0, -length + 0.2 * d),
         ],
     );
-    centre_axis(g, 0.8 * d, -length - 0.8 * th);
+    // Upright part: vertical axis through the head (top at y = 0.8 d) and the embedded end.
+    centre_axis_v(g, -length - 1.2 * th, 0.8 * d + 1.2 * th);
     g.dim_v(-length, 0.0, s * 0.6 + 2.0 * th, 0.0, 0.0, &format!("L={}", fmt(length)));
     g.dim_h(-s / 2.0, s / 2.0, 0.8 * d + 1.9 * th, 0.8 * d, 0.8 * d, &format!("s={}", fmt(s)));
 }
@@ -248,8 +265,8 @@ fn wingnut(g: &mut Draw, part: &Special, th: f64) {
     let di = (d - 1.0825 * part.p) / 2.0;
     g.line(Layer::Thin, Vec2::new(-body_h / 2.0 - 0.2 * th, di), Vec2::new(body_h / 2.0 + 0.2 * th, di));
     g.line(Layer::Thin, Vec2::new(-body_h / 2.0 - 0.2 * th, -di), Vec2::new(body_h / 2.0 + 0.2 * th, -di));
+    // Thread axis runs horizontally through the body; only the axis is a centre line here.
     centre_axis(g, -e / 2.0 - 1.2 * th, e / 2.0 + 1.2 * th);
-    centre_cross(g, Vec2::ZERO, d2 / 2.0 + 0.9 * th);
     g.dim_h(-e / 2.0, e / 2.0, -d2 / 2.0 - 1.9 * th, -d2 / 2.0, -d2 / 2.0, &format!("e={}", fmt(e)));
     g.dim_v(-d2 / 2.0, h / 2.0, e / 2.0 + 2.0 * th, 0.0, 0.0, &format!("h={}", fmt(h)));
 }
