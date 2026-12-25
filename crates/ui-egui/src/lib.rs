@@ -1175,6 +1175,7 @@ impl CadApp {
         managers::sheetmetal::resume(self, ctx);
         managers::spring::resume(self, ctx);
         managers::ks_parts::resume(self, ctx);
+        managers::ks_calc::resume(self, ctx);
         // What follows is frame work, once per layout frame or hidden tick.
         if ctx.current_pass_index() != 0 {
             return;
@@ -1402,6 +1403,8 @@ impl CadApp {
         }
         if has_doc {
             managers::ks_parts::palette(self, ui);
+            managers::ks_calc::palette(self, ui);
+            managers::ks_detail::palette(self, ui);
         }
         self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {

@@ -1014,6 +1014,19 @@ pub(crate) fn open_bom(_app: &mut CadApp) {
     OPEN_BOM_REQUEST.store(true, Ordering::Relaxed);
 }
 
+/// Close the KS parts palette if it is open (the calculator/detail palettes call this so only one
+/// right-dock palette is shown at a time).
+pub(crate) fn close(ctx: &egui::Context) {
+    if let Some(mut st) = temp::<State>(ctx, STATE_KEY)
+        && st.open
+    {
+        st.open = false;
+        st.picking = false;
+        st.active_params = None;
+        set_temp(ctx, STATE_KEY, st);
+    }
+}
+
 /// Open the palette with the part of a `KS 규격` strip button selected. When the palette is
 /// already open on this drawing only the selection changes, keeping the other choices.
 pub(crate) fn open_button(app: &mut CadApp, ctx: &egui::Context, button: PartButton) {
@@ -1033,6 +1046,8 @@ pub(crate) fn open_button(app: &mut CadApp, ctx: &egui::Context, button: PartBut
     if app.session.running.as_ref().is_some_and(|r| r.id != "ksparts") {
         app.session.cancel();
     }
+    super::ks_calc::close(ctx);
+    super::ks_detail::close(ctx);
     KS_PARTS_GEN.fetch_add(1, Ordering::Relaxed);
     let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
     st.open = true;
@@ -2075,6 +2090,8 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let want_parts = OPEN_REQUEST.swap(false, Ordering::Relaxed);
     let want_bom = OPEN_BOM_REQUEST.swap(false, Ordering::Relaxed);
     if (want_parts || want_bom) && app.session.doc().is_ok() {
+        super::ks_calc::close(&ctx);
+        super::ks_detail::close(&ctx);
         if app.session.running.as_ref().is_some_and(|r| r.id != "ksparts") {
             app.session.cancel();
         }

@@ -21,6 +21,10 @@ mod battman;
 pub(crate) mod bomtable;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The KS design calculator palette (KSCALC): bolt, shaft, key, bearing, gear and V-belt tabs.
+pub(crate) mod ks_calc;
+/// The KS detail-view palette (DETAILVIEW / ksdetail): magnified detail view with DIMLFAC compensation.
+pub(crate) mod ks_detail;
 /// The KS Parts Palette (KSPARTS): a docked palette of KS fasteners and H-beams, fork `feat/multiplot-v2` only.
 pub(crate) mod ks_parts;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
@@ -83,6 +87,16 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "ksbom" | "ks-bom" => {
             // Docked palette on its BOM (parts list) view.
             ks_parts::open_bom(app);
+            return Some(Ok(Value::Null));
+        }
+        "kscalc" | "ks-calc" => {
+            // Docked design-calculator palette (6 tabs); JSON parameters run the engine command.
+            ks_calc::open(app);
+            return Some(Ok(Value::Null));
+        }
+        "detailview" | "ksdetail" | "detail" => {
+            // Docked detail-view palette; JSON parameters run the engine `detailview` command.
+            ks_detail::open(app);
             return Some(Ok(Value::Null));
         }
         _ => return None,

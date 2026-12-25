@@ -93,10 +93,12 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut changed = false;
     let mut part_button: Option<crate::managers::ks_parts::PartButton> = None;
     let mut bom_clicked = false;
+    let mut calc_clicked = false;
+    let mut detail_clicked = false;
     let active_part = crate::managers::ks_parts::active_button(ui.ctx());
-    // On a narrow window the strip wraps onto a second row instead of clipping the part buttons.
+    // On a narrow window the strip wraps onto extra rows instead of clipping the part buttons.
     let narrow = ui.available_width() < 1560.0;
-    let strip_h = if narrow { 66.0 } else { 32.0 };
+    let strip_h = if narrow { 96.0 } else { 32.0 };
     egui::Panel::top("cc_ks_paper").exact_size(strip_h).frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 4))).show(
         ui,
         |ui| {
@@ -213,6 +215,31 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         {
                             bom_clicked = true;
                         }
+                        // Detail view and design calculator palettes (v5).
+                        let detail_active = crate::managers::ks_detail::is_open(ui.ctx());
+                        let detail_text =
+                            RichText::new(crate::tl!("Detail view")).strong().color(if detail_active { Color32::WHITE } else { t.text });
+                        let detail_button = egui::Button::new(detail_text)
+                            .fill(if detail_active { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(0.0, 22.0));
+                        if ui.add(detail_button).on_hover_text(crate::tl!("Create a magnified detail view with DIMLFAC 1/S compensation")).clicked() {
+                            detail_clicked = true;
+                        }
+                        let calc_active = crate::managers::ks_calc::is_open(ui.ctx());
+                        let calc_text =
+                            RichText::new(crate::tl!("Design calculator")).strong().color(if calc_active { Color32::WHITE } else { t.text });
+                        let calc_button = egui::Button::new(calc_text)
+                            .fill(if calc_active { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(0.0, 22.0));
+                        if ui
+                            .add(calc_button)
+                            .on_hover_text(crate::tl!("Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)"))
+                            .clicked()
+                        {
+                            calc_clicked = true;
+                        }
                     });
                 },
             );
@@ -223,6 +250,10 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::managers::ks_parts::open_button(app, ui.ctx(), btn);
     } else if bom_clicked {
         crate::managers::ks_parts::open_bom(app);
+    } else if detail_clicked {
+        crate::managers::ks_detail::open(app);
+    } else if calc_clicked {
+        crate::managers::ks_calc::open(app);
     } else if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }

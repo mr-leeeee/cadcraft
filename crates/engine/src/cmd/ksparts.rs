@@ -29,6 +29,13 @@
 //!   평행 키·키홈(KS B 1311 26종), 리테이닝 링·스냅링(KS B 1336 C형 축용/구멍용 28종).
 //! - 기존 `BLOCK`/`ATTRIB` 8개 · `ksbom` 집계(`CATEGORY` = `기계요소`) · 팔레트/툴바 `기계요소 v` 메뉴를 그대로 씁니다.
 //!
+//! 5차 패치(v5) 범위 — 상세도(DIMLFAC 자동 보정)와 기계요소 설계 계산기 6탭(`calc.rs`, `detail.rs`, `detail_cmd.rs`, `calc_cmd.rs`):
+//! - `detailview`(별칭 `ksdetail`): 원형/직사각형 원본 영역을 S배로 확대해 대상 경계 원/상자 안에
+//!   클리핑·복사하고, 지시 원과 라벨, 표제 `"상세 A (2:1)"` 를 그린다. 치수 스타일 `KS_DETAIL_<라벨>_<S:1>`
+//!   (DIMLFAC = 1/S)을 만들어 현재 치수 스타일로 두므로 상세도에 그리는 치수는 실제 1:1 mm 를 표시한다.
+//! - `kscalc`: 볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 6탭 계산과 도면 삽입용 요약표.
+//!   베어링 동·정정격하중은 `data/bearing_rating.tsv`(NSK 카탈로그, 33종).
+//!
 //! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`], [`compute_section`],
 //! [`compute_special`], [`compute_hole`], [`compute_mech`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
 //! 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
@@ -82,6 +89,20 @@ pub use mech::{
     SnapRing, SnapRingType, bearings, compute_mech, default_key_length, default_mech_size, default_snapring_size, find_bearing, find_key, find_oring,
     find_snapring, keyways, mech_mass, mech_sizes, normalize_mech_size, orings, parse_mech_params, snapring_sizes, snaprings,
 };
+mod calc;
+pub use calc::{
+    BEARING_RATING_TSV, BOLT_GRADES, BearingRating, BoltGrade, CalcInput, CalcResult, CalcRow, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS,
+    GEAR_MODULES, KEY_MATERIALS, KeyMaterial, SHAFT_MATERIALS, ShaftMaterial, VBELT_SECTIONS, VbeltSection, bearing_rating, bearing_ratings,
+    bearing_sizes, bolt_grade, bolt_sizes, calc_json, calc_table_drawing, compute_calc, compute_calc_json, gear_material, key_material,
+    parse_calc_params, parse_magnification, shaft_material, translate_drawing, vbelt_section,
+};
+mod detail;
+pub use detail::{
+    DetailInput, DetailResult, DetailShape, DetailWindow, build_detail, default_detail_title, detail_dim_style_name, parse_detail_params,
+    parse_scale_value, scale_label,
+};
+mod calc_cmd;
+mod detail_cmd;
 
 /// 외형선 레이어(흰색, 연속선).
 pub const LAYER_OUTLINE: &str = "KSP_OUTLINE";
@@ -93,6 +114,8 @@ pub const LAYER_CENTER: &str = "KSP_CENTER";
 pub const LAYER_DIM: &str = "KSP_DIM";
 /// 치수 문자·표제 문자 레이어(노랑).
 pub const LAYER_TEXT: &str = "KSP_TEXT";
+/// 상세도 전용 레이어(청록): 확대한 형상과 경계 원/상자. 원본 영역에서 다시 상세도를 만들 때 제외한다.
+pub const LAYER_DETAIL: &str = "KSP_DETAIL";
 
 /// 체결류 TSV 데이터 (CC BY 4.0, 출처는 `data/README.md`).
 pub const FASTENERS_TSV: &str = include_str!("ksparts/data/fasteners.tsv");
@@ -1730,6 +1753,7 @@ pub(super) fn ensure_layers(s: &mut Session) -> Result<()> {
         (LAYER_DIM, Color::Index(3), false),
         (LAYER_TEXT, Color::Index(2), false),
         (LAYER_PART, Color::Index(7), false),
+        (LAYER_DETAIL, Color::Index(4), false),
     ] {
         if d.layer(name).is_some() {
             continue;
@@ -1790,6 +1814,8 @@ pub fn specs() -> Vec<CommandSpec> {
             ),
     ];
     v.extend(bom::specs());
+    v.extend(calc_cmd::specs());
+    v.extend(detail_cmd::specs());
     v
 }
 

@@ -746,7 +746,16 @@ fn toolbar_has_four_part_menus_and_a_bom_button() {
     let item = |key: &str| crate::i18n::t(key).to_string();
     let bom = item("BOM");
     // The old eleven individual buttons are replaced by four category menus and the BOM button.
-    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), menu("KS menu mech"), bom.clone()] {
+    // v5 adds the detail-view and design-calculator buttons.
+    for label in [
+        menu("KS menu fasteners"),
+        menu("KS menu steel"),
+        menu("KS menu hole tap"),
+        menu("KS menu mech"),
+        bom.clone(),
+        item("Detail view"),
+        item("Design calculator"),
+    ] {
         let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 1280.5 && r.left() >= 0.0, "{label} stays on screen: {r:?}");
         assert!(r.bottom() <= 480.5, "{label} is not clipped vertically: {r:?}");
@@ -831,7 +840,15 @@ fn toolbar_strip_wraps_on_a_narrow_window_without_losing_menus() {
     h.run_steps(2);
     let menu = |key: &str| format!("{} v", crate::i18n::t(key));
     let item = |key: &str| crate::i18n::t(key).to_string();
-    for label in [menu("KS menu fasteners"), menu("KS menu steel"), menu("KS menu hole tap"), menu("KS menu mech"), item("BOM")] {
+    for label in [
+        menu("KS menu fasteners"),
+        menu("KS menu steel"),
+        menu("KS menu hole tap"),
+        menu("KS menu mech"),
+        item("BOM"),
+        item("Detail view"),
+        item("Design calculator"),
+    ] {
         let r = h.get_by_label(label.as_str()).rect();
         assert!(r.right() <= 900.5 && r.bottom() <= 140.5, "{label} visible on the narrow strip: {r:?}");
         assert!(r.height() <= 28.0, "{label} stays on one line (no tall wrapped label): {r:?}");
@@ -1241,4 +1258,93 @@ fn ksbom_command_route_opens_the_palette_bom_view() {
     run_palette(&mut app, &ctx, 1280.0, 800.0);
     let st = state_of(&ctx);
     assert!(st.open && st.bom_view, "ksbom route opened the BOM view");
+}
+
+#[test]
+fn kscalc_and_ksdetail_routes_open_the_new_palettes_and_parameters_go_to_the_engine() {
+    let _g = lock();
+    let ctx = headless_ctx();
+    let mut app = app_with_drawing();
+    // Typed commands without parameters request their docked palette.
+    assert!(crate::managers::route(&mut app, "kscalc", &Value::Null).expect("kscalc route").is_ok());
+    assert!(crate::managers::route(&mut app, "kscalc", &json!({ "tab": "shaft" })).is_none(), "parameterized kscalc runs the engine command");
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        crate::managers::ks_calc::palette(&mut app, ui);
+    });
+    out.textures_delta.clear();
+    assert!(crate::managers::ks_calc::is_open(&ctx), "kscalc opened the design-calculator palette");
+
+    // The detail route opens the detail palette and closes the calculator palette.
+    for cmd in ["detailview", "ksdetail", "detail"] {
+        assert!(crate::managers::route(&mut app, cmd, &Value::Null).expect("detail route").is_ok(), "{cmd}");
+    }
+    assert!(crate::managers::route(&mut app, "detailview", &json!({ "source": [0, 0], "radius": 5, "target": [30, 0] })).is_none());
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        crate::managers::ks_detail::palette(&mut app, ui);
+    });
+    out.textures_delta.clear();
+    assert!(crate::managers::ks_detail::is_open(&ctx), "detailview/ksdetail opened the detail-view palette");
+    assert!(!crate::managers::ks_calc::is_open(&ctx), "opening the detail palette closes the calculator palette");
+
+    // Running the calculator palette closes the detail palette.
+    crate::managers::ks_calc::open(&mut app);
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| {
+        crate::managers::ks_calc::palette(&mut app, ui);
+    });
+    out.textures_delta.clear();
+    assert!(crate::managers::ks_calc::is_open(&ctx) && !crate::managers::ks_detail::is_open(&ctx));
+}
+
+#[test]
+fn v5_ui_labels_are_translated_to_korean_and_chinese() {
+    let _g = lock();
+    for (en, ko) in [
+        ("Design Calculator", "설계 계산기"),
+        ("Design calculator", "설계 계산기"),
+        ("Detail View", "상세도"),
+        ("Detail view", "상세도"),
+        ("Create Detail View", "상세도 작성"),
+        ("Calc tab bolt", "볼트"),
+        ("Calc tab shaft", "축"),
+        ("Calc tab key", "키"),
+        ("Calc tab bearing", "베어링"),
+        ("Calc tab gear", "기어"),
+        ("Calc tab vbelt", "V벨트"),
+        ("Insert Summary to Drawing", "도면에 계산 결과표 삽입"),
+        ("Property class", "강도등급"),
+        ("Friction coefficient K", "마찰계수 K"),
+        ("Tightening torque T", "체결 토크 T"),
+        ("Allowable shear stress τa", "허용 전단응력 τa"),
+        ("Allowable bearing stress σa", "허용 지압응력 σa"),
+        ("Allowable bending stress σa", "허용 굽힘응력 σa"),
+        ("Bearing designation", "베어링 호칭"),
+        ("Basic dynamic rating C", "기본 동정격하중 C"),
+        ("Belt section", "벨트 형"),
+        ("Magnification", "배율"),
+        ("Window radius", "창 반지름"),
+        ("Rectangular window", "직사각형 창"),
+        ("Source region", "원본 영역"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "ko label {en}");
+    }
+    for (en, zh) in [
+        ("Design Calculator", "设计计算器"),
+        ("Detail View", "详图"),
+        ("Create Detail View", "创建详图"),
+        ("Calc tab bolt", "螺栓"),
+        ("Calc tab shaft", "轴"),
+        ("Calc tab key", "键"),
+        ("Calc tab bearing", "轴承"),
+        ("Calc tab gear", "齿轮"),
+        ("Calc tab vbelt", "V带"),
+        ("Insert Summary to Drawing", "将结果表插入图纸"),
+        ("Magnification", "放大倍数"),
+        ("Source region", "源区域"),
+    ] {
+        assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
+    }
 }

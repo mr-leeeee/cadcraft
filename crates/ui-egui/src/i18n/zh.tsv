@@ -1737,3 +1737,89 @@ menu	Util	实用工具
 	Dynamic (moving)	动态（运动）
 	Key length L (mm)	键长度 L (mm)
 	Front + section view	主视+剖视
+	Calc tab bolt	螺栓
+	Calc tab shaft	轴
+	Calc tab key	键
+	Calc tab bearing	轴承
+	Calc tab gear	齿轮
+	Calc tab vbelt	V带
+	Design Calculator	设计计算器
+	Design calculator	设计计算器
+	Detail View	详图
+	Detail view	详图
+	Create Detail View	创建详图
+	Property class	强度等级
+	Friction coefficient K	摩擦系数 K
+	Dry (K 0.20)	干燥 (K 0.20)
+	Lubricated (K 0.12)	润滑 (K 0.12)
+	Input by	输入依据
+	Torque T (N·m)	扭矩 T (N·m)
+	Preload F (kN)	预紧力 F (kN)
+	Tightening torque T	拧紧扭矩 T
+	Preload F	预紧力 F
+	Shear load V	剪切载荷 V
+	Shear planes	剪切面数
+	Power P	功率 P
+	Speed N	转速 N
+	Bending moment M	弯矩 M
+	Shaft material	轴材料
+	Allowable shear stress τa	许用切应力 τa
+	Check a chosen diameter d	校核选定轴径 d
+	Chosen shaft diameter d	选定轴径 d
+	Torque T	扭矩 T
+	Shaft diameter d	轴径 d
+	Pick the key from the table by d	按 d 从表自动选键
+	Key size	键规格
+	Key length L	键长度 L
+	Key material presets	键材料预设
+	Allowable bearing stress σa	许用挤压应力 σa
+	Bearing designation	轴承型号
+	Basic dynamic rating C	基本额定动载荷 C
+	Basic static rating C0	基本额定静载荷 C0
+	Radial load Fr	径向载荷 Fr
+	Axial load Fa	轴向载荷 Fa
+	Load factor fd	载荷系数 fd
+	Target life	目标寿命
+	Module m	模数 m
+	Pinion teeth z1	齿数 z1
+	Gear teeth z2	齿数 z2
+	Pressure angle α	压力角 α
+	Face width b	齿宽 b
+	Check Lewis bending with torque T1	用扭矩 T1 校核 Lewis 弯曲
+	Torque T1	扭矩 T1
+	Gear material	齿轮材料
+	Allowable bending stress σa	许用弯曲应力 σa
+	Belt section	V带型号
+	Section: top {top} × height {h} mm, pitch width {pw} mm, min pitch dia {dmin} mm	截面：顶宽 {top} × 高 {h} mm，节宽 {pw} mm，最小节圆直径 {dmin} mm
+	Pulley 1 pitch dia D1	带轮1节圆直径 D1
+	Pulley 2 pitch dia D2	带轮2节圆直径 D2
+	Center distance C	中心距 C
+	Belt length L	带长 L
+	Belt pitch length L	带节线长 L
+	Pulley 1 speed N1	带轮1转速 N1
+	Insert Summary to Drawing	将结果表插入图纸
+	Placing table... (Esc ends)	正在放置表格…（Esc 结束）
+	Detail {label}	详图 {label}
+	Source region	源区域
+	Source center X	源中心 X
+	Source center Y	源中心 Y
+	Window shape	窗口形状
+	Circle window	圆形窗口
+	Rectangular window	矩形窗口
+	Window radius	窗口半径
+	Window width	窗口宽度
+	Window height	窗口高度
+	Detail placement	详图放置
+	Target center X	放置中心 X
+	Target center Y	放置中心 Y
+	Magnification	放大倍数
+	Detail label	详图标记
+	e.g. A, B	例：A、B
+	Title text height	标题字高
+	Copies lines, circles and arcs inside the source region, scaled ×S, into the target boundary circle/box on layer KSP_DETAIL. Dimensions drawn afterwards use the detail style with DIMLFAC = 1/S and show true 1:1 mm values.	将源区域内的直线、圆和圆弧放大 S 倍，复制到 KSP_DETAIL 图层的目标边界圆/框内。之后绘制的尺寸使用 DIMLFAC = 1/S 的详图样式，显示实际 1:1 mm 值。
+	Create a magnified detail view with DIMLFAC 1/S compensation	创建放大详图并自动补偿 DIMLFAC = 1/S
+	Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)	打开 6 标签机械设计计算器（螺栓、轴、键、轴承、齿轮、V带）
+	KS Paper	KS 规格
+	Apply KS paper size	应用 KS 规格纸张·图框·标题栏
+	Switch sheet orientation	切换纸张方向
+	Title Block	标题栏

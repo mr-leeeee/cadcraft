@@ -1710,3 +1710,85 @@ menu	Util	유틸
 	Dynamic (moving)	동적 (운동)
 	Key length L (mm)	키 길이 L (mm)
 	Front + section view	정면+단면
+	Calc tab bolt	볼트
+	Calc tab shaft	축
+	Calc tab key	키
+	Calc tab bearing	베어링
+	Calc tab gear	기어
+	Calc tab vbelt	V벨트
+	Design Calculator	설계 계산기
+	Design calculator	설계 계산기
+	Detail View	상세도
+	Detail view	상세도
+	Create Detail View	상세도 작성
+	Property class	강도등급
+	Friction coefficient K	마찰계수 K
+	Dry (K 0.20)	건조 (K 0.20)
+	Lubricated (K 0.12)	윤활 (K 0.12)
+	Input by	입력 기준
+	Torque T (N·m)	토크 T (N·m)
+	Preload F (kN)	축력 F (kN)
+	Tightening torque T	체결 토크 T
+	Preload F	축력 F
+	Shear load V	전단하중 V
+	Shear planes	전단면 수
+	Power P	동력 P
+	Speed N	회전수 N
+	Bending moment M	굽힘모멘트 M
+	Shaft material	축 재질
+	Allowable shear stress τa	허용 전단응력 τa
+	Check a chosen diameter d	선정 축경 d 검토
+	Chosen shaft diameter d	선정 축경 d
+	Torque T	전달 토크 T
+	Shaft diameter d	축 지름 d
+	Pick the key from the table by d	d에 맞는 키를 표에서 자동 선택
+	Key size	키 규격
+	Key length L	키 길이 L
+	Key material presets	키 재질 프리셋
+	Allowable bearing stress σa	허용 지압응력 σa
+	Bearing designation	베어링 호칭
+	Basic dynamic rating C	기본 동정격하중 C
+	Basic static rating C0	기본 정정격하중 C0
+	Radial load Fr	방사하중 Fr
+	Axial load Fa	축하중 Fa
+	Load factor fd	하중계수 fd
+	Target life	목표 수명
+	Module m	모듈 m
+	Pinion teeth z1	잇수 z1
+	Gear teeth z2	잇수 z2
+	Pressure angle α	압력각 α
+	Face width b	이폭 b
+	Check Lewis bending with torque T1	토크 T1로 Lewis 굽힘 검토
+	Torque T1	토크 T1
+	Gear material	기어 재질
+	Allowable bending stress σa	허용 굽힘응력 σa
+	Belt section	벨트 형
+	Section: top {top} × height {h} mm, pitch width {pw} mm, min pitch dia {dmin} mm	단면: 윗폭 {top} × 높이 {h} mm, 피치 폭 {pw} mm, 최소 호칭지름 {dmin} mm
+	Pulley 1 pitch dia D1	풀리 1 피치 지름 D1
+	Pulley 2 pitch dia D2	풀리 2 피치 지름 D2
+	Center distance C	축간 거리 C
+	Belt length L	벨트 길이 L
+	Belt pitch length L	벨트 피치 길이 L
+	Pulley 1 speed N1	풀리 1 회전수 N1
+	Insert Summary to Drawing	도면에 계산 결과표 삽입
+	Placing table... (Esc ends)	표 배치 중… (Esc 종료)
+	Detail {label}	상세 {label}
+	Source region	원본 영역
+	Source center X	원본 중심 X
+	Source center Y	원본 중심 Y
+	Window shape	창 모양
+	Circle window	원형 창
+	Rectangular window	직사각형 창
+	Window radius	창 반지름
+	Window width	창 폭
+	Window height	창 높이
+	Detail placement	상세도 배치
+	Target center X	배치 중심 X
+	Target center Y	배치 중심 Y
+	Magnification	배율
+	Detail label	상세도 라벨
+	e.g. A, B	예: A, B
+	Title text height	표제 문자 높이
+	Copies lines, circles and arcs inside the source region, scaled ×S, into the target boundary circle/box on layer KSP_DETAIL. Dimensions drawn afterwards use the detail style with DIMLFAC = 1/S and show true 1:1 mm values.	원본 영역 안의 선·원·원호를 S배로 확대해 KSP_DETAIL 레이어의 대상 경계 원/상자에 복사합니다. 이후 그리는 치수는 DIMLFAC = 1/S 인 상세 치수 스타일을 써서 실제 1:1 mm 값을 표시합니다.
+	Create a magnified detail view with DIMLFAC 1/S compensation	배율로 확대한 상세도를 만들고 DIMLFAC을 1/S로 자동 보정합니다
+	Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)	6탭 기계설계 계산기(볼트·축·키·베어링·기어·V벨트)를 엽니다
