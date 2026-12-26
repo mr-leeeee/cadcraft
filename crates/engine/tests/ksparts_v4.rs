@@ -4,7 +4,7 @@
 use cadcraft_doc::EntityKind;
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::ksparts::{
-    DrawOptions, MechInput, MechKind, MechView, ORingService, SnapRingType, SpecialInput, SpecialKind, compute_mech, compute_special,
+    DrawOptions, MechInput, MechKind, MechView, ORingSeries, ORingService, SnapRingType, SpecialInput, SpecialKind, compute_mech, compute_special,
     default_key_length, find_bearing, find_key, find_oring, find_snapring, scan_bom,
 };
 use serde_json::json;
@@ -25,6 +25,10 @@ fn mech_input(kind: MechKind, size: &str, view: MechView) -> MechInput {
         size: size.into(),
         ring_type: SnapRingType::Shaft,
         service: ORingService::Static,
+        oring_series: ORingSeries::from_size(size),
+        oring_d1: 0.0,
+        oring_cs: 0.0,
+        oring_compression: 0.25,
         length: 0.0,
         view,
         options: DrawOptions::default(),

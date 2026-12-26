@@ -149,7 +149,7 @@
 모든 표는 2026-12-25 공개 규격표·제조사 자료를 대조해 정리했고, DRM 이 걸린 유료 PDF(KS·JIS 원문 PDF)는 재배포하지 않았습니다.
 표에 없는 호칭은 그대로 오류로 알려 줍니다(임의 보간 없음). 치수 단위는 mm, 중량은 공식 치수로 계산한 근사값입니다.
 
-### o_ring.tsv — O링 & 홈 36행 (P 25 + G 11)
+### o_ring.tsv — O링 & 홈 36행 (P 25 + G 11) — v5.2에서 S 18 + AN 48 추가 → 102행
 
 - **출처**: O링 호칭 KS B 2805(JIS B 2401) P·G 시리즈, 홈 치수 KS B 2799 / JIS B 2401 홈 표 —
   protorfq.com "O링 홈 규격표", m.blog.naver.com/hughsfactory "KS B 2805 오링 규격표", excone·makeit 공개 표를 대조했습니다.
@@ -258,3 +258,65 @@
 - 배율은 숫자(`2`, `5`) 또는 비율 문자열(`"2:1"`, `"5:1"`)로 받습니다. 배율 ≤ 0, 반지름·폭 ≤ 0, 알 수 없는 창 종류는 한국어 오류로 거절합니다.
 - 한계: 타원·스플라인·해치·블록 내부(INSERT) 형상은 복사하지 않습니다. 직사각형 창과 원·원호의 교차는 2° 간격 표본으로 잘라
   폴리라인 조각으로 남깁니다(원형 창과 원의 교차는 정확한 원호로 계산).
+
+
+## 5.2차 패치(v5.2) — O링 계열 확장 (`S` · `AN/AS568` · 사용자 지정)
+
+`o_ring.tsv` 의 기존 P(25)·G(11) 행은 한 글자도 바꾸지 않았고, 아래 두 계열을 이어 붙였습니다.
+`series` 열 값은 기존처럼 `P`/`G`, 새 행은 `S`/`AN`, 사용자 지정은 표에 넣지 않고 실행 시 계산합니다(`series = CUSTOM`).
+
+### S 계열 — 18행 (S-3 ~ S-100 대표)
+
+- **출처**: KS B 2805 / JIS B 2401 **S 계열**(축용·가는 선경) 공개 규격표를 2026-12-26 대조했습니다.
+  - Rhondama Seals "JIS B 2401 SIZE CHART S" (<https://www.rhondamaseals.co.uk/jis-b-2401-size-chart-s>)
+  - O-Ring Handbook JIS B 2401 size chart (<https://oringhandbook.com/jis-b2401-o-ring-size-chart/>)
+  - Savvy Rubber JIS B 2401 chart (<https://savvyrubber.com/jis-b-2401-o-ring-size-chart/>)
+  - NH O-RING JIS B2401 표 (<https://nh-oring.de/en/o-ring-table-jis-2401/>), 栄和化学工業 JISサイズ一覧 (<https://www.erm.jp/size-s.htm>)
+  - aegisseal JIS B 2401 PDF (<http://www.aegisseal.co.kr/pdf/AllO-Rings/JIS_B2401.pdf>), Tobar series-s PDF
+- 실은 호칭: S-3, 4, 5, 6, 8, 10, 12, 15, 20(CS 1.5 mm) · S-25, 30, 40, 50, 60, 70, 80, 90, 100(CS 2.0 mm)의 대표 18종.
+  d1·cs는 위 표들이 모두 일치하는 값만 실었습니다(예: S-3 → d1 2.5 / CS 1.5, S-20 → 19.5 / 1.5, S-25 → 24.5 / 2.0, S-100 → 99.5 / 2.0).
+- **S 계열 d1·cs 대조 메모(솔직)**: 공개 표마다 몇 개 호칭이 조금씩 다릅니다 — S-11.2→S-12 부근 ID(10.5 vs 10.7), S-12.5(12.0 vs 12.5), S-22.4(21.9), S-31.5(31.0) 등.
+  그런 호칭은 싣지 않고 5개 표가 일치하는 대표 호칭만 골랐습니다. 전체 66종이 아니라 대표 18종입니다.
+
+### AN 계열(SAE AS568A) — 48행 (AS568-006 ~ AS568-425 대표)
+
+- **출처**: SAE AS568A(인치 대시 번호) O링 사이즈표 2026-12-26 대조, 인치값 × 25.4 mm 를 소수 둘째 자리로 반올림했습니다.
+  - Boyd AS568 O-Ring Size Chart PDF (<https://info.boydcorp.com/hubfs/Engineered-Materials/Gaskets-O-Rings/Boyd-AS568O-Ring-Size-Chart.pdf>)
+  - Exactseal O-Ring Sizing Chart (<https://www.exactseal.com/o-ring-sizing-chart/>)
+  - Simrit / All Seals AS568 Reference PDF (<https://www.allsealsinc.com/simrit-pdfs/AS568.pdf>)
+  - Noramark AS568 size chart (<https://www.noramark.com/resources/charts/o-ring-sizes-and-gland-dimensions/>)
+  - The O-Ring Store Master Size Chart (<https://www.theoringstore.com/store/index.php?main_page=page_2>)
+  - 사용자 본인 저장소 `mr-leeeee/oring` 의 `o_ring_selector.html` `AN_SERIES` 표와도 교차 확인(같은 값).
+- 실은 호칭(대표 48종): -006 ~ -030 중 16종(CS 1.78) · -110 ~ -150 중 17종(CS 2.62) · -210 ~ -228 10종(CS 3.53) ·
+  -325/-330/-340/-350 4종(CS 5.33) · -425 1종(CS 6.99). 예: -006 2.90/1.78 · -110 9.19/2.62 · -210 18.64/3.53 · -228 56.74/3.53 · -425 113.67/6.99.
+- **호칭 규칙**: 표에서는 `AS568-006` 형식으로 부르고, 조회는 `AS568006` · `AS568A-006` · `AN-006` · `AN006` · `-006` · `006` 별칭을 모두 받습니다.
+- **주의**: AS568은 5개 단면 계열(-0xx 1.78 · -1xx 2.62 · -2xx 3.53 · -3xx 5.33 · -4xx 6.99 mm)이 있고 전 호칭은 380여 개입니다. 전체가 아니라 국내·항공 유통에서 자주 쓰는 대표 48종만 실었습니다.
+
+### S · AN 행의 홈 치수 (d · bore · groove_w · t_plane) — 솔직 메모
+
+- 표준 홈표(KS B 2799 / JIS B 2401 홈 · Parker AS568 글랜드 표)를 그대로 싣지 않았습니다. **d1·cs만 규격표 값**이고,
+  홈 치수는 사용자 `mr-leeeee/oring` 선정식(정적 `벽 여유 0.05 mm/쪽`, `압축률 25 %`)으로 계산한 값입니다:
+  `groove_w = CS + 0.1`, `t_plane = 0.75·CS`, `d = d1`(홈 바닥), `bore = d1 + 2·t_plane`(압축 후 외경).
+- 예: S-3 → 홈 폭 1.6 · 깊이 1.125 · bore 4.75 mm · AS568-210 → 홈 폭 3.63 · 깊이 2.647 · bore 23.934 mm.
+- 동적(운동) 사용 조건을 고르면 팔레트 요약의 자체 선정식 값이 `CS + 2·0.10`(벽 여유 0.10/쪽)으로 바뀌어 비교됩니다.
+  양산 전에는 사용 O링 제조사(Parker·NOK 등)의 글랜드 표로 압축률·충전율을 다시 확인하세요.
+
+### 사용자 지정 (`사용자 지정` · d1 · CS · 압축률)
+
+- 입력: `d1`(내경, mm > 0), `CS`(단면, mm > 0), `압축률 compression`(0.05 ~ 0.45, 기본 0.25 = 25 %), 사용 조건(정적/동적).
+  범위를 벗어나면 한국어 오류로 거절합니다. 압축률이 권장 20~30 % 밖이면 **주의(Warn)** 표시(도면은 그대로 그립니다).
+- 계산식(`mr-leeeee/oring` `o_ring_selector.py` · `o_ring_selector.html` 기준):
+  - 홈 폭 `w = CS + 2·벽 여유` (정적 0.05, 동적 0.10 mm/쪽)
+  - 홈 깊이 `h = CS·(1 − 압축률)`
+  - 기준 지름: 축(홈 바닥) `d = d1`, 구멍(압축 후 외경) `D = d1 + 2·h`
+  - ISO 3601-2 권장 지름 틈새 `g` (d1 ≤ 100 → 0.10, ≤ 200 → 0.15, 그 외 0.20 mm) → 권장 구멍 `D + g`
+  - 압축률(Squeeze) = 입력 압축률 × 100 %.
+- 표시 위치: 팔레트 요약(치수·홈 폭×깊이·축/구멍 기준·압축률), 도면(치수선을 켜면 단면에 `압축 n %`, 정면에 `d=` 추가, 표제에 요약 줄),
+  BOM 속성(`PART_NAME = O링 사용자 지정 (정적)`, `SPEC = 사용자 지정 Ød1×CS · 홈 w×h · 축 Ød / 구멍 ØD · 압축 n %`, `KS_STD = 사용자 지정 O링 (KS B 2805 / KS B 2799 식)`).
+- 질량: 표 행과 같은 토러스 근사 `π²·(d1+CS)·CS²/4 × 1.25e-6 kg`(NBR 1.25 g/cm³).
+
+### 팔레트 계열 선택 (`P | G | S | AN | 사용자 지정`)
+
+- O링을 고르면 계열 버튼 5개가 나오고, `P`·`G`·`S`·`AN` 은 호칭 드롭다운을 그 계열로 필터합니다(계열 대표 기본 호칭: P-22A · G-25 · S-3 · AS568-006).
+- `사용자 지정` 을 고르면 호칭 대신 d1 · CS · 압축률(%) 입력칸이 나옵니다. O링 버튼으로 팔레트를 열면 언제나 `P` · `P-22A` 로 시작합니다.
+- 보기 이름: `O링 계열` / `O型圈系列` / `O-ring series`, `사용자 지정` / `自定义` / `Custom`.

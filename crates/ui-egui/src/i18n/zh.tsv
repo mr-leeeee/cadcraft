@@ -1735,6 +1735,10 @@ menu	Util	实用工具
 	O-ring service	O型圈使用条件
 	Static (fixed)	静态（固定）
 	Dynamic (moving)	动态（运动）
+	O-ring series	O型圈系列
+	Inner diameter d1 (mm)	内径 d1 (mm)
+	Cross-section CS (mm)	截面 CS (mm)
+	Compression ratio (%)	压缩率 (%)
 	Key length L (mm)	键长度 L (mm)
 	Front + section view	主视+剖视
 	Calc tab bolt	螺栓

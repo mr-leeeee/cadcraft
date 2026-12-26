@@ -85,9 +85,10 @@ pub use holes::{
 mod drawing_mech;
 mod mech;
 pub use mech::{
-    BEARING_TSV, Bearing, KEY_LENGTHS, KEY_TSV, KeyWay, MechInput, MechKind, MechResult, MechView, ORING_TSV, ORing, ORingService, SNAPRING_TSV,
-    SnapRing, SnapRingType, bearings, compute_mech, default_key_length, default_mech_size, default_snapring_size, find_bearing, find_key, find_oring,
-    find_snapring, keyways, mech_mass, mech_sizes, normalize_mech_size, orings, parse_mech_params, snapring_sizes, snaprings,
+    BEARING_TSV, Bearing, KEY_LENGTHS, KEY_TSV, KeyWay, MechInput, MechKind, MechResult, MechView, ORING_CUSTOM_SERIES, ORING_TSV, ORing,
+    ORingSeries, ORingService, SNAPRING_TSV, SnapRing, SnapRingType, bearings, compute_mech, custom_oring, default_key_length, default_mech_size,
+    default_snapring_size, find_bearing, find_key, find_oring, find_snapring, keyways, mech_mass, mech_sizes, normalize_mech_size, oring_clearance,
+    oring_row_series, oring_series_sizes, orings, parse_mech_params, snapring_sizes, snaprings,
 };
 mod calc;
 pub use calc::{
@@ -1491,13 +1492,32 @@ fn mech_attribs(res: &MechResult, material: &str) -> KsAttribs {
     let (part_name, spec, length, unit_mass) = match kind {
         MechKind::ORing => {
             let r = res.oring.as_ref();
-            let (series, d1, cs) = r.map(|r| (r.series.as_str(), r.d1, r.cs)).unwrap_or(("P", 0.0, 0.0));
-            (
-                format!("O링 {} ({})", series, res.input.service.label()),
-                format!("{} (ID {}×CS {})", res.input.size, fmt_len(d1), fmt_len(cs)),
-                "0".to_string(),
-                res.mass_kg,
-            )
+            if let Some(r) = r.filter(|r| r.is_custom()) {
+                let squeeze = res.input.oring_compression * 100.0;
+                (
+                    format!("O링 사용자 지정 ({})", res.input.service.label()),
+                    format!(
+                        "사용자 지정 Ø{}×{} · 홈 {}×{} · 축 Ø{} / 구멍 Ø{} · 압축 {} %",
+                        fmt_len(r.d1),
+                        fmt_len(r.cs),
+                        fmt_len(r.groove_w),
+                        fmt_len(r.t_plane),
+                        fmt_len(r.d),
+                        fmt_len(r.bore),
+                        fmt_len(squeeze)
+                    ),
+                    "0".to_string(),
+                    res.mass_kg,
+                )
+            } else {
+                let (series, d1, cs) = r.map(|r| (r.series.as_str(), r.d1, r.cs)).unwrap_or(("P", 0.0, 0.0));
+                (
+                    format!("O링 {} ({})", series, res.input.service.label()),
+                    format!("{} (ID {}×CS {})", res.input.size, fmt_len(d1), fmt_len(cs)),
+                    "0".to_string(),
+                    res.mass_kg,
+                )
+            }
         }
         MechKind::Bearing => {
             let b = res.bearing.as_ref();
@@ -1519,7 +1539,12 @@ fn mech_attribs(res: &MechResult, material: &str) -> KsAttribs {
             (label.to_string(), res.input.size.clone(), fmt_len(t), res.mass_kg)
         }
     };
-    attrs8(kind.standard(), "기계요소", &part_name, &spec, &length, material, unit_mass, res.mass_kg)
+    let ks_std: &str = match kind {
+        MechKind::ORing if res.oring.as_ref().is_some_and(|r| r.is_custom()) => "사용자 지정 O링 (KS B 2805 / KS B 2799 식)",
+        MechKind::ORing => res.oring.as_ref().map(|r| r.standard()).unwrap_or_else(|| kind.standard()),
+        _ => kind.standard(),
+    };
+    attrs8(ks_std, "기계요소", &part_name, &spec, &length, material, unit_mass, res.mass_kg)
 }
 
 fn hole_attribs(res: &HoleResult, material: &str) -> KsAttribs {
@@ -1810,7 +1835,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("ksparts", "KS Parts (Bolts, Nuts, Sections, Holes, BOM)...", run)
             .alias(&["kspart"])
             .params(
-                "category?: fastener|hbeam|angle|channel|flatbar|tube|pipe|roundbar|special|hole (default: derived from `name` — L-…/ㄷ-…/FB-…/□-…/SPP-…/STK-…/Ø…/HEX-… pick that section family, H-…/I-… hbeam; from `kind` — special kinds → special, hole kinds → hole; else fastener). Common options: view?: fastener front|side|both (default front), beam/section section|elevation|both (default section), hole plan|section|both (default plan); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false); include_block?: bool (default true → one DXF BLOCK/INSERT with 8 invisible ATTRIBs: KS_STD, CATEGORY, PART_NAME, SPEC, LENGTH, MATERIAL, UNIT_MASS, MASS; false → loose entities); material?: default SS400; rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?, mode?: single|set, T?, at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000)}. Steel sections: angle {name: L-75×75×6}, channel {name: ㄷ-150×75×6.5×10}, flatbar {name: FB-100×9} or {b, t}, tube {name: □-100×100×4.5}, pipe {kind?: spp|sgt, name: SPP-15A | STK-48.6×2.3}, roundbar {kind?: round|hex, name: Ø16 | HEX-19}. Special: {kind: countersunk|roundhead|setscrew|threadedrod|eyebolt|anchor|flangenut|capnut|wingnut, size: M3..M24, L?}. Hole: {kind: mtap|pipetap|cbore|csink|through|slot, size: M3..M36 | 1/8..2, view?, thickness?: mm, depth?: mm (taps), thread?: pt|pf, fit?: fine|medium|coarse, slotLen?: short|long} → {title, category, ..., options (incl. block), rotation, verdict, checks, summary, counts, bounds, handles, block, blockName?, attribs?, material}. Without parameters the app opens the KS parts palette",
+                "category?: fastener|hbeam|angle|channel|flatbar|tube|pipe|roundbar|special|hole (default: derived from `name` — L-…/ㄷ-…/FB-…/□-…/SPP-…/STK-…/Ø…/HEX-… pick that section family, H-…/I-… hbeam; from `kind` — special kinds → special, hole kinds → hole; else fastener). Common options: view?: fastener front|side|both (default front), beam/section section|elevation|both (default section), hole plan|section|both (default plan); include_center?: bool (default true); include_dims?: bool (default false); include_title?: bool (default false); include_plate?: bool (default false); include_block?: bool (default true → one DXF BLOCK/INSERT with 8 invisible ATTRIBs: KS_STD, CATEGORY, PART_NAME, SPEC, LENGTH, MATERIAL, UNIT_MASS, MASS; false → loose entities); material?: default SS400; rotation?: degrees CCW about `at` (default 0). Fastener: {kind: hex_bolt_partial|hex_bolt_full|hex_nut|plain_washer|spring_washer|socket_screw, series?: ks|iso (default ks), size: M6..M64, L?, mode?: single|set, T?, at?: [x, y]}. H-beam: {name: H-200×200×8×12, length?: mm (default 1000)}. Steel sections: angle {name: L-75×75×6}, channel {name: ㄷ-150×75×6.5×10}, flatbar {name: FB-100×9} or {b, t}, tube {name: □-100×100×4.5}, pipe {kind?: spp|sgt, name: SPP-15A | STK-48.6×2.3}, roundbar {kind?: round|hex, name: Ø16 | HEX-19}. Special: {kind: countersunk|roundhead|setscrew|threadedrod|eyebolt|anchor|flangenut|capnut|wingnut, size: M3..M24, L?}. Hole: {kind: mtap|pipetap|cbore|csink|through|slot, size: M3..M36 | 1/8..2, view?, thickness?: mm, depth?: mm (taps), thread?: pt|pf, fit?: fine|medium|coarse, slotLen?: short|long}. Mechanics: {kind: oring|bearing|key|snapring, size: P-22A | G-25 | S-3 | AS568-210 | 6204 | 8×7 | S-20, view?, service?: static|dynamic, ringType?: shaft|bore, L?}; O-ring series selector oringSeries?: p|g|s|an|custom (size is filtered by series in the palette), and the custom O-ring takes d1?, cs?, compression? (0.05..0.45, default 0.25) and computes the groove with the mr-leeeee/oring formula → {title, category, ..., options (incl. block), rotation, verdict, checks, summary, counts, bounds, handles, block, blockName?, attribs?, material}. Without parameters the app opens the KS parts palette",
             ),
     ];
     v.extend(bom::specs());

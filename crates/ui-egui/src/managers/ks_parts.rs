@@ -15,12 +15,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
     self, AngleKind, BeamView, FastenerInput, FastenerView, HBEAM_GROUPS, HBeamGroup, HBeamInput, HoleFit, HoleInput, HoleKind, HoleView, InsertMode,
-    KsCheck, KsDrawing, MechKind, MechView, ORingService, PartKind, PipeKind, PipeThread, RoundBarKind, SectionCategory, SectionInput, Series,
-    SlotLength, SnapRingType, SpecialInput, SpecialKind, TubeKind, Verdict, angle_names, channel_names, default_angle_name, default_bolt_length,
-    default_channel_name, default_flatbar_name, default_hole_thickness, default_key_length, default_mech_size, default_pipe_name,
-    default_roundbar_name, default_snapring_size, default_special_length, default_tap_depth, default_tube_name, find_fastener, find_hole, find_key,
-    find_special, flatbar_names, hbeam_names, hole_sizes, mech_sizes, min_set_length, pipe_names, roundbar_names, set_missing, sizes_of,
-    snapring_sizes, special_sizes, tube_names,
+    KsCheck, KsDrawing, MechKind, MechView, ORingSeries, ORingService, PartKind, PipeKind, PipeThread, RoundBarKind, SectionCategory, SectionInput,
+    Series, SlotLength, SnapRingType, SpecialInput, SpecialKind, TubeKind, Verdict, angle_names, channel_names, default_angle_name,
+    default_bolt_length, default_channel_name, default_flatbar_name, default_hole_thickness, default_key_length, default_mech_size,
+    default_pipe_name, default_roundbar_name, default_snapring_size, default_special_length, default_tap_depth, default_tube_name, find_fastener,
+    find_hole, find_key, find_special, flatbar_names, hbeam_names, hole_sizes, mech_sizes, min_set_length, oring_series_sizes, pipe_names,
+    roundbar_names, set_missing, sizes_of, snapring_sizes, special_sizes, tube_names,
 };
 use cadcraft_geom::Vec2;
 use egui::{Color32, RichText, Stroke, vec2};
@@ -354,6 +354,10 @@ impl PartButton {
                     st.mech_kind = kind;
                     st.mech_view = kind.default_view();
                 }
+                if kind == MechKind::ORing {
+                    // Opening the O-ring button always starts on the P series (P-22A default).
+                    st.mech_oring_series = ORingSeries::P;
+                }
                 st.mech_size = match st.mech_kind {
                     MechKind::SnapRing => default_snapring_size(st.mech_ring_type).to_string(),
                     _ => default_mech_size(st.mech_kind).to_string(),
@@ -505,6 +509,14 @@ struct State {
     mech_size: String,
     mech_ring_type: SnapRingType,
     mech_service: ORingService,
+    /// O-ring series button (`P | G | S | AN | 사용자 지정`).
+    mech_oring_series: ORingSeries,
+    /// Custom O-ring inner diameter d1 (mm).
+    mech_oring_d1: f64,
+    /// Custom O-ring cross-section CS (mm).
+    mech_oring_cs: f64,
+    /// Custom O-ring compression ratio (0.25 = 25 %).
+    mech_oring_compression: f64,
     mech_length: f64,
     mech_view: MechView,
     view: FastenerView,
@@ -573,6 +585,10 @@ impl State {
             mech_size: default_mech_size(MechKind::ORing).to_string(),
             mech_ring_type: SnapRingType::Shaft,
             mech_service: ORingService::Static,
+            mech_oring_series: ORingSeries::P,
+            mech_oring_d1: 21.7,
+            mech_oring_cs: 3.5,
+            mech_oring_compression: 0.25,
             mech_length: 0.0,
             mech_view: MechView::Section,
             view: FastenerView::Front,
@@ -672,11 +688,21 @@ impl State {
                 let mut m = serde_json::Map::new();
                 m.insert("category".into(), json!("mech"));
                 m.insert("kind".into(), json!(self.mech_kind.key()));
-                m.insert("size".into(), json!(self.mech_size));
-                m.insert("view".into(), json!(self.mech_view.key()));
                 if self.mech_kind == MechKind::ORing {
+                    m.insert("oringSeries".into(), json!(self.mech_oring_series.key()));
+                    if self.mech_oring_series == ORingSeries::Custom {
+                        m.insert("size".into(), json!("CUSTOM"));
+                        m.insert("d1".into(), json!(self.mech_oring_d1));
+                        m.insert("cs".into(), json!(self.mech_oring_cs));
+                        m.insert("compression".into(), json!(self.mech_oring_compression));
+                    } else {
+                        m.insert("size".into(), json!(self.mech_size));
+                    }
                     m.insert("service".into(), json!(self.mech_service.key()));
+                } else {
+                    m.insert("size".into(), json!(self.mech_size));
                 }
+                m.insert("view".into(), json!(self.mech_view.key()));
                 if self.mech_kind == MechKind::SnapRing {
                     m.insert("ringType".into(), json!(self.mech_ring_type.key()));
                 }
@@ -801,11 +827,16 @@ impl State {
     }
 
     fn mech_input(&self) -> ksparts::MechInput {
+        let custom = self.mech_kind == MechKind::ORing && self.mech_oring_series == ORingSeries::Custom;
         ksparts::MechInput {
             kind: self.mech_kind,
-            size: self.mech_size.clone(),
+            size: if custom { "CUSTOM".to_string() } else { self.mech_size.clone() },
             ring_type: self.mech_ring_type,
             service: self.mech_service,
+            oring_series: self.mech_oring_series,
+            oring_d1: self.mech_oring_d1,
+            oring_cs: self.mech_oring_cs,
+            oring_compression: self.mech_oring_compression,
             length: if self.mech_kind == MechKind::Key { self.mech_length } else { 0.0 },
             view: self.mech_view,
             options: self.draw_options(),
@@ -940,11 +971,14 @@ impl State {
     fn normalize_mech(&mut self) {
         let sizes: Vec<&str> = match self.mech_kind {
             MechKind::SnapRing => snapring_sizes(self.mech_ring_type),
+            MechKind::ORing => oring_series_sizes(self.mech_oring_series),
             _ => mech_sizes(self.mech_kind),
         };
-        if !sizes.iter().any(|s| *s == self.mech_size) {
+        let custom_oring = self.mech_kind == MechKind::ORing && self.mech_oring_series == ORingSeries::Custom;
+        if !custom_oring && !sizes.iter().any(|s| *s == self.mech_size) {
             self.mech_size = match self.mech_kind {
                 MechKind::SnapRing => default_snapring_size(self.mech_ring_type).to_string(),
+                MechKind::ORing => self.mech_oring_series.default_size().to_string(),
                 _ => default_mech_size(self.mech_kind).to_string(),
             };
         }
@@ -1161,6 +1195,10 @@ fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
             if ui.selectable_label(st.mech_kind == k, k.label()).clicked() && st.mech_kind != k {
                 st.mech_kind = k;
                 st.mech_view = k.default_view();
+                if k == MechKind::ORing {
+                    st.mech_oring_series = ORingSeries::P;
+                    st.mech_size = ORingSeries::P.default_size().to_string();
+                }
                 st.normalize_mech();
                 st.reset_view();
                 st.error = None;
@@ -1183,6 +1221,45 @@ fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
     }
     if st.mech_kind == MechKind::ORing {
         ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("O-ring series")).weak());
+        ui.horizontal_wrapped(|ui| {
+            for series in ORingSeries::ALL {
+                let active = st.mech_oring_series == series;
+                if selectable(ui, active, crate::i18n::t(series.label())).clicked() && !active {
+                    st.mech_oring_series = series;
+                    if series != ORingSeries::Custom {
+                        st.mech_size = series.default_size().to_string();
+                    }
+                    st.normalize_mech();
+                    st.reset_view();
+                    st.error = None;
+                }
+            }
+        });
+        if st.mech_oring_series == ORingSeries::Custom {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Inner diameter d1 (mm)")).weak());
+                if ui.add(egui::DragValue::new(&mut st.mech_oring_d1).speed(0.1).range(0.1..=2000.0).max_decimals(2)).changed() {
+                    st.error = None;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Cross-section CS (mm)")).weak());
+                if ui.add(egui::DragValue::new(&mut st.mech_oring_cs).speed(0.05).range(0.1..=200.0).max_decimals(2)).changed() {
+                    st.error = None;
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Compression ratio (%)")).weak());
+                let mut pct = st.mech_oring_compression * 100.0;
+                if ui.add(egui::DragValue::new(&mut pct).speed(0.5).range(5.0..=45.0).max_decimals(1).suffix(" %")).changed() {
+                    st.mech_oring_compression = pct / 100.0;
+                    st.error = None;
+                }
+            });
+        }
+        ui.add_space(4.0);
         ui.label(RichText::new(crate::i18n::t("O-ring service")).weak());
         let mut service = st.mech_service;
         let labels: Vec<(ORingService, &str)> =
@@ -1193,36 +1270,40 @@ fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
             st.error = None;
         }
     }
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(crate::i18n::t("Call size")).weak());
-            let sizes: Vec<&str> = match st.mech_kind {
-                MechKind::SnapRing => snapring_sizes(st.mech_ring_type),
-                _ => mech_sizes(st.mech_kind),
-            };
-            egui::ComboBox::from_id_salt("ks_parts_mech_size").selected_text(st.mech_size.as_str()).width(140.0).show_ui(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("ks_parts_mech_size_list").max_height(240.0).show(ui, |ui| {
-                    for size in sizes {
-                        if ui.selectable_label(st.mech_size == size, size).clicked() && st.mech_size != size {
-                            st.mech_size = size.to_string();
-                            st.normalize_mech();
-                            st.reset_view();
-                            st.error = None;
+    let custom_oring = st.mech_kind == MechKind::ORing && st.mech_oring_series == ORingSeries::Custom;
+    if !custom_oring {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Call size")).weak());
+                let sizes: Vec<&str> = match st.mech_kind {
+                    MechKind::SnapRing => snapring_sizes(st.mech_ring_type),
+                    MechKind::ORing => oring_series_sizes(st.mech_oring_series),
+                    _ => mech_sizes(st.mech_kind),
+                };
+                egui::ComboBox::from_id_salt("ks_parts_mech_size").selected_text(st.mech_size.as_str()).width(140.0).show_ui(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("ks_parts_mech_size_list").max_height(240.0).show(ui, |ui| {
+                        for size in sizes {
+                            if ui.selectable_label(st.mech_size == size, size).clicked() && st.mech_size != size {
+                                st.mech_size = size.to_string();
+                                st.normalize_mech();
+                                st.reset_view();
+                                st.error = None;
+                            }
                         }
-                    }
+                    });
                 });
             });
+            if st.mech_kind == MechKind::Key {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(crate::i18n::t("Key length L (mm)")).weak());
+                    if ui.add(egui::DragValue::new(&mut st.mech_length).speed(1.0).range(1.0..=2000.0).max_decimals(1)).changed() {
+                        st.error = None;
+                    }
+                });
+            }
         });
-        if st.mech_kind == MechKind::Key {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(crate::i18n::t("Key length L (mm)")).weak());
-                if ui.add(egui::DragValue::new(&mut st.mech_length).speed(1.0).range(1.0..=2000.0).max_decimals(1)).changed() {
-                    st.error = None;
-                }
-            });
-        }
-    });
+    }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(RichText::new(crate::i18n::t("View direction")).weak());

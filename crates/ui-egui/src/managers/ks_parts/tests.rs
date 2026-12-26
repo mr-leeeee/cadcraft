@@ -509,6 +509,50 @@ fn every_state_renders_in_the_palette() {
             }),
         ),
         (
+            "mech oring s series annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_oring_series = ORingSeries::S;
+                s.mech_size = "S-10".into();
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech oring an both",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_oring_series = ORingSeries::An;
+                s.mech_size = "AS568-210".into();
+                s.mech_view = MechView::Both;
+            }),
+        ),
+        (
+            "mech oring custom annot",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_oring_series = ORingSeries::Custom;
+                s.mech_oring_d1 = 30.0;
+                s.mech_oring_cs = 2.5;
+                s.mech_oring_compression = 0.22;
+                s.include_dims = true;
+                s.include_title = true;
+            }),
+        ),
+        (
+            "mech oring custom both",
+            Box::new(|s| {
+                s.category = Category::Mech;
+                s.mech_kind = MechKind::ORing;
+                s.mech_oring_series = ORingSeries::Custom;
+                s.mech_view = MechView::Both;
+                s.mech_oring_compression = 0.40;
+            }),
+        ),
+        (
             "mech bearing both annot",
             Box::new(|s| {
                 s.category = Category::Mech;
@@ -1344,6 +1388,105 @@ fn v5_ui_labels_are_translated_to_korean_and_chinese() {
         ("Insert Summary to Drawing", "将结果表插入图纸"),
         ("Magnification", "放大倍数"),
         ("Source region", "源区域"),
+    ] {
+        assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
+    }
+}
+
+#[test]
+fn oring_series_buttons_filter_sizes_and_custom_mode_computes_groove() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let uid = uid_of(&app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_accessibility_check(false)
+        // The mech summaries carry Korean text (치수·홈 폭·압축률); the headless test has no Korean face.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    st.open = true;
+    st.category = Category::Mech;
+    st.mech_kind = MechKind::ORing;
+    st.mech_view = MechView::Section;
+    st.mech_oring_series = ORingSeries::P;
+    st.mech_size = "P-22A".to_string();
+    st.material = "NBR".to_string();
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+
+    // Opening the O-ring stays on the P series with the P-22A default.
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::P, "P-22A"));
+    assert!(st.params().get("d1").is_none(), "standard rows carry no custom fields: {:?}", st.params());
+    // Series buttons filter the call sizes and pick each series' representative default.
+    h.get_by_label("G").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::G, "G-25"));
+    assert_eq!((st.params()["size"].as_str(), st.params()["oringSeries"].as_str()), (Some("G-25"), Some("g")));
+    h.get_by_label("S").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::S, "S-3"));
+    assert_eq!((st.params()["size"].as_str(), st.params()["oringSeries"].as_str()), (Some("S-3"), Some("s")));
+    let prev = compute_state(&st).unwrap();
+    assert_eq!(preview_verdict(&prev), Verdict::Ok);
+    assert!(preview_parts(&prev).1.labels.is_empty(), "clean S series preview");
+    h.get_by_label("AN").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::An, "AS568-006"));
+    let prev = compute_state(&st).unwrap();
+    assert!(matches!(prev, Preview::Mech(_)));
+    // Custom: d1 / CS / compression inputs replace the size dropdown and flow into the engine.
+    h.get_by_label("Custom").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!(st.mech_oring_series, ORingSeries::Custom);
+    let p = st.params();
+    assert_eq!((p["size"].as_str(), p["oringSeries"].as_str()), (Some("CUSTOM"), Some("custom")));
+    assert_eq!((p["d1"].as_f64(), p["cs"].as_f64(), p["compression"].as_f64()), (Some(21.7), Some(3.5), Some(0.25)));
+    let prev = compute_state(&st).expect("custom preview computes");
+    let Preview::Mech(res) = &prev else { panic!("mech preview") };
+    assert!(res.title.contains("사용자 지정"), "{}", res.title);
+    assert!(res.summary.iter().any(|s| s.contains("3.6") && s.contains("2.625")), "{:?}", res.summary);
+    assert_eq!(preview_verdict(&prev), Verdict::Ok);
+    // Wide compression warns; an invalid CS is an engine error shown in the preview box.
+    let mut wide = st.clone();
+    wide.mech_oring_compression = 0.40;
+    assert_eq!(preview_verdict(&compute_state(&wide).unwrap()), Verdict::Warn);
+    let mut bad = st.clone();
+    bad.mech_oring_cs = 0.0;
+    assert!(compute_state(&bad).is_err());
+    // Back to P restores the P-22A default.
+    h.get_by_label("P").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::P, "P-22A"));
+    assert_eq!(st.params()["size"], json!("P-22A"));
+}
+
+#[test]
+fn v52_oring_series_and_custom_labels_are_translated() {
+    let _g = lock();
+    for (en, ko) in [
+        ("O-ring series", "O링 계열"),
+        ("Custom", "사용자 지정"),
+        ("Inner diameter d1 (mm)", "내경 d1 (mm)"),
+        ("Cross-section CS (mm)", "단면 CS (mm)"),
+        ("Compression ratio (%)", "압축률 (%)"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "ko label {en}");
+    }
+    for (en, zh) in [
+        ("O-ring series", "O型圈系列"),
+        ("Custom", "自定义"),
+        ("Inner diameter d1 (mm)", "内径 d1 (mm)"),
+        ("Cross-section CS (mm)", "截面 CS (mm)"),
+        ("Compression ratio (%)", "压缩率 (%)"),
     ] {
         assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
     }

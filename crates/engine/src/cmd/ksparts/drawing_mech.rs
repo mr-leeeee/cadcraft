@@ -135,6 +135,11 @@ fn oring_section(g: &mut Draw, r: &ORing, c: Vec2) {
     g.dim_h(x0, x1, yb - 1.9 * th, yb, yb, &format!("b={}", super::drawing::fmt(w)));
     g.dim_v(yb, y0, x0 - 1.9 * th, c.x - w / 2.0, c.x - w / 2.0, &format!("t={}", super::drawing::fmt(t)));
     g.dim_h(c.x - rx, c.x + rx, y0 + 0.75 * r.cs + 0.6 * th, c.y - t / 2.0, c.y - t / 2.0, &format!("CS={}", super::drawing::fmt(r.cs)));
+    // Custom ring: the compression ratio (squeeze) from the calculated groove depth.
+    if r.is_custom() && g.opts.include_dims {
+        let squeeze = (1.0 - t / r.cs) * 100.0;
+        g.label_h(c.x, y0 + 0.75 * r.cs + 2.1 * th, &format!("압축 {} %", super::drawing::fmt(squeeze)));
+    }
 }
 
 /// Face view: groove circles (d, D) and the free O-ring (d1, d1 + 2·CS) with a centre cross.
@@ -148,6 +153,10 @@ fn oring_front(g: &mut Draw, r: &ORing, c: Vec2) {
     centre_cross(g, c, r_out + 0.9 * th);
     g.dim_v(c.y - r_out, c.y + r_out, c.x - r_out - 1.9 * th, c.x, c.x, &format!("D={}", super::drawing::fmt(r.bore)));
     g.dim_h(c.x - r.d1 / 2.0, c.x + r.d1 / 2.0, c.y - r_out - 1.9 * th, c.y, c.y, &format!("d1={}", super::drawing::fmt(r.d1)));
+    // Custom ring: the shaft (groove root) reference diameter.
+    if r.is_custom() {
+        g.dim_h(c.x - r.d / 2.0, c.x + r.d / 2.0, c.y + r_out + 1.9 * th, c.y, c.y, &format!("d={}", super::drawing::fmt(r.d)));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

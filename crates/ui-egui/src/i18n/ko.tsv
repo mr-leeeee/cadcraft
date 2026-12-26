@@ -1708,6 +1708,11 @@ menu	Util	유틸
 	O-ring service	O링 사용 조건
 	Static (fixed)	정적 (고정)
 	Dynamic (moving)	동적 (운동)
+	O-ring series	O링 계열
+	Custom	사용자 지정
+	Inner diameter d1 (mm)	내경 d1 (mm)
+	Cross-section CS (mm)	단면 CS (mm)
+	Compression ratio (%)	압축률 (%)
 	Key length L (mm)	키 길이 L (mm)
 	Front + section view	정면+단면
 	Calc tab bolt	볼트
