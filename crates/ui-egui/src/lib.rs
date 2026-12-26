@@ -1176,6 +1176,7 @@ impl CadApp {
         managers::spring::resume(self, ctx);
         managers::ks_parts::resume(self, ctx);
         managers::ks_calc::resume(self, ctx);
+        managers::ks_detail::resume(self, ctx);
         // What follows is frame work, once per layout frame or hidden tick.
         if ctx.current_pass_index() != 0 {
             return;

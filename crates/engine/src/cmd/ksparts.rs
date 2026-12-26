@@ -36,9 +36,18 @@
 //! - `kscalc`: 볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 6탭 계산과 도면 삽입용 요약표.
 //!   베어링 동·정정격하중은 `data/bearing_rating.tsv`(NSK 카탈로그, 33종).
 //!
+//! 5.3 패치(v5.3) 범위 — 상세도 마우스 지정 개편(`detail_cmd.rs`):
+//! - `INSERT` 블록(KS 부품 기본 삽입) 내부 도형을 삽입점·회전·배율·블록 기준점을 적용해 최대 8단계까지 펼쳐
+//!   상세도에 확대한다(블록의 `KSP_DIM`·`KSP_CENTER` 도 부품 형상의 일부로 포함).
+//! - 선택 영역 안에 확대할 도형이 없으면 빈 경계·지시 원을 그리지 않고 오류로 알린다.
+//! - `도면에서 영역 지정`: 원본 중심(또는 첫 모서리) → 테두리(반지름)/반대쪽 모서리 → 배치 중심을
+//!   도면에서 클릭한다. 배치 단계에서는 확대 결과를 커서에서 미리 보고, Enter 로 원본과 겹치지 않는
+//!   추천 위치(`suggested_target`, 최소 20 mm 간격)를 받는다.
+//!
 //! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`], [`compute_section`],
 //! [`compute_special`], [`compute_hole`], [`compute_mech`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
 //! 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
+//! 상세도 명령(`detailview`)과 클릭 지정([`Session::start_detail_pick`])은 `detail_cmd.rs`, 지오메트리는 `detail.rs` 에 있다.
 //! 공동 작업 표기: @mr-leeeee · 딱지 (Pickle AI).
 
 use std::f64::consts::PI;
@@ -99,11 +108,12 @@ pub use calc::{
 };
 mod detail;
 pub use detail::{
-    DetailInput, DetailResult, DetailShape, DetailWindow, build_detail, default_detail_title, detail_dim_style_name, parse_detail_params,
-    parse_scale_value, scale_label,
+    DETAIL_TARGET_MARGIN, DetailInput, DetailResult, DetailShape, DetailWindow, build_detail, default_detail_title, detail_dim_style_name,
+    parse_detail_params, parse_scale_value, scale_label, suggested_target,
 };
 mod calc_cmd;
 mod detail_cmd;
+pub use detail_cmd::{DetailPickHandle, DetailPickStatus};
 
 /// 외형선 레이어(흰색, 연속선).
 pub const LAYER_OUTLINE: &str = "KSP_OUTLINE";

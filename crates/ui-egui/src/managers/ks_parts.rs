@@ -2400,4 +2400,4 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
 // ---------------------------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

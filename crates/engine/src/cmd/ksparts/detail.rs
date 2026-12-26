@@ -147,9 +147,59 @@ pub fn scale_label(scale: f64) -> String {
     format!("{}:1", num_text(scale, 3))
 }
 
+/// Distance from a window's center to its outline along unit direction `u`.
+fn window_reach(window: &DetailWindow, u: Vec2) -> f64 {
+    match window {
+        DetailWindow::Circle { radius } => *radius,
+        DetailWindow::Rect { width, height } => {
+            let (hw, hh) = (width / 2.0, height / 2.0);
+            let tx = if u.x.abs() > 1e-12 { hw / u.x.abs() } else { f64::INFINITY };
+            let ty = if u.y.abs() > 1e-12 { hh / u.y.abs() } else { f64::INFINITY };
+            tx.min(ty)
+        }
+    }
+}
+
+/// Leader segment from the source callout's outline (the point facing the detail) to the detail
+/// boundary's outline (the point facing the source). `None` when the centers coincide or when the
+/// callout and the scaled boundary touch or overlap, so no leader is drawn through/inside them.
+pub fn callout_leader(input: &DetailInput) -> Option<(Vec2, Vec2)> {
+    let d = input.target - input.source;
+    let len = d.len();
+    if !len.is_finite() || len <= 1e-9 {
+        return None;
+    }
+    let u = d / len;
+    let reach = window_reach(&input.window, u);
+    let gap = len - reach * (1.0 + input.scale);
+    if !(gap > 1e-6) {
+        return None;
+    }
+    let a = input.source + u * reach;
+    let b = input.target - u * (reach * input.scale);
+    Some((a, b))
+}
+
 /// Default detail title `"상세 A (2:1)"`.
 pub fn default_detail_title(label: &str, scale: f64) -> String {
     format!("상세 {} ({})", label.trim(), scale_label(scale))
+}
+
+/// Clear gap (mm) kept between the source callout and the suggested detail boundary.
+pub const DETAIL_TARGET_MARGIN: f64 = 20.0;
+
+/// A non-overlapping default placement center for a detail view: to the right of the source
+/// region with at least [`DETAIL_TARGET_MARGIN`] mm between the callout outline and the boundary.
+/// `target_x = source_x + half + half·scale + margin` (half: window radius, or half the window
+/// width for a rectangle), so the source circle and the magnified boundary never overlap.
+pub fn suggested_target(source: Vec2, window: &DetailWindow, scale: f64) -> Vec2 {
+    let half = match window {
+        DetailWindow::Circle { radius } => *radius,
+        DetailWindow::Rect { width, .. } => *width / 2.0,
+    };
+    let half = if half.is_finite() && half > 0.0 { half } else { 0.0 };
+    let s = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    Vec2::new(source.x + half + half * s + DETAIL_TARGET_MARGIN, source.y)
 }
 
 /// Dimension style name recorded for a detail view: `KS_DETAIL_<label>_<S:1>` (e.g. `KS_DETAIL_A_2_1`).
@@ -565,6 +615,10 @@ fn build_review_drawing(input: &DetailInput, scaled: &[DetailShape], title: &str
             Vec2::new(x - hw, y - hh),
         ]);
     }
+    // Leader line from the callout to the detail boundary (none when they overlap).
+    if let Some((a, b)) = callout_leader(input) {
+        dims.push(vec![a, b]);
+    }
     // Label letter next to the callout (upper-right, outside the callout).
     let k = std::f64::consts::FRAC_1_SQRT_2;
     let label_at = Vec2::new(input.source.x + callout_r * k + 0.3 * th, input.source.y + callout_r * k + 0.25 * th);
@@ -816,5 +870,43 @@ mod tests {
         assert!(build_detail(&neg, &[]).is_err(), "negative radius refused at build");
         let zero = parse_detail_params(&serde_json::json!({ "source": [0, 0], "radius": 5, "target": [1, 0], "scale": 0 })).unwrap();
         assert!(build_detail(&zero, &[]).is_err(), "zero scale refused at build");
+    }
+
+    #[test]
+    fn suggested_target_clears_the_source_callout_at_every_scale() {
+        let src = Vec2::new(20.0, -5.0);
+        // Circle window r=10: 2:1 → 20 + 10 + 20 + 20 = 70; 5:1 → 20 + 10 + 50 + 20 = 100.
+        let c2 = suggested_target(src, &DetailWindow::Circle { radius: 10.0 }, 2.0);
+        close(c2.x, 70.0, 1e-12);
+        close(c2.y, -5.0, 1e-12);
+        let c5 = suggested_target(src, &DetailWindow::Circle { radius: 10.0 }, 5.0);
+        close(c5.x, 100.0, 1e-12);
+        // Rect 20×12 at 5:1 uses the half width (10): 20 + 10 + 50 + 20 = 100.
+        let r5 = suggested_target(src, &DetailWindow::Rect { width: 20.0, height: 12.0 }, 5.0);
+        close(r5.x, 100.0, 1e-12);
+        for (window, scale) in [
+            (DetailWindow::Circle { radius: 10.0 }, 2.0),
+            (DetailWindow::Circle { radius: 10.0 }, 5.0),
+            (DetailWindow::Circle { radius: 3.0 }, 10.0),
+            (DetailWindow::Rect { width: 20.0, height: 12.0 }, 2.0),
+            (DetailWindow::Rect { width: 20.0, height: 12.0 }, 5.0),
+        ] {
+            let t = suggested_target(src, &window, scale);
+            let half = window.half();
+            // Clear gap between the callout's right edge and the boundary's left edge.
+            let gap = (t.x - half.x * scale) - (src.x + half.x);
+            assert!(gap >= DETAIL_TARGET_MARGIN - 1e-9, "{window:?} ×{scale}: gap {gap}");
+            // The default placement builds a detail whose callout and boundary do not intersect.
+            let inp = DetailInput { source: src, window: window.clone(), target: t, scale, label: "A".into(), text_height: 3.5, title: None };
+            let out = build_detail(&inp, &[DetailShape::Circle { c: src, r: half.x.min(half.y) }]).unwrap();
+            let callout_max = out.drawing.dims[0].iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            let boundary_min = out.drawing.thin[0].iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            assert!(callout_max < boundary_min, "{window:?} ×{scale}: callout {callout_max} vs boundary {boundary_min}");
+            // A clean leader joins the callout's right edge to the boundary's left edge across the gap.
+            let (a, b) = callout_leader(&inp).expect("leader across the clear gap");
+            close(a.x, callout_max, 1e-9);
+            close(b.x, boundary_min, 1e-9);
+            assert!(b.x - a.x >= DETAIL_TARGET_MARGIN - 1e-9);
+        }
     }
 }

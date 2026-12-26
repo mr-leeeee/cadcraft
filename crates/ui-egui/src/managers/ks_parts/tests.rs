@@ -6,7 +6,9 @@ use cadcraft_engine::Session;
 /// `open_button` in one test would change another test's stored state.
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+/// Serialises the palette UI tests of this crate: they share the global `OPEN_REQUEST` flags and
+/// the interface language, so running two at once lets one steal the other's request.
+pub(crate) fn lock() -> std::sync::MutexGuard<'static, ()> {
     TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
