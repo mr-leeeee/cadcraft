@@ -97,7 +97,7 @@ pub use mech::{
     BEARING_TSV, Bearing, KEY_LENGTHS, KEY_TSV, KeyWay, MechInput, MechKind, MechResult, MechView, ORING_CUSTOM_SERIES, ORING_TSV, ORing,
     ORingSeries, ORingService, SNAPRING_TSV, SnapRing, SnapRingType, bearings, compute_mech, custom_oring, default_key_length, default_mech_size,
     default_snapring_size, find_bearing, find_key, find_oring, find_snapring, keyways, mech_mass, mech_sizes, normalize_mech_size, oring_clearance,
-    oring_row_series, oring_series_sizes, orings, parse_mech_params, snapring_sizes, snaprings,
+    oring_matches_query, oring_row_series, oring_series_sizes, oring_table_rows, orings, parse_mech_params, snapring_sizes, snaprings,
 };
 mod calc;
 pub use calc::{

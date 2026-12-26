@@ -29,6 +29,8 @@ use serde_json::{Value, json};
 use super::{CadApp, set_temp, temp};
 use crate::theme::Tokens;
 
+mod oring_table;
+
 /// Bumped each time the palette opens afresh, so it starts from the defaults.
 static KS_PARTS_GEN: AtomicU32 = AtomicU32::new(0);
 /// Set by the `ksparts` command (no parameters) to open the palette on the next frame; the command
@@ -517,6 +519,12 @@ struct State {
     mech_oring_cs: f64,
     /// Custom O-ring compression ratio (0.25 = 25 %).
     mech_oring_compression: f64,
+    /// O-ring spec table (`규격표`) floating window is open.
+    oring_table_open: bool,
+    /// Series filter of the spec table (`None` = 전체).
+    oring_table_filter: Option<ORingSeries>,
+    /// Search text of the spec table (designation or d1 / CS / bore).
+    oring_table_query: String,
     mech_length: f64,
     mech_view: MechView,
     view: FastenerView,
@@ -589,6 +597,9 @@ impl State {
             mech_oring_d1: 21.7,
             mech_oring_cs: 3.5,
             mech_oring_compression: 0.25,
+            oring_table_open: false,
+            oring_table_filter: None,
+            oring_table_query: String::new(),
             mech_length: 0.0,
             mech_view: MechView::Section,
             view: FastenerView::Front,
@@ -1063,6 +1074,7 @@ pub(crate) fn close(ctx: &egui::Context) {
         st.open = false;
         st.picking = false;
         st.active_params = None;
+        st.oring_table_open = false;
         set_temp(ctx, STATE_KEY, st);
     }
 }
@@ -1233,6 +1245,20 @@ fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
                     st.normalize_mech();
                     st.reset_view();
                     st.error = None;
+                }
+            }
+            // Spec table (`규격표`) button next to the series selector: opens the floating list of
+            // every O-ring row (P · G · S · AN). Opening it syncs the series filter with the
+            // palette's current series (or 전체 for 사용자 지정).
+            let table_open = st.oring_table_open;
+            let resp = selectable(ui, table_open, crate::i18n::t("Spec table"))
+                .on_hover_text(crate::i18n::t("Open the O-ring spec table (all series, search, click a row to select)"));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), table_open, crate::i18n::t("Spec table")));
+            if resp.clicked() {
+                st.oring_table_open = !st.oring_table_open;
+                if st.oring_table_open {
+                    st.oring_table_filter = if st.mech_oring_series == ORingSeries::Custom { None } else { Some(st.mech_oring_series) };
+                    st.oring_table_query.clear();
                 }
             }
         });
@@ -2353,6 +2379,10 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
 
+    if st.open && st.oring_table_open {
+        oring_table::show(&ctx, &mut st);
+    }
+
     if bom_insert_clicked {
         st.error = None;
         if let Err(e) = app.session.start_ksbom_placement(&json!({ "textHeight": 3.0 })) {
@@ -2375,6 +2405,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         st.picking = false;
         st.active_params = None;
         st.open = false;
+        st.oring_table_open = false;
     } else {
         if rotate_clicked {
             st.rotation_deg = (st.rotation_deg + 90.0).rem_euclid(360.0);

@@ -1812,3 +1812,19 @@ menu	Util	유틸
 	Specify detail source radius (Esc to cancel)	상세도 원본 반지름을 지정 (Esc 취소)
 	Specify detail source opposite corner (Esc to cancel)	상세도 원본 반대쪽 모서리를 지정 (Esc 취소)
 	Specify detail placement center (Esc to cancel, Enter = suggested)	상세도 배치 중심을 지정 (Esc 취소, Enter = 추천 위치)
+	Spec table	규격표
+	Open the O-ring spec table (all series, search, click a row to select)	O링 규격표를 엽니다 (전 계열·검색·행 클릭으로 선택)
+	O-ring spec table	O링 규격표
+	Size	호칭
+	Series	계열
+	ID d1	안지름 d1
+	CS	굵기 CS
+	Shaft d	축 d
+	Bore	구멍 bore
+	Groove width	홈 폭
+	Groove depth	홈 깊이
+	Search	검색
+	Size, d1, CS or bore (e.g. P-22A, 2.62)	호칭·d1·CS·구멍 지름 (예: P-22A, 2.62)
+	Showing {n} of {total} sizes	전체 {total}종 중 {n}종
+	Click a row to select	행을 클릭하면 선택됩니다
+	P·G original 36 rows: KS standard groove values. All other rows: oring formula (wall clearance 0.05 mm/side, 25 % compression: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).	P·G 기존 36행: KS 표준 홈 값. 그 밖의 행: oring 선정식(벽 여유 0.05 mm/쪽, 압축률 25 %: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).

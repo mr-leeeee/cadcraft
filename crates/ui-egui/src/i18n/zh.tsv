@@ -1842,3 +1842,19 @@ menu	Util	实用工具
 	Specify detail source radius (Esc to cancel)	指定详图源半径 (Esc 取消)
 	Specify detail source opposite corner (Esc to cancel)	指定详图源对角点 (Esc 取消)
 	Specify detail placement center (Esc to cancel, Enter = suggested)	指定详图放置中心 (Esc 取消, Enter = 推荐位置)
+	Spec table	规格表
+	Open the O-ring spec table (all series, search, click a row to select)	打开 O 型圈规格表（全部系列、搜索、单击行选择）
+	O-ring spec table	O型圈规格表
+	Size	公称
+	Series	系列
+	ID d1	内径 d1
+	CS	截面 CS
+	Shaft d	轴 d
+	Bore	孔 bore
+	Groove width	沟槽宽
+	Groove depth	沟槽深
+	Search	搜索
+	Size, d1, CS or bore (e.g. P-22A, 2.62)	公称、d1、CS、孔径（例：P-22A, 2.62）
+	Showing {n} of {total} sizes	共 {total} 种，显示 {n} 种
+	Click a row to select	单击行即可选择
+	P·G original 36 rows: KS standard groove values. All other rows: oring formula (wall clearance 0.05 mm/side, 25 % compression: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).	P·G 原有 36 行：KS 标准沟槽值。其余行：oring 选型公式（单侧壁隙 0.05 mm，压缩率 25 %：d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS）。

@@ -149,7 +149,7 @@
 모든 표는 2026-12-25 공개 규격표·제조사 자료를 대조해 정리했고, DRM 이 걸린 유료 PDF(KS·JIS 원문 PDF)는 재배포하지 않았습니다.
 표에 없는 호칭은 그대로 오류로 알려 줍니다(임의 보간 없음). 치수 단위는 mm, 중량은 공식 치수로 계산한 근사값입니다.
 
-### o_ring.tsv — O링 & 홈 36행 (P 25 + G 11) — v5.2에서 S 18 + AN 48 추가 → 102행
+### o_ring.tsv — O링 & 홈 36행 (P 25 + G 11) — v5.2에서 S 18 + AN 48 추가 → 102행 — v5.4에서 전 호칭 확장 → 618행 (P 137 · G 56 · S 76 · AN 349)
 
 - **출처**: O링 호칭 KS B 2805(JIS B 2401) P·G 시리즈, 홈 치수 KS B 2799 / JIS B 2401 홈 표 —
   protorfq.com "O링 홈 규격표", m.blog.naver.com/hughsfactory "KS B 2805 오링 규격표", excone·makeit 공개 표를 대조했습니다.
@@ -320,3 +320,56 @@
 - O링을 고르면 계열 버튼 5개가 나오고, `P`·`G`·`S`·`AN` 은 호칭 드롭다운을 그 계열로 필터합니다(계열 대표 기본 호칭: P-22A · G-25 · S-3 · AS568-006).
 - `사용자 지정` 을 고르면 호칭 대신 d1 · CS · 압축률(%) 입력칸이 나옵니다. O링 버튼으로 팔레트를 열면 언제나 `P` · `P-22A` 로 시작합니다.
 - 보기 이름: `O링 계열` / `O型圈系列` / `O-ring series`, `사용자 지정` / `自定义` / `Custom`.
+
+## 5.4차 패치(v5.4) — O링 전 호칭 확장 (618행) · 규격표 보기
+
+`o_ring.tsv` 의 기존 P 25행·G 11행(36행)은 값·순서를 그대로 두고, 나머지 호칭을 공개 규격표로 대조해 채웠습니다.
+총 **618행 = P 137 · G 56 · S 76 · AN 349**. 표에서 확인되지 않는 호칭은 임의 보간·추정 없이 건너뛰었습니다.
+
+### 계열별 범위와 행 수
+
+| 계열 | 범위 | 행 수 | 구성 |
+|---|---|---|---|
+| P | P-3 ~ P-400 | 137 | JIS B 2401 정의 122 + 공개 카탈로그 확인 확장 15 (P-13·17·19·33·305·310·325·330·345·350·365·370·380·390·395) |
+| G | G-25 ~ G-300 | 56 | G-25~G-300 5 mm 단계 |
+| S | S-3 ~ S-200 | 76 | JIS B 2401 정의 66 (S-3~S-150) + 제조사 공개 확장 10 (S-155~S-200, 5 mm 단계) |
+| AN | AS568-001~050 (50) · 102~178 (77) · 201~284 (84) · 309~395 (87) · 425~475 (51) | 349 | SAE AS568A 대시 번호 |
+
+### 대조한 공개 표 (2026-12-26)
+
+**JIS B 2401 / KS B 2805 P·G·S** — 서로 다른 여러 공개 표에서 두 곳 이상 일치하는 값만 실었습니다.
+
+- O-Ring Handbook JIS B 2401 size chart — <https://oringhandbook.com/jis-b2401-o-ring-size-chart/>
+- NH O-RING JIS B2401 table — <https://nh-oring.de/en/o-ring-table-jis-2401/>
+- GE MAO (GMORS) O-Ring Standard Size (JIS B 2401) PDF — <https://www.gmors.com/files/CatalogDownload/file/Ya/gmors-o-ring-jisb-2401.pdf>
+- 森清化工 (Morisei) JIS size lists P / S — <https://www.morisei-kako.co.jp/product_info/size/sizelist_p.html> (JIS 호칭에 `*` 를 붙인 제조사 확장 사이즈 구분에 사용)
+- 富士ゴム化成 (Fujigomu) S size list — <https://www.fujigom.co.jp/oring/s/>
+- Rhondama Seals JIS B 2401 P / G / S charts — <https://www.rhondamaseals.co.uk/jis-b-2401-size-chart-p>
+- Savvy Rubber JIS B 2401 chart — <https://savvyrubber.com/jis-b-2401-o-ring-size-chart/>
+- 栄和化学工業 (EIWA Rubber) P / G / S pages — <https://www.erm.jp/size-p.htm>
+- aegisseal JIS B 2401 PDF (국내 유통사, S-155~S-200 확장 확인) — <http://aegisseal.kr/pdf/AllO-Rings/JIS_B2401.pdf>
+
+**SAE AS568A (AN)** — 인치값을 기준으로 ×25.4 mm 반올림(소수 둘째 자리)했고, 네 곳을 대조했습니다.
+
+- O-Ring Handbook AS568 chart — <https://oringhandbook.com/as568-o-ring-size-chart/>
+- Exactseal O-Ring Sizing Chart — <https://www.exactseal.com/o-ring-sizing-chart/>
+- Boyd AS568 O-Ring Size Chart PDF — <https://info.boydcorp.com/hubfs/Engineered-Materials/Gaskets-O-Rings/Boyd-AS568O-Ring-Size-Chart.pdf>
+- AllSeals Simrit AS568 PDF — <https://www.allsealsinc.com/simrit-pdfs/AS568.pdf>
+
+### 솔직 메모 (차이·건너뛴 호칭)
+
+- **P 계열**: JIS B 2401 정의 122호칭(EIWA·Savvy 목록과 森清 무표시 호칭 일치)에, 둘 이상의 공개 표가 일치하는 확장 15호칭을 더해 137행입니다.
+  森清 전용 `*` 확장 호칭 P-23·27·37·43·47 은 다른 공개 표에서 확인되지 않아 싣지 않았고, P-68 은 GMORS PDF 한 곳에만 나타나 건너뛰었습니다. P-2 는 범위 밖(P-3 부터)입니다.
+- **G 계열**: G-25~G-300 5 mm 단계 56호칭. EIWA·Savvy 는 G-25~G-200 5 mm + G-210~G-300 10 mm 의 46호칭만 싣고,
+  O-Ring Handbook·NH·GMORS·Rhondama 는 56호칭 전체를 싣습니다. 두 곳 이상 일치하는 56호칭을 실었고, G-58 은 GMORS 한 곳의 오기로 보고 건너뛰었습니다. G-20 은 범위 밖입니다.
+- **S 계열**: JIS B 2401 정의 66호칭(S-3~S-150) + 제조사 공개 확장 10호칭(S-155~S-200). 森清·富士ゴム化成 은 S-155~S-200 을 "규격에 정한 값이 없는 독자 치수" 로 `*` 표시해 싣고 있어, JIS 정의 호칭과 구분해 적었습니다. Fujigomu 단독 호칭(S-17·19·21·27 등)은 건너뛰었습니다.
+  S-11.2 는 10.7 mm, S-12.5 는 12.0 mm(6개 표 일치, Rhondama 만 10.5/12.5)를 썼습니다.
+- **AN 계열**: 단면은 -001 1.02 · -002 1.27 · -003 1.52 · -004~-050 1.78 · 1xx 2.62 · 2xx 3.53 · 3xx 5.33 · 4xx 6.99 mm 입니다(v5.2 대표 행은 -001~-003 을 싣지 않아 1.78 로 단순화되어 있었음 — 실제로는 더 작음).
+  -425~-475 만 실었습니다(AS568 일반 크기 349종과 일치; O-Ring Handbook 의 -400~-424 는 다른 AS568 표에 없어 제외).
+  -388~-391 은 인치값×25.4 = 481.46·506.86·532.26·557.66 mm(Exactseal 은 481.41 등 0.05 mm 작게 적음 — Boyd·Apple Rubber 계열 변환값과 일치하는 계산값 채택).
+  -339 는 81.92 mm(Exactseal 91.92 오기), -456 은 인치 13.475 → 342.27 mm(O-Ring Handbook·Exactseal 인치 열 13.457 오기, mm 열·Boyd 일치), -284·-319 는 Boyd PDF 오기(459.06·26.26)를 제외했습니다.
+- **홈 치수(d·bore·groove_w·t_plane)**: 기존 P 25행·G 11행(36행)은 KS B 2799 / JIS B 2401 표준 홈 표값을 그대로 유지했습니다.
+  그 밖의 새 행과 S·AN 전 행은 전용 표준 홈표 행이 없어 사용자 `mr-leeeee/oring` 정적 선정식(벽 여유 0.05 mm/쪽, 압축률 25 %)으로 계산했습니다:
+  `d = d1`, `t_plane = 0.75·CS`, `bore = d1 + 1.5·CS`, `groove_w = CS + 0.1`.
+  팔레트의 `규격표` 창 아래에도 이 구분을 적어 두었습니다.
+- 데이터 생성 스크립트: 레포 밖 `/workspace/.work-ks-parts-data/build_ks_v54_oring_data.py` (공개 표 원문은 `/workspace/tmp/ks54_src`).

@@ -1,7 +1,7 @@
 //! KS 기계요소 (4차 패치): O링·홈, 깊은 홈 볼 베어링, 평행 키·키홈, 리테이닝 링(스냅링).
 //!
 //! 내장 데이터(모두 `include_str!`, 런타임 네트워크 없음 — 출처는 `data/README.md`):
-//! - `data/o_ring.tsv` — KS B 2805 O링 + KS B 2799 / JIS B 2401 홈 + SAE AS568 (AN). P 25 + G 11 + S 18 + AN 48 = 102행 (v5.2 계열 확장).
+//! - `data/o_ring.tsv` — KS B 2805 O링 + KS B 2799 / JIS B 2401 홈 + SAE AS568 (AN). P 137 + G 56 + S 76 + AN 349 = 618행 (v5.4 전 호칭 확장).
 //! - `data/bearing.tsv` — KS B 2023 (ISO 15) 깊은 홈 볼 베어링 60/62/63 계열 33행 (d 10~50 mm).
 //! - `data/key.tsv` — KS B 1311 (JIS B 1301) 평행 키·키홈 보통형 26행 (축 Ø6~500).
 //! - `data/snapring.tsv` — KS B 1336 C형 멈춤링 (JIS B 2804:2010 / DIN 471·472 대조) 축용 15 + 구멍용 13 = 28행.
@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::{DrawOptions, KsCheck, KsDrawing, Verdict, draw_options_params, fmt, fopt, opt_f, show, str_param};
 
-/// O링·홈 TSV (P 25 + G 11 + S 18 + AN 48 = 102행).
+/// O링·홈 TSV (P 137 + G 56 + S 76 + AN 349 = 618행).
 pub const ORING_TSV: &str = include_str!("data/o_ring.tsv");
 /// `o_ring.tsv` `series` value of a user-defined (custom) O-ring row.
 pub const ORING_CUSTOM_SERIES: &str = "CUSTOM";
@@ -614,7 +614,7 @@ fn parse_snaprings() -> Vec<SnapRing> {
         .collect()
 }
 
-/// All embedded O-ring rows (P 25 + G 11 + S 18 + AN 48 = 102), parsed once.
+/// All embedded O-ring rows (P 137 + G 56 + S 76 + AN 349 = 618), parsed once.
 pub fn orings() -> &'static [ORing] {
     static LIST: OnceLock<Vec<ORing>> = OnceLock::new();
     LIST.get_or_init(parse_orings)
@@ -629,6 +629,34 @@ pub fn oring_series_sizes(series: ORingSeries) -> Vec<&'static str> {
 /// O-ring series of a table row.
 pub fn oring_row_series(row: &ORing) -> ORingSeries {
     ORingSeries::from_row_series(&row.series)
+}
+
+/// Whether an O-ring row matches a spec-table search query.
+///
+/// The query is trimmed and case-insensitive. It matches the designation with hyphens, spaces and
+/// dots ignored (`p22a` → `P-22A`, `as568110` → `AS568-110`), or — for a numeric query — a
+/// substring of `d1`, `cs` or `bore` (`2.62`, `9.19`, `113`). An empty query matches every row.
+pub fn oring_matches_query(row: &ORing, query: &str) -> bool {
+    let q = query.trim();
+    if q.is_empty() {
+        return true;
+    }
+    let ql = q.to_lowercase();
+    let squeeze = |s: &str| -> String { s.to_lowercase().chars().filter(|c| !matches!(c, '-' | ' ' | '_' | '.' | '×')).collect() };
+    let compact = squeeze(&ql);
+    if !compact.is_empty() && squeeze(&row.size).contains(&compact) {
+        return true;
+    }
+    let qn = ql.replace(',', ".");
+    if qn.chars().any(|c| c.is_ascii_digit()) && qn.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return [row.d1, row.cs, row.bore].iter().any(|v| fmt(*v).contains(&qn) || format!("{v:.3}").contains(&qn));
+    }
+    false
+}
+
+/// O-ring rows of the spec table filtered by series (`None` = 전체) and a search query, in table order.
+pub fn oring_table_rows(series: Option<ORingSeries>, query: &str) -> Vec<&'static ORing> {
+    orings().iter().filter(|r| series.is_none_or(|s| s.row_key() == Some(r.series.as_str()))).filter(|r| oring_matches_query(r, query)).collect()
 }
 
 /// ISO 3601-2 recommended diametral clearance (mm) — `mr-leeeee/oring` `clearance_for_diameter`:
@@ -1446,16 +1474,24 @@ mod tests {
 
     #[test]
     fn mech_tables_have_expected_rows_and_all_sizes_lookup() {
-        assert_eq!(orings().len(), 102, "P 25 + G 11 + S 18 + AN 48");
+        assert_eq!(orings().len(), 618, "P 137 + G 56 + S 76 + AN 349");
         assert_eq!(bearings().len(), 33, "60/62/63 계열 각 11");
         assert_eq!(keyways().len(), 26);
         assert_eq!(snaprings().len(), 28, "축용 15 + 구멍용 13");
-        assert_eq!(mech_sizes(MechKind::ORing).len(), 102);
-        assert_eq!(oring_series_sizes(ORingSeries::P).len(), 25);
-        assert_eq!(oring_series_sizes(ORingSeries::G).len(), 11);
-        assert_eq!(oring_series_sizes(ORingSeries::S).len(), 18);
-        assert_eq!(oring_series_sizes(ORingSeries::An).len(), 48);
+        assert_eq!(mech_sizes(MechKind::ORing).len(), 618);
+        assert_eq!(oring_series_sizes(ORingSeries::P).len(), 137);
+        assert_eq!(oring_series_sizes(ORingSeries::G).len(), 56);
+        assert_eq!(oring_series_sizes(ORingSeries::S).len(), 76);
+        assert_eq!(oring_series_sizes(ORingSeries::An).len(), 349);
         assert!(oring_series_sizes(ORingSeries::Custom).is_empty());
+        assert_eq!(oring_series_sizes(ORingSeries::P).first().copied(), Some("P-3"));
+        assert_eq!(oring_series_sizes(ORingSeries::P).last().copied(), Some("P-400"));
+        assert_eq!(oring_series_sizes(ORingSeries::G).first().copied(), Some("G-25"));
+        assert_eq!(oring_series_sizes(ORingSeries::G).last().copied(), Some("G-300"));
+        assert_eq!(oring_series_sizes(ORingSeries::S).first().copied(), Some("S-3"));
+        assert_eq!(oring_series_sizes(ORingSeries::S).last().copied(), Some("S-200"));
+        assert_eq!(oring_series_sizes(ORingSeries::An).first().copied(), Some("AS568-001"));
+        assert_eq!(oring_series_sizes(ORingSeries::An).last().copied(), Some("AS568-475"));
         for s in ORingSeries::ALL {
             if let Some(size) = s.row_key().map(|_| s.default_size()) {
                 assert!(oring_series_sizes(s).contains(&size), "{} default {size}", s.label());
@@ -1542,6 +1578,76 @@ mod tests {
         assert_eq!(oring_clearance(100.0), 0.10);
         assert_eq!(oring_clearance(150.0), 0.15);
         assert_eq!(oring_clearance(250.0), 0.20);
+    }
+
+    #[test]
+    fn oring_full_v54_rows_values_and_formula_groove() {
+        // v5.4 전 호칭 확장 — JIS B 2401 / AS568 대조값.
+        let p13 = find_oring("P-13").unwrap();
+        assert!((p13.d1 - 12.8).abs() < 1e-9 && (p13.cs - 2.4).abs() < 1e-9, "P-13");
+        let p224 = find_oring("P22.4").unwrap();
+        assert_eq!(p224.size, "P-22.4");
+        assert!((p224.d1 - 22.1).abs() < 1e-9 && (p224.cs - 3.5).abs() < 1e-9);
+        let p400 = find_oring("P-400").unwrap();
+        assert!((p400.d1 - 399.5).abs() < 1e-9 && (p400.cs - 8.4).abs() < 1e-9);
+        let g275 = find_oring("G-275").unwrap();
+        assert!((g275.d1 - 274.3).abs() < 1e-9 && (g275.cs - 5.7).abs() < 1e-9);
+        let s112 = find_oring("S11.2").unwrap();
+        assert_eq!(s112.size, "S-11.2");
+        assert!((s112.d1 - 10.7).abs() < 1e-9 && (s112.cs - 1.5).abs() < 1e-9);
+        let s200 = find_oring("S-200").unwrap();
+        assert!((s200.d1 - 199.5).abs() < 1e-9 && (s200.cs - 2.0).abs() < 1e-9);
+        // AS568 -001..-003 have smaller cross-sections; -390/-456 use the exact inch×25.4 mm value.
+        let an001 = find_oring("AS568-001").unwrap();
+        assert!((an001.d1 - 0.74).abs() < 1e-9 && (an001.cs - 1.02).abs() < 1e-9);
+        let an003 = find_oring("AS568-003").unwrap();
+        assert!((an003.d1 - 1.42).abs() < 1e-9 && (an003.cs - 1.52).abs() < 1e-9);
+        let an390 = find_oring("AS568-390").unwrap();
+        assert!((an390.d1 - 532.26).abs() < 1e-9 && (an390.cs - 5.33).abs() < 1e-9);
+        let an456 = find_oring("AS568-456").unwrap();
+        assert!((an456.d1 - 342.27).abs() < 1e-9 && (an456.cs - 6.99).abs() < 1e-9);
+        // Newly added rows use the mr-leeeee/oring static formula (wall 0.05/side, compression 25 %).
+        for size in ["P-13", "P-325", "G-275", "S-155", "AS568-001", "AS568-390", "AS568-475"] {
+            let r = find_oring(size).unwrap();
+            assert!((r.d - r.d1).abs() < 1e-9, "{size}: d = d1");
+            assert!((r.groove_w - (r.cs + 0.1)).abs() < 1e-3, "{size}: groove_w = cs + 0.1");
+            assert!((r.t_plane - 0.75 * r.cs).abs() < 1e-3, "{size}: t_plane = 0.75·cs");
+            assert!((r.bore - (r.d1 + 1.5 * r.cs)).abs() < 1e-3, "{size}: bore = d1 + 1.5·cs");
+        }
+        // The original 36 P/G rows keep their standard groove table values untouched.
+        let p3 = find_oring("P-3").unwrap();
+        assert_eq!((p3.d, p3.bore, p3.groove_w, p3.t_plane), (3.0, 6.0, 2.5, 1.4));
+        let g200 = find_oring("G-200").unwrap();
+        assert_eq!((g200.d, g200.bore, g200.groove_w, g200.t_plane), (200.0, 210.0, 7.5, 4.6));
+    }
+
+    #[test]
+    fn oring_spec_table_filter_and_search() {
+        // 전체 / 계열 필터.
+        assert_eq!(oring_table_rows(None, "").len(), 618);
+        assert_eq!(oring_table_rows(Some(ORingSeries::P), "").len(), 137);
+        assert_eq!(oring_table_rows(Some(ORingSeries::G), "").len(), 56);
+        assert_eq!(oring_table_rows(Some(ORingSeries::S), "").len(), 76);
+        assert_eq!(oring_table_rows(Some(ORingSeries::An), "").len(), 349);
+        assert!(oring_table_rows(Some(ORingSeries::Custom), "").is_empty());
+        // 호칭 검색 (하이픈·대소문자 무시) 및 숫자 검색 (d1 / cs / bore).
+        let hits: Vec<&str> = oring_table_rows(None, "as568110").iter().map(|r| r.size.as_str()).collect();
+        assert!(hits.contains(&"AS568-110"), "{hits:?}");
+        let hits = oring_table_rows(Some(ORingSeries::G), "g250");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].size, "G-250");
+        let hits = oring_table_rows(Some(ORingSeries::G), "g-25");
+        assert!(hits.iter().any(|r| r.size == "G-25"));
+        let hits = oring_table_rows(None, "p22.4");
+        assert!(hits.iter().any(|r| r.size == "P-22.4"));
+        let hits = oring_table_rows(Some(ORingSeries::An), "9.19");
+        assert!(hits.iter().any(|r| r.size == "AS568-110"), "d1 9.19");
+        let hits = oring_table_rows(None, "1.02");
+        assert!(hits.iter().any(|r| r.size == "AS568-001"), "cs 1.02");
+        let hits = oring_table_rows(None, "247.32");
+        assert!(hits.iter().any(|r| r.size == "AS568-178"), "d1 247.32");
+        assert!(oring_table_rows(None, "zzz").is_empty());
+        assert!(oring_matches_query(find_oring("P-22A").unwrap(), ""));
     }
 
     #[test]

@@ -1493,3 +1493,157 @@ fn v52_oring_series_and_custom_labels_are_translated() {
         assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
     }
 }
+
+#[test]
+fn v54_oring_spec_table_filters_searches_and_selects_rows() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let uid = uid_of(&app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_accessibility_check(false)
+        // The table carries Korean/Chinese labels and the mech summary is Korean.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    st.open = true;
+    st.category = Category::Mech;
+    st.mech_kind = MechKind::ORing;
+    st.mech_view = MechView::Section;
+    st.mech_oring_series = ORingSeries::P;
+    st.mech_size = "P-22A".to_string();
+    st.material = "NBR".to_string();
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+
+    // `규격표` sits next to the series selector and opens the floating table (closed by default).
+    assert!(!state_of(&h.ctx).oring_table_open, "spec table closed by default");
+    h.get_by_label("Spec table").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(st.oring_table_open, "spec table window opens from the button");
+    assert_eq!(st.oring_table_filter, Some(ORingSeries::P), "filter syncs with the current series");
+    assert!(st.oring_table_query.is_empty());
+    // P rows are shown (P-3 is first) and AN rows are filtered out.
+    assert!(h.query_by_label("P-3").is_some(), "P-3 row visible");
+    assert!(h.query_by_label("AS568-110").is_none(), "AN row filtered out on the P filter");
+
+    // Series filter G (window button, left of the 320 px right-dock palette): 56 rows, G-25 first.
+    let g_filter = h.get_all_by_label("G").find(|n| n.rect().left() < 900.0).expect("spec table G filter button");
+    g_filter.click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).oring_table_filter, Some(ORingSeries::G));
+    assert!(h.query_by_label("G-25").is_some(), "G-25 row visible");
+    assert!(h.query_by_label("P-3").is_none(), "P rows hidden on the G filter");
+    // Single click selects the row immediately; the window stays open.
+    h.get_by_label("G-25").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::G, "G-25"));
+    assert!(st.oring_table_open, "window stays open after selecting a row");
+    assert_eq!((st.params()["size"].as_str(), st.params()["oringSeries"].as_str()), (Some("G-25"), Some("g")));
+
+    // 전체 + numeric search (d1 / CS / bore): "2.62" finds the AS568 1xx cross-section rows.
+    h.get_by_label("All").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).oring_table_filter, None);
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("2.62");
+    h.run_steps(3);
+    assert_eq!(state_of(&h.ctx).oring_table_query, "2.62");
+    assert!(h.query_by_label("AS568-102").is_some(), "CS 2.62 row visible after numeric search");
+    assert!(h.query_by_label("P-3").is_none(), "other rows filtered out by the search");
+    h.get_by_label("AS568-102").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::An, "AS568-102"));
+    assert_eq!(st.params()["oringSeries"], json!("an"));
+
+    // Clear the search from the window's × button and search by designation.
+    let clear = h.get_all_by_label("×").find(|n| n.rect().left() < 900.0).expect("spec table clear search button");
+    clear.click();
+    h.run_steps(2);
+    assert!(state_of(&h.ctx).oring_table_query.is_empty());
+    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.run_steps(2);
+    h.get_by_role(egui::accesskit::Role::TextInput).type_text("AS568-110");
+    h.run_steps(3);
+    assert!(h.query_by_label("AS568-110").is_some(), "designation search finds AS568-110");
+    h.get_by_label("AS568-110").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::An, "AS568-110"));
+    assert_eq!(st.params()["size"], json!("AS568-110"));
+
+    // Flipping the palette to 사용자 지정 and reopening the table resets the filter to 전체.
+    h.get_by_label("Spec table").click();
+    h.run_steps(2);
+    assert!(!state_of(&h.ctx).oring_table_open, "Spec table button toggles the window closed");
+    h.get_by_label("Custom").click();
+    h.run_steps(2);
+    assert_eq!(state_of(&h.ctx).mech_oring_series, ORingSeries::Custom);
+    h.get_by_label("Spec table").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(st.oring_table_open);
+    assert_eq!(st.oring_table_filter, None, "Custom has no series filter → 전체");
+    assert!(st.oring_table_query.is_empty(), "opening clears the old search");
+    // Clicking a row switches off Custom and picks that series/size.
+    assert!(h.query_by_label("P-3").is_some(), "P-3 row visible under 전체");
+    h.get_by_label("P-3").click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert_eq!((st.mech_oring_series, st.mech_size.as_str()), (ORingSeries::P, "P-3"));
+    assert_eq!((st.params()["size"].as_str(), st.params()["oringSeries"].as_str()), (Some("P-3"), Some("p")));
+    assert!(st.oring_table_open, "row click leaves the window open for browsing");
+
+    // The window's 닫기 button closes it without closing the palette.
+    let close = h.get_all_by_label("Close").find(|n| n.rect().left() < 900.0).expect("spec table close button");
+    close.click();
+    h.run_steps(2);
+    let st = state_of(&h.ctx);
+    assert!(!st.oring_table_open, "닫기 closes the spec table window");
+    assert!(st.open, "palette stays open");
+}
+
+#[test]
+fn v54_oring_spec_table_labels_are_translated() {
+    let _g = lock();
+    for (en, ko) in [
+        ("Spec table", "규격표"),
+        ("O-ring spec table", "O링 규격표"),
+        ("Size", "호칭"),
+        ("Series", "계열"),
+        ("ID d1", "안지름 d1"),
+        ("CS", "굵기 CS"),
+        ("Shaft d", "축 d"),
+        ("Bore", "구멍 bore"),
+        ("Groove width", "홈 폭"),
+        ("Groove depth", "홈 깊이"),
+        ("Search", "검색"),
+        ("Click a row to select", "행을 클릭하면 선택됩니다"),
+        ("Showing {n} of {total} sizes", "전체 {total}종 중 {n}종"),
+    ] {
+        assert_eq!(crate::i18n::tr("ko", en), ko, "ko label {en}");
+    }
+    for (en, zh) in [
+        ("Spec table", "规格表"),
+        ("O-ring spec table", "O型圈规格表"),
+        ("Size", "公称"),
+        ("Series", "系列"),
+        ("ID d1", "内径 d1"),
+        ("CS", "截面 CS"),
+        ("Shaft d", "轴 d"),
+        ("Bore", "孔 bore"),
+        ("Groove width", "沟槽宽"),
+        ("Groove depth", "沟槽深"),
+        ("Search", "搜索"),
+        ("Click a row to select", "单击行即可选择"),
+        ("Showing {n} of {total} sizes", "共 {total} 种，显示 {n} 种"),
+    ] {
+        assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
+    }
+}
