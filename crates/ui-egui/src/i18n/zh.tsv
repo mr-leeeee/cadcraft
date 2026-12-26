@@ -1858,3 +1858,44 @@ menu	Util	实用工具
 	Showing {n} of {total} sizes	共 {total} 种，显示 {n} 种
 	Click a row to select	单击行即可选择
 	P·G original 36 rows: KS standard groove values. All other rows: oring formula (wall clearance 0.05 mm/side, 25 % compression: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).	P·G 原有 36 行：KS 标准沟槽值。其余行：oring 选型公式（单侧壁隙 0.05 mm，压缩率 25 %：d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS）。
+	Title Block Auto-Fill	标题栏自动填写
+	Open the KS title block auto-fill panel (company, drawing number, scale, date, revision)	打开 KS 标题栏自动填写面板（公司名、图号、比例、日期、修订）
+	KS Title Block Auto-Fill	KS 标题栏自动填写
+	Sheet / Frame	图纸·图框
+	Company name	公司名
+	Company name shown in the title block	标题栏中的公司名
+	Drawing title	品名（图纸标题）
+	Drawing title (part name)	图纸标题（品名）
+	Drawing number	图号
+	Drawing number with revision, e.g. KM-2612-001 (REV A)	图号，与修订一起显示（例：KM-2612-001 (REV A)）
+	Scale (title block)	比例
+	Scale is taken automatically from the selected sheet and scale	比例自动取自所选图纸与比例
+	Projection	投影法
+	Projection method (KS B 0001)	投影法（KS B 0001）
+	Third angle	第三角法
+	First angle	第一角法
+	Material (optional)	材质（可选）
+	Author	设计者
+	Author who drew the sheet	图纸设计者
+	Checked by (optional)	审核者（可选）
+	Checker / approver (optional, adds a column)	审核·批准者（可选，增加审核栏）
+	Date (empty = today)	填写日期（留空为今天）
+	Date written as YYYY-MM-DD; empty fills today	填写日期 YYYY-MM-DD — 留空则填今天
+	Revision (auto-add row)	修订（自动添加行）
+	Type a revision line as REV B · change note and press Add revision row	按 'REV B · 修订内容' 填写后点击添加修订行
+	e.g. REV B · bolt hole PCD change	例：REV B · 螺栓孔 PCD 修改
+	No revision rows	暂无修订行
+	Remove revision row	删除修订行
+	Add revision row	添加修订行
+	Adds the revision as a new row of the revision table	在标题栏上方的修订表中添加新行
+	Apply title block	自动应用标题栏
+	Draws the frame without the simple title box, then fills the KS title block	重绘图纸框并填写 KS 标题栏
+	Include revision table	同时插入修订表
+	Draws the revision table above the title block	在标题栏上方同时绘制修订表
+	Remember defaults	记住默认值
+	Keep company, author, material and projection for the next title block	记住公司名、设计者、材质和投影法，供下次使用
+	Detail view with DIMLFAC compensation...	带 DIMLFAC 补偿的详图...
+	KS BOM (parts list from KS blocks)...	KS BOM（KS 块零件表）...
+	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 零件（螺栓、螺母、型钢、孔、BOM）...
+	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 设计计算器（螺栓、轴、键、轴承、齿轮、V带）...
+	KS Title Block...	KS 标题栏...

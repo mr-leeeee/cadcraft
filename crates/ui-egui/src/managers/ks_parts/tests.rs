@@ -1647,3 +1647,46 @@ fn v54_oring_spec_table_labels_are_translated() {
         assert_eq!(crate::i18n::tr("zh", en), zh, "zh label {en}");
     }
 }
+
+#[test]
+fn korean_ui_keeps_the_oring_series_letters_verbatim() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    // ko.tsv maps `S` to `남` for compass directions; that entry stays, but the O-ring series
+    // letters P · G · S · AN must be drawn verbatim (never `남`) in the palette and the spec table.
+    assert_eq!(crate::i18n::tr("ko", "S"), "남", "the compass translation stays in the catalog");
+    crate::i18n::with_language("ko", || {
+        let app = app_with_drawing();
+        let uid = uid_of(&app);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+        st.open = true;
+        st.category = Category::Mech;
+        st.mech_kind = MechKind::ORing;
+        st.mech_view = MechView::Section;
+        st.mech_oring_series = ORingSeries::P;
+        st.mech_size = "P-22A".to_string();
+        set_temp(&h.ctx, STATE_KEY, st);
+        h.run_steps(2);
+        // The palette's S series button (right dock, x > 900) reads `S`, and no `남` is drawn.
+        assert!(h.query_by_label("남").is_none(), "the S series button must not show the compass 남");
+        let s_button = h.get_all_by_label("S").find(|n| n.rect().left() > 900.0).expect("palette S series button");
+        s_button.click();
+        h.run_steps(2);
+        assert_eq!(state_of(&h.ctx).mech_oring_series, ORingSeries::S);
+        // The spec table's S filter button (window, x < 900) reads `S` as well.
+        h.get_by_label("규격표").click();
+        h.run_steps(2);
+        assert_eq!(state_of(&h.ctx).oring_table_filter, Some(ORingSeries::S));
+        assert!(h.query_by_label("남").is_none(), "the spec table S filter must not show the compass 남");
+        let table_s = h.get_all_by_label("S").find(|n| n.rect().left() < 900.0).expect("spec table S filter button");
+        table_s.click();
+        h.run_steps(2);
+        assert_eq!(state_of(&h.ctx).oring_table_filter, Some(ORingSeries::S));
+    });
+}

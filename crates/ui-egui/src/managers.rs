@@ -27,6 +27,8 @@ pub(crate) mod ks_calc;
 pub(crate) mod ks_detail;
 /// The KS Parts Palette (KSPARTS): a docked palette of KS fasteners and H-beams, fork `feat/multiplot-v2` only.
 pub(crate) mod ks_parts;
+/// The KS title block auto-fill palette (KSTITLE): company, drawing number, scale, date, revision.
+pub(crate) mod ks_title;
 /// The Multi-Plot dialog (MULTIPLOT): sheet frames, layouts and batch PDF saving.
 pub(crate) mod multiplot;
 /// Named Viewports (View > Viewports > Named Viewports...).
@@ -97,6 +99,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "detailview" | "ksdetail" | "detail" => {
             // Docked detail-view palette; JSON parameters run the engine `detailview` command.
             ks_detail::open(app);
+            return Some(Ok(Value::Null));
+        }
+        "kstitle" | "kstb" | "kstitleblock" => {
+            // Docked title-block palette; JSON parameters run the engine `kstitle` command.
+            ks_title::open(app);
             return Some(Ok(Value::Null));
         }
         _ => return None,

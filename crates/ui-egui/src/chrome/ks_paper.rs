@@ -13,6 +13,11 @@ use crate::theme::Tokens;
 /// Sheet buttons, largest first: `(key, label)`.
 pub const SIZES: [(&str, &str); 4] = [("a1", "A1"), ("a2", "A2"), ("a3", "A3"), ("a4", "A4")];
 
+/// Sheet choices with their landscape size in mm: `(key, label, width, height)`. Shared by the
+/// strip and the title block palette's 용지 · 도각 combo.
+pub const KS_SIZES: [(&str, &str, f64, f64); 4] =
+    [("a1", "A1", 841.0, 594.0), ("a2", "A2", 594.0, 420.0), ("a3", "A3", 420.0, 297.0), ("a4", "A4", 297.0, 210.0)];
+
 /// Scale choices: `(scale sent to kspaper, label)`. The label is the drawing scale `1:N`, and
 /// `2:1` for an enlarged drawing (scale 0.5).
 pub const SCALES: [(f64, &str); 8] =
@@ -95,6 +100,7 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bom_clicked = false;
     let mut calc_clicked = false;
     let mut detail_clicked = false;
+    let mut title_clicked = false;
     let active_part = crate::managers::ks_parts::active_button(ui.ctx());
     // On a narrow window the strip wraps onto extra rows instead of clipping the part buttons.
     let narrow = ui.available_width() < 1560.0;
@@ -241,6 +247,20 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         {
                             calc_clicked = true;
                         }
+                        let title_active = crate::managers::ks_title::is_open(ui.ctx());
+                        let title_text =
+                            RichText::new(crate::tl!("Title Block Auto-Fill")).strong().color(if title_active { Color32::WHITE } else { t.text });
+                        let title_button = egui::Button::new(title_text)
+                            .fill(if title_active { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(0.0, 22.0));
+                        if ui
+                            .add(title_button)
+                            .on_hover_text(crate::tl!("Open the KS title block auto-fill panel (company, drawing number, scale, date, revision)"))
+                            .clicked()
+                        {
+                            title_clicked = true;
+                        }
                     });
                 },
             );
@@ -255,6 +275,8 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::managers::ks_detail::open(app);
     } else if calc_clicked {
         crate::managers::ks_calc::open(app);
+    } else if title_clicked {
+        crate::managers::ks_title::open(app);
     } else if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }

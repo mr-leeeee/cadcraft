@@ -1100,6 +1100,7 @@ pub(crate) fn open_button(app: &mut CadApp, ctx: &egui::Context, button: PartBut
     }
     super::ks_calc::close(ctx);
     super::ks_detail::close(ctx);
+    super::ks_title::close(ctx);
     KS_PARTS_GEN.fetch_add(1, Ordering::Relaxed);
     let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
     st.open = true;
@@ -1237,7 +1238,10 @@ fn draw_mech_inputs(ui: &mut egui::Ui, st: &mut State) {
         ui.horizontal_wrapped(|ui| {
             for series in ORingSeries::ALL {
                 let active = st.mech_oring_series == series;
-                if selectable(ui, active, crate::i18n::t(series.label())).clicked() && !active {
+                // Only 사용자 지정 is a word; P · G · S · AN stay verbatim (the Korean catalog has
+                // `S` → `남`, compass south, so translating the letter would show `남` here).
+                let series_label = if series == ORingSeries::Custom { crate::i18n::t(series.label()) } else { series.label() };
+                if selectable(ui, active, series_label).clicked() && !active {
                     st.mech_oring_series = series;
                     if series != ORingSeries::Custom {
                         st.mech_size = series.default_size().to_string();
@@ -2207,6 +2211,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     if (want_parts || want_bom) && app.session.doc().is_ok() {
         super::ks_calc::close(&ctx);
         super::ks_detail::close(&ctx);
+        super::ks_title::close(&ctx);
         if app.session.running.as_ref().is_some_and(|r| r.id != "ksparts") {
             app.session.cancel();
         }

@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 
 use super::{CommandSpec, bad};
 use crate::cmd::draw::make_text;
+use crate::cmd::kstitle::{self, TitleFields};
 use crate::{Result, Session};
 
 const CMD: &str = "kspaper";
@@ -144,7 +145,7 @@ impl KsSize {
 }
 
 /// The parsed parameters of one `KSPAPER` call.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KsPaperParams {
     pub size: KsSize,
     pub scale: f64,
@@ -158,6 +159,9 @@ pub struct KsPaperParams {
     /// Bottom-left corner of the new sheet in drawing units; `None` places it at the origin when
     /// replacing or automatically to the right of existing KS frames when adding.
     pub at: Option<[f64; 2]>,
+    /// When given (with `title_block: true`), the full KS title block (`kstitle`) is drawn in
+    /// place of the simple one-box title block.
+    pub title_fields: Option<TitleFields>,
 }
 
 impl Default for KsPaperParams {
@@ -171,6 +175,7 @@ impl Default for KsPaperParams {
             replace_existing: true,
             draw_frame: true,
             at: None,
+            title_fields: None,
         }
     }
 }
@@ -211,6 +216,9 @@ pub fn parse_params(p: &Value) -> std::result::Result<KsPaperParams, String> {
         let arr = v.as_array().filter(|a| a.len() == 2).ok_or_else(|| "`at`은(는) [x, y] 숫자 배열이어야 합니다".to_string())?;
         let xy = |i: usize| arr[i].as_f64().filter(|x| x.is_finite()).ok_or_else(|| "`at` 좌표는 유한한 숫자여야 합니다".to_string());
         out.at = Some([xy(0)?, xy(1)?]);
+    }
+    if let Some(v) = p.get("title_fields").filter(|v| !v.is_null()) {
+        out.title_fields = Some(kstitle::parse_fields(v).map_err(|m| format!("`title_fields`: {m}"))?);
     }
     Ok(out)
 }
@@ -280,9 +288,25 @@ impl KsLayout {
         let left = origin.x + p.binding_margin * s;
         let other = OTHER_MARGIN * s;
         let inner = [left, origin.y + other, origin.x + drawing_w - other, origin.y + drawing_h - other];
-        let title = p.title_block.then(|| build_title_block(p, inner));
+        // With title_fields the full title block (kstitle) replaces the simple one-box block.
+        let title = (p.title_block && p.title_fields.is_none()).then(|| build_title_block(p, inner));
         Ok(KsLayout { size: p.size, portrait: p.portrait, scale: s, origin, paper_w, paper_h, drawing_w, drawing_h, inner, title })
     }
+}
+
+/// The simple title block's paper mm sizes: width, row heights (bottom → top) and column widths.
+/// 100×24 mm for A4/A3 (rows 10/7/7, columns 12/36/14/38) and 120×28 mm for A2/A1 (rows 12/8/8,
+/// columns 14.4/43.2/16.8/45.6).
+pub fn title_block_mm(size: KsSize) -> (f64, [f64; 3], [f64; 4]) {
+    if size.large_title_block() { (120.0, [12.0, 8.0, 8.0], [14.4, 43.2, 16.8, 45.6]) } else { (100.0, [10.0, 7.0, 7.0], [12.0, 36.0, 14.0, 38.0]) }
+}
+
+/// The rectangle `[x0, y0, x1, y1]` (drawing units) of the simple one-box title block inside the
+/// inner border `inner` for a sheet — what `kstitle` clears before drawing the full title block.
+pub fn simple_title_block_rect(inner: [f64; 4], size: KsSize, scale: f64) -> [f64; 4] {
+    let (tw_mm, rows_mm, _) = title_block_mm(size);
+    let th_mm: f64 = rows_mm.iter().sum();
+    [inner[2] - tw_mm * scale, inner[1], inner[2], inner[1] + th_mm * scale]
 }
 
 /// A title block anchored inside the bottom-right corner of the inner border. Base sizes:
@@ -290,9 +314,7 @@ impl KsLayout {
 /// columns 14.4/43.2/16.8/45.6), all multiplied by the drawing scale.
 fn build_title_block(p: &KsPaperParams, inner: [f64; 4]) -> TitleBlock {
     let s = p.scale;
-    let large = p.size.large_title_block();
-    let (tw_mm, rows_mm, cols_mm): (f64, [f64; 3], [f64; 4]) =
-        if large { (120.0, [12.0, 8.0, 8.0], [14.4, 43.2, 16.8, 45.6]) } else { (100.0, [10.0, 7.0, 7.0], [12.0, 36.0, 14.0, 38.0]) };
+    let (tw_mm, rows_mm, cols_mm): (f64, [f64; 3], [f64; 4]) = title_block_mm(p.size);
     let th_mm: f64 = rows_mm.iter().sum();
     let x1 = inner[2];
     let y0 = inner[1];
@@ -414,6 +436,38 @@ pub fn is_ks_entity(e: &cadcraft_doc::Entity) -> bool {
     xdata_of(&e.common.xdata, XDATA_APP).is_some()
 }
 
+/// The sheet descriptor stored on the trim frame's `KS_PAPER` xdata:
+/// `sheet=a3;scale=2;portrait=0;margin=25`.
+fn sheet_tag(size: KsSize, scale: f64, portrait: bool, margin: f64) -> String {
+    format!("sheet={};scale={};portrait={};margin={}", size.key(), scale, u8::from(portrait), margin)
+}
+
+/// Read the sheet descriptor from a trim frame's `KS_PAPER` xdata (size, scale, portrait, binding
+/// margin); `None` for frames made before the descriptor was written.
+pub fn read_sheet_tag(e: &cadcraft_doc::Entity) -> Option<(KsSize, f64, bool, f64)> {
+    let group = xdata_of(&e.common.xdata, XDATA_APP)?;
+    let tag = group.iter().find(|t| t.code == 1000 && t.value.starts_with("sheet="))?;
+    let (mut size, mut scale, mut portrait) = (None, None, None);
+    let mut margin = DEFAULT_BINDING_MARGIN;
+    for part in tag.value.split(';') {
+        let Some((k, v)) = part.split_once('=') else { continue };
+        match k {
+            "sheet" => size = KsSize::from_key(v),
+            "scale" => scale = v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0),
+            "portrait" => {
+                portrait = match v {
+                    "1" => Some(true),
+                    "0" => Some(false),
+                    _ => None,
+                }
+            }
+            "margin" => margin = v.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0)?,
+            _ => {}
+        }
+    }
+    Some((size?, scale?, portrait?, margin))
+}
+
 /// Create the KS layers that are missing (existing layers are left as the user set them) and
 /// load the HIDDEN and CENTER linetypes from the standard library when the drawing lacks them.
 fn ensure_ks_layers(s: &mut Session) -> Result<()> {
@@ -473,9 +527,10 @@ fn ks_common(layer: &str, lineweight: Option<Lineweight>) -> Common {
     common
 }
 
-/// Remove every entity an earlier `KSPAPER` call inserted; returns how many were removed.
+/// Remove every entity an earlier `KSPAPER` call inserted, and any full title block (`kstitle`,
+/// `KS_TITLE` xdata) drawn on the frame; returns how many were removed.
 fn remove_ks_entities(d: &mut cadcraft_doc::Drawing) -> usize {
-    let old: Vec<Handle> = d.model.iter().filter(|e| is_ks_entity(e)).map(|e| e.handle).collect();
+    let old: Vec<Handle> = d.model.iter().filter(|e| is_ks_entity(e) || kstitle::is_title_entity(e)).map(|e| e.handle).collect();
     let mut removed = 0;
     for h in old {
         if d.remove_entity(h).is_some() {
@@ -626,13 +681,33 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         auto_origin(s.doc()?, params.scale)
     };
     let layout = KsLayout::new(&params, origin).map_err(|m| bad(CMD, m))?;
-    let specs = build_entities(s, &layout)?;
+    let mut specs = build_entities(s, &layout)?;
+    // With title_fields the full KS title block is drawn on the new frame (owned by KS_TITLE).
+    let title_start = specs.len();
+    if let Some(fields) = params.title_fields.as_ref().filter(|_| params.title_block) {
+        let sheet = kstitle::Sheet { size: layout.size, scale: layout.scale, portrait: layout.portrait, origin: layout.origin };
+        for sp in kstitle::build_title_entities(s, &sheet, layout.inner, fields)? {
+            specs.push(KsEntity { layer: sp.layer, kind: sp.kind, lineweight: sp.lineweight });
+        }
+    }
+    let has_full_title = specs.len() > title_start;
     ensure_ks_layers(s)?;
+    if has_full_title {
+        kstitle::ensure_title_layer(s)?;
+    }
     let d = s.doc_mut()?;
     let removed = if params.replace_existing { remove_ks_entities(d) } else { 0 };
     let mut handles = Vec::with_capacity(specs.len());
-    for sp in specs {
-        handles.push(d.add(&Space::Model, ks_common(sp.layer, sp.lineweight), sp.kind)?);
+    for (i, sp) in specs.into_iter().enumerate() {
+        let common = if i >= title_start { kstitle::title_common(sp.layer, sp.lineweight) } else { ks_common(sp.layer, sp.lineweight) };
+        handles.push(d.add(&Space::Model, common, sp.kind)?);
+    }
+    // The trim frame (added first) also records the sheet it was made for, so `kstitle` can find
+    // the exact size, scale, orientation and margin even where a size at one scale equals another
+    // size at another (A4 1:1 = A2 1:2).
+    if let Some(&frame) = handles.first() {
+        let tag = sheet_tag(layout.size, layout.scale, layout.portrait, params.binding_margin);
+        d.modify_entity(frame, |e| e.common.xdata.push(RawTag { code: 1000, value: tag }))?;
     }
     d.header.set_f64("DIMSCALE", layout.scale);
     let dim_style = apply_ks_dim_style(d, layout.size, layout.scale)?;
@@ -687,7 +762,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "KS Paper..."])
             .alias(&["ksp"])
             .params(
-                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), binding_margin?: mm (default 25, other sides 10), replace_existing?: bool (default true; false keeps existing KS frames and adds the new one beside them), draw_frame?: bool (default true; false applies only the KS dimension style, layers and DIMSCALE/LTSCALE/TEXTSIZE and draws or removes nothing), at?: [x, y] (new sheet's bottom-left corner; default origin when replacing, to the right of existing KS frames when adding)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, origin, limits, innerBorder, margins, titleBlock, replaceExisting, drawFrame, dimStyle, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS_DIM_<size>_<scale> dimension style (KS A 0005 / KS B 0001) and makes it current, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자, and the paper trim frame on layer paper; with draw_frame: false only the layers, dimension style and scale variables are applied (origin/innerBorder are null, limits are unchanged)",
+                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), title_fields?: object (the kstitle fields — company, drawingTitle, drawingNo, author, checked, date, revision, material, projection, revisions, … — when given, the full KS title block (kstitle) is drawn instead of the simple one-box title block; its entities are owned by KS_TITLE and removed when the frame is redrawn), binding_margin?: mm (default 25, other sides 10), replace_existing?: bool (default true; false keeps existing KS frames and adds the new one beside them), draw_frame?: bool (default true; false applies only the KS dimension style, layers and DIMSCALE/LTSCALE/TEXTSIZE and draws or removes nothing), at?: [x, y] (new sheet's bottom-left corner; default origin when replacing, to the right of existing KS frames when adding)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, origin, limits, innerBorder, margins, titleBlock, replaceExisting, drawFrame, dimStyle, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS_DIM_<size>_<scale> dimension style (KS A 0005 / KS B 0001) and makes it current, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자 (or the full title block on KSP_TITLE with title_fields), and the paper trim frame on layer paper; with draw_frame: false only the layers, dimension style and scale variables are applied (origin/innerBorder are null, limits are unchanged)",
             ),
     ]
 }

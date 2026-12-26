@@ -25,6 +25,15 @@ fn cell_num(v: f64) -> String {
 const FILTERS: [(Option<ORingSeries>, &str); 5] =
     [(None, "All"), (Some(ORingSeries::P), "P"), (Some(ORingSeries::G), "G"), (Some(ORingSeries::S), "S"), (Some(ORingSeries::An), "AN")];
 
+/// Filter button text: only `All` (and a worded series such as 사용자 지정) is translated; the
+/// series letters P · G · S · AN stay verbatim (`S` must not become the compass `남` from ko.tsv).
+fn filter_label(filter: Option<ORingSeries>, label: &'static str) -> &'static str {
+    match filter {
+        None | Some(ORingSeries::Custom) => crate::i18n::t(label),
+        Some(_) => label,
+    }
+}
+
 /// Table column headers, in order.
 const HEADERS: [&str; 8] = ["Size", "Series", "ID d1", "CS", "Shaft d", "Bore", "Groove width", "Groove depth"];
 
@@ -50,7 +59,7 @@ pub(super) fn show(ctx: &egui::Context, st: &mut State) {
                 ui.label(RichText::new(crate::i18n::t("Series")).weak());
                 for (value, label) in FILTERS {
                     let active = st.oring_table_filter == value;
-                    if selectable(ui, active, crate::i18n::t(label)).clicked() && !active {
+                    if selectable(ui, active, filter_label(value, label)).clicked() && !active {
                         st.oring_table_filter = value;
                     }
                 }

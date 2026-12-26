@@ -347,6 +347,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     if want && app.session.doc().is_ok() {
         super::ks_parts::close(&ctx);
         super::ks_calc::close(&ctx);
+        super::ks_title::close(&ctx);
         let uid = drawing_uid(app);
         let generation = DETAIL_GEN.load(Ordering::Relaxed);
         let existing = temp::<State>(&ctx, STATE_KEY).filter(|s| s.generation == generation && s.uid == uid);

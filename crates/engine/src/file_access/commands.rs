@@ -471,6 +471,7 @@ pub const NO_FILES: &[&str] = &[
     "volume.measure",
     "kspaper",
     "ksparts",
+    "kstitle",
     "sheetmetal",
     "spring",
     "bomtable",

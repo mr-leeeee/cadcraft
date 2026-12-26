@@ -1828,3 +1828,44 @@ menu	Util	유틸
 	Showing {n} of {total} sizes	전체 {total}종 중 {n}종
 	Click a row to select	행을 클릭하면 선택됩니다
 	P·G original 36 rows: KS standard groove values. All other rows: oring formula (wall clearance 0.05 mm/side, 25 % compression: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).	P·G 기존 36행: KS 표준 홈 값. 그 밖의 행: oring 선정식(벽 여유 0.05 mm/쪽, 압축률 25 %: d=d1, bore=d1+1.5·CS, groove_w=CS+0.1, t_plane=0.75·CS).
+	Title Block Auto-Fill	표제란 자동 기입
+	Open the KS title block auto-fill panel (company, drawing number, scale, date, revision)	KS 표제란 자동 기입 패널 열기 (회사명·도면번호·척도·날짜·리비전)
+	KS Title Block Auto-Fill	KS 표제란 자동 기입
+	Sheet / Frame	용지 · 도각
+	Company name	회사명
+	Company name shown in the title block	표제란에 들어가는 회사명
+	Drawing title	품명 (도면 제목)
+	Drawing title (part name)	도면 제목(품명)
+	Drawing number	도면번호
+	Drawing number with revision, e.g. KM-2612-001 (REV A)	도면번호 — 리비전과 함께 표시됩니다 (예: KM-2612-001 (REV A))
+	Scale (title block)	척도
+	Scale is taken automatically from the selected sheet and scale	척도는 선택한 용지·척도에서 자동으로 채워집니다
+	Projection	투상법
+	Projection method (KS B 0001)	투상법 (KS B 0001)
+	Third angle	제3각법
+	First angle	제1각법
+	Material (optional)	재질 (선택)
+	Author	작성자
+	Author who drew the sheet	도면 작성자
+	Checked by (optional)	검토자 (선택)
+	Checker / approver (optional, adds a column)	검토·승인자 (선택, 검토 칸이 추가됩니다)
+	Date (empty = today)	작성일자 (비우면 오늘)
+	Date written as YYYY-MM-DD; empty fills today	작성일 YYYY-MM-DD — 비우면 오늘 날짜가 들어갑니다
+	Revision (auto-add row)	리비전 (자동 줄 추가)
+	Type a revision line as REV B · change note and press Add revision row	'REV B · 개정 내용' 형식으로 적고 리비전 줄 추가를 누릅니다
+	e.g. REV B · bolt hole PCD change	예: REV B · 볼트 홀 PCD 수정
+	No revision rows	리비전 행 없음
+	Remove revision row	리비전 행 삭제
+	Add revision row	리비전 줄 추가
+	Adds the revision as a new row of the revision table	표제란 위 리비전 표에 새 행으로 추가합니다
+	Apply title block	표제란 자동 적용
+	Draws the frame without the simple title box, then fills the KS title block	도곽을 다시 그리고 표제란을 채웁니다
+	Include revision table	리비전 표 함께 삽입
+	Draws the revision table above the title block	표제란 위에 리비전 표를 함께 그립니다
+	Remember defaults	기본값 기억
+	Keep company, author, material and projection for the next title block	회사명·작성자·재질·투상법을 다음 표제란에도 기억합니다
+	Detail view with DIMLFAC compensation...	DIMLFAC 보정 상세도...
+	KS BOM (parts list from KS blocks)...	KS BOM (KS 블록 부품표)...
+	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 부품 (볼트·너트·형강·홀·BOM)...
+	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 설계 계산기 (볼트·축·키·베어링·기어·V벨트)...
+	KS Title Block...	KS 표제란...
