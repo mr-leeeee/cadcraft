@@ -342,12 +342,18 @@ impl PartButton {
             }
             PartButton::ORing | PartButton::Bearing | PartButton::ParallelKey | PartButton::SnapRing => {
                 st.category = Category::Mech;
-                st.mech_kind = match self {
+                let kind = match self {
                     PartButton::ORing => MechKind::ORing,
                     PartButton::Bearing => MechKind::Bearing,
                     PartButton::ParallelKey => MechKind::Key,
                     _ => MechKind::SnapRing,
                 };
+                if st.mech_kind != kind {
+                    // A different mechanical part starts on its own default view (O-ring: groove section),
+                    // the same as picking it in the kind combo; the previous part's view is not kept.
+                    st.mech_kind = kind;
+                    st.mech_view = kind.default_view();
+                }
                 st.mech_size = match st.mech_kind {
                     MechKind::SnapRing => default_snapring_size(st.mech_ring_type).to_string(),
                     _ => default_mech_size(st.mech_kind).to_string(),
@@ -1775,7 +1781,9 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
     }
     ui.add_space(4.0);
     // Block + attributes switch (default ON) and the MATERIAL attribute of the inserted block.
-    ui.horizontal(|ui| {
+    // Wrapped: the long English label plus the material combo used to overflow the 300 px dock
+    // content and push the exact-size panel off the right edge of the window.
+    ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut st.include_block, crate::i18n::t("Group into a block (with attributes)"))
             .on_hover_text(crate::i18n::t("Insert one DXF block with its part information as attributes (BOM); off inserts loose lines"))
             .changed();

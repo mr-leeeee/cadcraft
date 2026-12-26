@@ -178,13 +178,14 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                             let title =
                                 RichText::new(format!("{} v", crate::i18n::t(label_key))).color(if group_active { Color32::WHITE } else { t.text });
                             let fill = if group_active { ACTIVE_BLUE } else { t.control };
-                            ui.scope(|ui| {
-                                let v = &mut ui.visuals_mut().widgets;
-                                v.inactive.weak_bg_fill = fill;
-                                v.hovered.weak_bg_fill = fill;
-                                v.active.weak_bg_fill = fill;
-                                ui.style_mut().spacing.button_padding = vec2(7.0, 2.0);
-                                ui.menu_button(title, |ui| {
+                            // Put the menu button straight on the wrapping strip: a `ui.scope` child can
+                            // not start a new row for its first widget, so a scoped menu button
+                            // overflowed the right edge on a narrow window instead of wrapping.
+                            let button = egui::Button::new(title).fill(fill);
+                            let prev_padding = ui.spacing().button_padding;
+                            ui.spacing_mut().button_padding = vec2(7.0, 2.0);
+                            let response = egui::containers::menu::MenuButton::from_button(button)
+                                .ui(ui, |ui| {
                                     for b in buttons {
                                         let active = active_part == Some(*b);
                                         let text = RichText::new(crate::i18n::t(b.label_key())).color(if active { Color32::WHITE } else { t.text });
@@ -198,9 +199,9 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                                         }
                                     }
                                 })
-                                .response
-                                .on_hover_text(crate::tl!("Pick a part from this group and open the KS parts palette"));
-                            });
+                                .0;
+                            ui.spacing_mut().button_padding = prev_padding;
+                            response.on_hover_text(crate::tl!("Pick a part from this group and open the KS parts palette"));
                         }
                         let bom_active = crate::managers::ks_parts::bom_view_active(ui.ctx());
                         let bom_text = RichText::new(crate::tl!("BOM")).strong().color(if bom_active { Color32::WHITE } else { t.text });

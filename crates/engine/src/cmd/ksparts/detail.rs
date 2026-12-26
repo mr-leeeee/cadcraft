@@ -654,6 +654,12 @@ mod tests {
         assert!((a - b).abs() <= tol, "{a} vs {b}");
     }
 
+    /// Compare two angles modulo 2π so equivalent start/end angles match (e.g. `φ−ψ` and `−(φ+ψ)`).
+    fn close_angle(a: f64, b: f64, tol: f64) {
+        let d = (a - b).rem_euclid(2.0 * PI);
+        assert!(d <= tol || 2.0 * PI - d <= tol, "{a} vs {b} (mod 2π)");
+    }
+
     #[test]
     fn line_clipping_and_scaling() {
         let input = DetailInput {
@@ -708,7 +714,9 @@ mod tests {
                 // Midpoint of the inside arc lies inside the window: |c + r·u| ≤ 10.
                 let p = Vec2::new(c.x + r * mid.cos(), c.y + r * mid.sin());
                 assert!(p.len() <= 10.0 + 1e-6, "{p:?}");
-                close(*a0, -a1, 1e-9);
+                // The inside arc is symmetric about the direction to the window centre (φ = π),
+                // so a0 = φ − ψ and a1 = φ + ψ: a0 ≡ −a1 (mod 2π).
+                close_angle(*a0, -a1, 1e-9);
             }
             other => panic!("expected arc, got {other:?}"),
         }
@@ -764,14 +772,15 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        // A line crossing the rect is clipped at x = ±5, y = ±3.
+        // A line crossing the rect is clipped at x = ±5, y = ±3. The line y = x/20 + 1 crosses
+        // x = −5 at y = 0.75 and x = 5 at y = 1.25.
         let mut out = Vec::new();
         clip_shape(&win, src, &DetailShape::Line { a: Vec2::new(-20.0, 0.0), b: Vec2::new(20.0, 2.0) }, &mut out);
         let DetailShape::Line { a, b } = out[0] else { panic!("line") };
         close(a.x, -5.0, 1e-9);
         close(b.x, 5.0, 1e-9);
-        close(a.y, -0.5, 1e-9);
-        close(b.y, 0.5, 1e-9);
+        close(a.y, 0.75, 1e-9);
+        close(b.y, 1.25, 1e-9);
         // A circle partly crossing the rect becomes clipped polyline pieces inside the rect.
         let mut out = Vec::new();
         clip_circle_shape(&win, src, Vec2::new(4.0, 0.0), 3.0, &mut out);

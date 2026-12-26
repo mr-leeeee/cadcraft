@@ -699,10 +699,15 @@ fn parse_vbelt(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
     if let Some(v) = fval(p, &["D2", "d2", "pulley2"])? {
         inp.d2 = v;
     }
-    if let Some(v) = fval(p, &["C", "c", "center", "centerDistance"])? {
-        inp.center = Some(v);
-    }
+    let c = fval(p, &["C", "c", "center", "centerDistance"])?;
     inp.belt_length = fval(p, &["L", "length", "beltLength"])?;
+    // Give `C` or `L`, not both: when only `L` is given the default C (300 mm) must be cleared so
+    // the center distance is solved from L instead of C silently taking over.
+    inp.center = match (c, inp.belt_length) {
+        (Some(c), _) => Some(c),
+        (None, Some(_)) => None,
+        (None, None) => inp.center,
+    };
     if let Some(v) = fval(p, &["N1", "N", "n", "speed", "speed1", "rpm"])? {
         inp.speed1 = v;
     }
@@ -1454,25 +1459,67 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
         return Err("풀리 1 회전수 N1(rpm)은 0보다 커야 합니다".into());
     }
     let delta = inp.d2 - inp.d1;
+    // Belt length wrapped on the two pulley halves alone, and the shortest L that still yields a
+    // positive center distance: L(C) = 2C + π(D1+D2)/2 + Δ²/(4C) has its minimum at C = |Δ|/(2√2).
+    let half_arc = PI * (inp.d1 + inp.d2) / 2.0;
+    let l_min = half_arc + 2.0_f64.sqrt() * delta.abs();
+    if let Some(l) = inp.belt_length
+        && !(l > 0.0)
+    {
+        return Err(format!("벨트 길이 L은 0보다 커야 합니다 (입력: {})", num(l, 1)));
+    }
+    if let Some(c) = inp.center
+        && !(c > 0.0)
+    {
+        return Err(format!("축간 거리 C는 0보다 커야 합니다 (입력: {})", num(c, 1)));
+    }
     let (c, l) = match (inp.center, inp.belt_length) {
-        (Some(c), l_given) if c > 0.0 => {
-            let l_calc = 2.0 * c + PI * (inp.d1 + inp.d2) / 2.0 + delta * delta / (4.0 * c);
-            (c, l_given.filter(|v| *v > 0.0).unwrap_or(l_calc))
+        (Some(c), l_given) => {
+            let l_calc = 2.0 * c + half_arc + delta * delta / (4.0 * c);
+            if let Some(l_given) = l_given {
+                // Both C and L given: C fixes the belt length, so a clearly different L is refused
+                // instead of showing geometry and length that do not belong together.
+                if (l_given - l_calc).abs() > (0.005 * l_calc).max(1.0) {
+                    return Err(format!(
+                        "축간 거리 C = {} mm에서 벨트 피치 길이는 L = {} mm입니다 — 입력한 L = {} mm와 맞지 않습니다 (C 또는 L 중 하나만 입력하세요)",
+                        num(c, 1),
+                        num(l_calc, 1),
+                        num(l_given, 1)
+                    ));
+                }
+            }
+            (c, l_calc)
         }
-        (_, Some(l)) if l > 0.0 => {
-            let b = l - PI * (inp.d1 + inp.d2) / 2.0;
+        (None, Some(l)) => {
+            if l <= half_arc + 1e-9 {
+                return Err(format!(
+                    "벨트 길이 L = {} mm가 너무 짧습니다 — 두 풀리 반원 합 π(D1+D2)/2 = {} mm보다 길어야 합니다 (D1 {}, D2 {})",
+                    num(l, 1),
+                    num(half_arc, 1),
+                    num(inp.d1, 1),
+                    num(inp.d2, 1)
+                ));
+            }
+            let b = l - half_arc;
             let disc = b * b - 2.0 * delta * delta;
             if disc < 0.0 {
                 return Err(format!(
-                    "벨트 길이 L = {} mm가 너무 짧아 풀리에 감기지 않습니다 (D1 {}, D2 {})",
+                    "벨트 길이 L = {} mm가 너무 짧아 풀리에 감기지 않습니다 — 최소 길이 L_min = {} mm 이상이어야 합니다 (D1 {}, D2 {})",
                     num(l, 1),
+                    num(l_min, 1),
                     num(inp.d1, 1),
                     num(inp.d2, 1)
                 ));
             }
             let c = (b + disc.sqrt()) / 4.0;
             if !(c > 0.0) {
-                return Err("축간 거리 C를 풀 수 없습니다 (D1·D2·L을 확인하세요)".into());
+                return Err(format!(
+                    "벨트 길이 L = {} mm로는 축간 거리 C를 풀 수 없습니다 — 최소 길이 L_min = {} mm 이상이어야 합니다 (D1 {}, D2 {})",
+                    num(l, 1),
+                    num(l_min, 1),
+                    num(inp.d1, 1),
+                    num(inp.d2, 1)
+                ));
             }
             (c, l)
         }
@@ -1828,12 +1875,14 @@ mod tests {
 
     #[test]
     fn shaft_hand_calculation() {
-        // 5.5 kW, 1450 rpm, τa = 66 MPa: T = 9550·5.5/1450 = 36.22 N·m; d_min = 17.2·cbrt(0.5488) = 14.08 mm.
+        // 5.5 kW, 1450 rpm, τa = 66 MPa: T = 9550·5.5/1450 = 36.224 N·m; d_min = 17.2·cbrt(0.5488) = 14.08 mm.
         let inp = parse_calc_params(&json!({ "tab": "shaft", "P": 5.5, "N": 1450, "material": "SM45C", "d": 20 })).unwrap();
         let r = compute_calc(&inp).unwrap();
-        close(r.values["torqueNm"].as_f64().unwrap(), 9550.0 * 5.5 / 1450.0, 1e-6);
+        let t = 9550.0 * 5.5 / 1450.0;
+        close(r.values["torqueNm"].as_f64().unwrap(), t, 1e-6);
         close(r.values["tauAllowMPa"].as_f64().unwrap(), 66.0, 1e-9);
-        close(r.values["dMinMm"].as_f64().unwrap(), (16.0 * 36.224 * 1000.0 / (PI * 66.0)).cbrt(), 1e-6);
+        // Exact hand expression from the unrounded T (using the rounded 36.224 shifts d_min by 1.8e-5 mm).
+        close(r.values["dMinMm"].as_f64().unwrap(), (16.0 * t * 1000.0 / (PI * 66.0)).cbrt(), 1e-9);
         close(r.values["dMinMm"].as_f64().unwrap(), 14.08, 0.02);
         assert_eq!(r.verdict, Verdict::Ok);
         // Bending + torsion: Te = sqrt(T² + M²); 300 N·m M with 119.37 N·m T -> Te = 322.9 N·m.
@@ -1883,10 +1932,10 @@ mod tests {
 
     #[test]
     fn bearing_hand_calculation() {
-        // 6204 Cr = 14.1 kN. Fr = 2 kN, Fa = 0, fd = 1.2 -> Pd = 2.4 kN, L10 = (14.1/2.4)^3 = 202.6 Mrev.
-        let inp =
-            parse_calc_params(&json!({ "tab": "bearing", "bearing": "6204", "Fr": 2.0, "Fa": 0.0, "fd": 1.2, "N": 1450, "targetHours": 20000 }))
-                .unwrap();
+        // 6204 Cr = 14.1 kN. Fr = 2 kN, Fa = 0, fd = 1.2 -> Pd = 2.4 kN, L10 = (14.1/2.4)^3 = 202.8 Mrev,
+        // L10h = 10^6/(60·1450)·202.8 = 2331 h (ISO 281). A 2000 h target passes; the default 20000 h does not.
+        let inp = parse_calc_params(&json!({ "tab": "bearing", "bearing": "6204", "Fr": 2.0, "Fa": 0.0, "fd": 1.2, "N": 1450, "targetHours": 2000 }))
+            .unwrap();
         let r = compute_calc(&inp).unwrap();
         close(r.values["C"].as_f64().unwrap(), 14.1, 1e-9);
         close(r.values["C0"].as_f64().unwrap(), 6.6, 1e-9);
@@ -1894,9 +1943,16 @@ mod tests {
         close(r.values["Pd"].as_f64().unwrap(), pd, 1e-9);
         let l10 = (14.1_f64 / pd).powi(3);
         close(r.values["L10"].as_f64().unwrap(), l10, 1e-6);
-        close(r.values["L10h"].as_f64().unwrap(), 1_000_000.0 / (60.0 * 1450.0) * l10, 1e-3);
-        assert!(r.values["L10h"].as_f64().unwrap() > 20000.0);
+        let l10h = 1_000_000.0 / (60.0 * 1450.0) * l10;
+        close(r.values["L10h"].as_f64().unwrap(), l10h, 1e-3);
+        close(l10h, 2331.0, 2.0);
+        assert!(r.values["L10h"].as_f64().unwrap() > 2000.0);
         assert_eq!(r.verdict, Verdict::Ok);
+        // The same bearing asked for the default 20000 h target falls short -> NG.
+        let long =
+            parse_calc_params(&json!({ "tab": "bearing", "bearing": "6204", "Fr": 2.0, "Fa": 0.0, "fd": 1.2, "N": 1450, "targetHours": 20000 }))
+                .unwrap();
+        assert_eq!(compute_calc(&long).unwrap().verdict, Verdict::Ng, "2331 h < 20000 h target");
         // Axial load: Fa/C0 = 1/6.6 = 0.1515 -> e≈0.328, Y≈1.35; Fa/Fr = 0.5 > e -> P = 0.56·1 + Y·1.
         let ax =
             compute_calc(&parse_calc_params(&json!({ "tab": "bearing", "bearing": "6204", "Fr": 1.0, "Fa": 1.0, "fd": 1.0, "N": 1450 })).unwrap())
@@ -1994,8 +2050,16 @@ mod tests {
         let fast = compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 200, "D2": 200, "C": 400, "N1": 3500 })).unwrap())
             .unwrap();
         assert_eq!(fast.verdict, Verdict::Ng);
-        // Belt too short for the pulleys is an error.
-        assert!(compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "L": 100 })).unwrap()).is_err());
+        // Belt too short for the pulleys is an error (L is solved on its own, not hidden by the default C).
+        let short = compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "L": 100 })).unwrap());
+        assert!(short.as_ref().is_err_and(|e| e.contains("너무 짧습니다")), "{short:?}");
+        // Above the half-circumference sum but below the solvable minimum L_min = π(D1+D2)/2 + √2·|D2−D1| = 612.7 mm.
+        let below_min = compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "L": 500 })).unwrap());
+        assert!(below_min.as_ref().is_err_and(|e| e.contains("최소 길이")), "{below_min:?}");
+        // A given C fixes L; a conflicting L is refused instead of showing unrelated geometry.
+        let conflict =
+            compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "C": 300, "L": 1000 })).unwrap());
+        assert!(conflict.as_ref().is_err_and(|e| e.contains("맞지 않습니다")), "{conflict:?}");
         assert!(compute_calc(&parse_calc_params(&json!({ "tab": "vbelt", "section": "Z", "D1": 100, "D2": 200, "C": 300 })).unwrap()).is_err());
     }
 
