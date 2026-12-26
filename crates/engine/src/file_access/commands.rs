@@ -472,6 +472,7 @@ pub const NO_FILES: &[&str] = &[
     "kspaper",
     "ksparts",
     "kstitle",
+    "ksai",
     "sheetmetal",
     "spring",
     "bomtable",

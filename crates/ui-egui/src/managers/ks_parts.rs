@@ -2089,12 +2089,14 @@ fn draw_preview(ui: &mut egui::Ui, st: &mut State, drawing: &KsDrawing, height: 
         let px = ((l.height as f32) * scale).clamp(7.0, 20.0);
         let font = egui::FontId::proportional(px);
         if l.rotation.abs() < 1e-6 {
-            painter.text(to_screen(l.at), egui::Align2::LEFT_BOTTOM, l.text.as_str(), font, text_color);
+            let anchor = if l.right { egui::Align2::RIGHT_BOTTOM } else { egui::Align2::LEFT_BOTTOM };
+            painter.text(to_screen(l.at), anchor, l.text.as_str(), font, text_color);
         } else {
             let w = ks_parts_text_width(&l.text, l.height);
             let dir = Vec2::new(l.rotation.cos(), l.rotation.sin());
             let up = Vec2::new(-l.rotation.sin(), l.rotation.cos());
-            let center = l.at + dir * (w / 2.0) + up * (l.height / 2.0);
+            let along = if l.right { -w / 2.0 } else { w / 2.0 };
+            let center = l.at + dir * along + up * (l.height / 2.0);
             let cs = to_screen(center);
             let galley = painter.layout_no_wrap(l.text.clone(), font, text_color);
             let sz = galley.size();
@@ -2212,6 +2214,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         super::ks_calc::close(&ctx);
         super::ks_detail::close(&ctx);
         super::ks_title::close(&ctx);
+        super::ks_ai::close(&ctx);
         if app.session.running.as_ref().is_some_and(|r| r.id != "ksparts") {
             app.session.cancel();
         }

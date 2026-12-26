@@ -1,0 +1,1631 @@
+//! CADCraft 내장 AI 도우미 팔레트 (`KSAI`, 별칭 `aichat`): right-dock panel that turns a request
+//! into a reviewable JSON action plan and runs the accepted plan through the engine's `ksai`
+//! command (one undo group per turn).
+//!
+//! Three connection modes sit behind one set of tabs:
+//! - `API` — an OpenAI-compatible Chat Completions endpoint (OpenRouter, Gemini, NVIDIA NIM, Groq,
+//!   Ollama or a custom endpoint). The API key stays in memory only: typed here for this session
+//!   or read from an environment variable (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`/`GOOGLE_API_KEY`,
+//!   `NVIDIA_API_KEY`/`NVIDIA_NIM_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`). It is never saved
+//!   to the drawing, settings or git.
+//! - `Local CLI` — runs a local AI CLI (`claude -p`, `codex exec`, …) with the prompt as the last
+//!   argument, 60 s timeout, clean message when the program is missing.
+//! - `MCP` — a copyable snippet to connect an external AI tool to this window through
+//!   `cadcraft --control 7979` and `cadcraft-cli mcp --connect 127.0.0.1:7979`.
+//!
+//! Replies arrive on a background thread through an `mpsc` channel, so the UI never blocks. A
+//! reply is parsed into a plan and shown as a **proposal** (label + command + compact parameters);
+//! nothing touches the drawing until the user presses `수락 (도면에 실행)`. The raw JSON plan can
+//! also be pasted by hand, so the panel is usable with no API key or CLI at all.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use egui::{Color32, RichText, Stroke, vec2};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{CadApp, set_temp, temp};
+use crate::theme::Tokens;
+
+static AI_GEN: AtomicU32 = AtomicU32::new(0);
+static OPEN_REQUEST: AtomicBool = AtomicBool::new(false);
+/// The reply channel of the one request in flight (a background thread sends once).
+static REPLY_RX: Mutex<Option<Receiver<Reply>>> = Mutex::new(None);
+
+const STATE_KEY: &str = "ks_ai_state";
+const PALETTE_WIDTH: f32 = 320.0;
+const PALETTE_MARGIN_X: i8 = 10;
+const ACTIVE_BLUE: Color32 = Color32::from_rgb(0x2f, 0x81, 0xf7);
+const OK_GREEN: Color32 = Color32::from_rgb(0x6a, 0xc7, 0x8a);
+const CLI_TIMEOUT_SECS: u64 = 60;
+const HISTORY_SHOWN: usize = 12;
+
+/// How the assistant reaches a language model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConnectionMode {
+    /// OpenAI-compatible Chat Completions endpoint.
+    #[default]
+    Api,
+    /// A local AI CLI such as `claude -p` or `codex exec`.
+    Cli,
+    /// External AI tools connect through `cadcraft-cli mcp`.
+    Mcp,
+}
+
+impl ConnectionMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            ConnectionMode::Api => "api",
+            ConnectionMode::Cli => "cli",
+            ConnectionMode::Mcp => "mcp",
+        }
+    }
+
+    /// The tab label (English source key; translated through `i18n`).
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnectionMode::Api => "API",
+            ConnectionMode::Cli => "Local CLI",
+            ConnectionMode::Mcp => "MCP",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cli" | "local" | "localcli" => ConnectionMode::Cli,
+            "mcp" => ConnectionMode::Mcp,
+            _ => ConnectionMode::Api,
+        }
+    }
+}
+
+/// One OpenAI-compatible preset: endpoint, default model and the environment variable(s) the key
+/// falls back to when the API key field is empty.
+pub struct ApiPreset {
+    pub key: &'static str,
+    /// Chip label (brand names stay verbatim; `Custom endpoint` is translated).
+    pub label: &'static str,
+    pub base_url: &'static str,
+    pub model: &'static str,
+    /// Environment variables checked in this order when no key is typed.
+    pub env: &'static [&'static str],
+    /// Whether the endpoint needs an API key (Ollama runs locally without one).
+    pub needs_key: bool,
+    pub hint: &'static str,
+}
+
+/// The connection presets shown as chips (OpenRouter, Gemini, NVIDIA NIM, Groq, Ollama, custom).
+pub const PRESETS: &[ApiPreset] = &[
+    ApiPreset {
+        key: "openrouter",
+        label: "OpenRouter",
+        base_url: "https://openrouter.ai/api/v1",
+        model: "openai/gpt-oss-20b:free",
+        env: &["OPENROUTER_API_KEY"],
+        needs_key: true,
+        hint: "OpenRouter free models change often; edit the model name if needed",
+    },
+    ApiPreset {
+        key: "gemini",
+        label: "Gemini",
+        base_url: "https://generativelanguage.googleapis.com/v1beta/openai",
+        model: "gemini-2.5-flash",
+        env: &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+        needs_key: true,
+        hint: "Google AI Studio free tier — OpenAI-compatible endpoint",
+    },
+    ApiPreset {
+        key: "nvidia",
+        label: "NVIDIA NIM",
+        base_url: "https://integrate.api.nvidia.com/v1",
+        model: "z-ai/glm-5.3-flash",
+        env: &["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
+        needs_key: true,
+        hint: "NVIDIA NIM free endpoints (no card); e.g. nvidia/nemotron-3.5-lightning-30b-a3b",
+    },
+    ApiPreset {
+        key: "groq",
+        label: "Groq",
+        base_url: "https://api.groq.com/openai/v1",
+        model: "llama-3.3-70b-versatile",
+        env: &["GROQ_API_KEY"],
+        needs_key: true,
+        hint: "Groq free tier — very fast",
+    },
+    ApiPreset {
+        key: "ollama",
+        label: "Ollama",
+        base_url: "http://localhost:11434/v1",
+        model: "qwen3:8b",
+        env: &[],
+        needs_key: false,
+        hint: "Runs on your PC with Ollama — no key",
+    },
+    ApiPreset {
+        key: "custom",
+        label: "Custom endpoint",
+        base_url: "https://api.openai.com/v1",
+        model: "gpt-4o-mini",
+        env: &["OPENAI_API_KEY"],
+        needs_key: true,
+        hint: "Any OpenAI-compatible endpoint you type in",
+    },
+];
+
+/// Quick prompt chips: `(label key, prompt text)`.
+const QUICK_CHIPS: [(&str, &str); 4] = [
+    (
+        "A3 frame + title block",
+        "A3 가로 도곽(kspaper)을 그리고 표제란을 채워 줘. 회사명은 경민테크(주), 작성자는 이해광, 투상법은 제3각법으로 해 줘.",
+    ),
+    ("Flange 3 circles", "바깥지름 200 mm 플랜지 원과 중심 원을 그리고, 지름 18 mm 볼트홀 3개를 120도 간격으로 PCD 160 mm 원 위에 그려 줘."),
+    ("M10 bolt front view", "M10 육각 볼트 정면도를 (0,0)에 ksparts로 그려 줘."),
+    (
+        "Fill title block",
+        "지금 도곽의 표제란을 회사명 경민테크(주), 품명 '플랜지 하우징', 도면번호 KM-2612-001, 척도 1:1, 작성자 이해광으로 채워 줘.",
+    ),
+];
+
+/// Instructions sent with every request so replies come back as a JSON action plan the engine's
+/// `ksai` guardrails accept.
+const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 도면 작성 도우미입니다.
+사용자의 요청을 CADCraft 엔진 명령의 JSON 실행 계획으로만 바꾸세요.
+
+응답 형식 — 설명은 짧게, 실행 계획은 ```json 펜스 안의 JSON 배열 하나로:
+[{"cmd":"명령id","params":{...},"label":"짧은 단계 설명"}]
+
+규칙:
+- 단위는 mm, 각도는 도(°)입니다. 도면 원점은 (0,0)이고 KS 도곽(kspaper)은 (0,0)에서 시작합니다.
+- 주로 쓰는 명령(param 이름 포함):
+  line{points:[[x,y],...]}, pline{vertices:[[x,y],...],closed?}, circle{center,radius},
+  arc{p1,p2,p3}, rectang{p1,p2}, polygon{sides,center,radius}, text{at,text,height},
+  mtext{at,text,height,width?}, dimlinear{p1,p2,at}, layer.new{name,color?}, layer.set{name,color?},
+  zoom.extents, kspaper{size:"a1|a2|a3|a4",scale,orientation:"landscape|portrait",title_block:false},
+  kstitle{company,drawingTitle,drawingNo,author,checked?,date?,revision?,material?,projection:"third|first",revisions?:[{rev,date,description,by}]},
+  ksparts{kind,size,at:[x,y]}, detailview{...}, kscalc{tab,...}, sheetmetal{...}, spring{...}
+- 새로 그리는 단계는 좌표를 직접 계산해 넣고, 기존 객체를 고치는 move/copy/rotate/scale은 확실한 handle이 있을 때만 쓰세요.
+- 파일 열기·저장·인쇄·내보내기·삭제·스크립트·셸 명령과 path/csv 같은 파일 파라미터는 절대 쓰지 마세요.
+- 몇 단계면 되는지 최소한으로 나누고, 도곽이 필요하면 kspaper 단계를 먼저 넣으세요.
+"#;
+
+/// The panel's remembered settings (no API key: that stays in memory for the session only).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct KsAiSettings {
+    /// `"api"`, `"cli"` or `"mcp"`.
+    pub mode: String,
+    /// Preset key (`"openrouter"`, `"gemini"`, `"nvidia"`, `"groq"`, `"ollama"`, `"custom"`).
+    pub preset: String,
+    pub base_url: String,
+    pub model: String,
+    pub cli_command: String,
+}
+
+impl Default for KsAiSettings {
+    fn default() -> Self {
+        let first = &PRESETS[0];
+        KsAiSettings {
+            mode: ConnectionMode::Api.key().into(),
+            preset: first.key.into(),
+            base_url: first.base_url.into(),
+            model: first.model.into(),
+            cli_command: "claude -p".into(),
+        }
+    }
+}
+
+fn preset_of(key: &str) -> &'static ApiPreset {
+    PRESETS.iter().find(|p| p.key.eq_ignore_ascii_case(key)).unwrap_or(&PRESETS[0])
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatRole {
+    User,
+    Assistant,
+    Note,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ChatEntry {
+    role: ChatRole,
+    text: String,
+}
+
+impl ChatEntry {
+    fn user(text: &str) -> Self {
+        ChatEntry { role: ChatRole::User, text: truncate_chars(text, 400) }
+    }
+    fn assistant(text: &str) -> Self {
+        ChatEntry { role: ChatRole::Assistant, text: truncate_chars(text, 600) }
+    }
+    fn note(text: &str) -> Self {
+        ChatEntry { role: ChatRole::Note, text: truncate_chars(text, 400) }
+    }
+}
+
+#[derive(Clone)]
+struct State {
+    generation: u32,
+    uid: Option<u64>,
+    open: bool,
+    mode: ConnectionMode,
+    preset: String,
+    base_url: String,
+    model: String,
+    /// Typed API key — memory only; never written to `UiState`, the drawing or git.
+    api_key: String,
+    cli_command: String,
+    prompt: String,
+    busy: bool,
+    proposal: Option<cadcraft_engine::cmd::ksai::AiPlan>,
+    manual_open: bool,
+    manual_json: String,
+    history: Vec<ChatEntry>,
+    status: Option<String>,
+    error: Option<String>,
+    copied: bool,
+}
+
+impl State {
+    fn new(generation: u32, uid: Option<u64>, settings: &KsAiSettings) -> Self {
+        let preset = preset_of(&settings.preset);
+        State {
+            generation,
+            uid,
+            open: false,
+            mode: ConnectionMode::parse(&settings.mode),
+            preset: preset.key.to_string(),
+            base_url: if settings.base_url.trim().is_empty() { preset.base_url.to_string() } else { settings.base_url.clone() },
+            model: if settings.model.trim().is_empty() { preset.model.to_string() } else { settings.model.clone() },
+            api_key: String::new(),
+            cli_command: if settings.cli_command.trim().is_empty() { "claude -p".into() } else { settings.cli_command.clone() },
+            prompt: String::new(),
+            busy: false,
+            proposal: None,
+            manual_open: false,
+            manual_json: String::new(),
+            history: Vec::new(),
+            status: None,
+            error: None,
+            copied: false,
+        }
+    }
+
+    fn settings(&self) -> KsAiSettings {
+        KsAiSettings {
+            mode: self.mode.key().to_string(),
+            preset: self.preset.clone(),
+            base_url: self.base_url.trim().to_string(),
+            model: self.model.trim().to_string(),
+            cli_command: self.cli_command.trim().to_string(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Reply {
+    ok: bool,
+    text: String,
+}
+
+struct ApiRequest {
+    endpoint: String,
+    model: String,
+    api_key: String,
+    system: String,
+    user: String,
+    /// The interface language for worker-thread messages (thread-locals start at English).
+    language: &'static str,
+}
+
+struct CliRequest {
+    command: String,
+    system: String,
+    user: String,
+    language: &'static str,
+}
+
+impl Request {
+    fn language(&self) -> &'static str {
+        match self {
+            Request::Api(r) => r.language,
+            Request::Cli(c) => c.language,
+        }
+    }
+}
+
+enum Request {
+    Api(ApiRequest),
+    Cli(CliRequest),
+}
+
+/// Whether the AI assistant palette is open.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    temp::<State>(ctx, STATE_KEY).is_some_and(|s| s.open)
+}
+
+pub(crate) fn open(_app: &mut CadApp) {
+    OPEN_REQUEST.store(true, Ordering::Relaxed);
+}
+
+/// Close the AI assistant palette if it is open (and drop any reply still on its way).
+pub(crate) fn close(ctx: &egui::Context) {
+    if let Some(mut st) = temp::<State>(ctx, STATE_KEY)
+        && st.open
+    {
+        st.open = false;
+        st.busy = false;
+        set_temp(ctx, STATE_KEY, st);
+        cancel_pending();
+    }
+}
+
+fn cancel_pending() {
+    if let Ok(mut slot) = REPLY_RX.lock() {
+        *slot = None;
+    }
+}
+
+fn drawing_uid(app: &CadApp) -> Option<u64> {
+    app.session.state().ok().map(|s| s.uid)
+}
+
+/// The Chat Completions URL for a base URL (a trailing `/chat/completions` is kept as given).
+pub(crate) fn chat_endpoint(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    if b.ends_with("/chat/completions") { b.to_string() } else { format!("{b}/chat/completions") }
+}
+
+/// Resolve the API key: a typed key wins; otherwise the preset's environment variables in order.
+/// Returns the key and where it came from (`"typed"` or the variable name).
+fn resolve_api_key_with(preset: &ApiPreset, typed: &str, env: &dyn Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let t = typed.trim();
+    if !t.is_empty() {
+        return Some((t.to_string(), "typed".to_string()));
+    }
+    for name in preset.env {
+        if let Some(v) = env(name) {
+            let v = v.trim().to_string();
+            if !v.is_empty() {
+                return Some((v, (*name).to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn env_lookup(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The status line under the API key field: which key source is in use, or that one is missing.
+fn key_status(preset: &ApiPreset, typed: &str, env: &dyn Fn(&str) -> Option<String>) -> (String, bool) {
+    if !typed.trim().is_empty() {
+        return (crate::i18n::t("API key entered (used for this session only)").to_string(), true);
+    }
+    if let Some((_, source)) = resolve_api_key_with(preset, typed, env) {
+        return (crate::tf!("Using environment variable {name}", name = source), true);
+    }
+    if !preset.needs_key {
+        return (crate::i18n::t("Local execution — no API key needed").to_string(), true);
+    }
+    let names = preset.env.join(" / ");
+    (crate::tf!("API key missing — set {names} or type it above", names = names), false)
+}
+
+/// First line(s) of a reply body as an error detail, whitespace collapsed.
+fn excerpt(text: &str, max_chars: usize) -> String {
+    let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    truncate_chars(&clean, max_chars)
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut s: String = text.chars().take(max_chars).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Error message inside an API error body (`error.message`, `error` or `message`), else the body.
+fn error_detail(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(m) = v.get("error").and_then(|e| e.get("message")).and_then(Value::as_str) {
+            return excerpt(m, 300);
+        }
+        if let Some(m) = v.get("error").and_then(Value::as_str) {
+            return excerpt(m, 300);
+        }
+        if let Some(m) = v.get("message").and_then(Value::as_str) {
+            return excerpt(m, 300);
+        }
+    }
+    excerpt(body, 300)
+}
+
+/// The assistant text of a Chat Completions reply: `choices[0].message.content`, either a string
+/// or an array of `{type:"text", text}` parts.
+fn extract_reply_text(body: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let content = v.get("choices")?.get(0)?.get("message")?.get("content")?;
+    if let Some(s) = content.as_str() {
+        return Some(s.to_string());
+    }
+    let parts: Vec<&str> = content.as_array()?.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
+    (!parts.is_empty()).then(|| parts.join(""))
+}
+
+/// The Chat Completions request body.
+fn chat_request_body(model: &str, system: &str, user: &str) -> String {
+    json!({
+        "model": model,
+        "messages": [
+            { "role": "system", "content": system },
+            { "role": "user", "content": user },
+        ],
+        "stream": false,
+        "temperature": 0.2,
+    })
+    .to_string()
+}
+
+/// `program args…` split on whitespace (quotes around an argument are stripped).
+fn split_command_line(command: &str) -> (String, Vec<String>) {
+    let parts: Vec<String> =
+        command.split_whitespace().map(|a| a.trim_matches('"').trim_matches('\'').to_string()).filter(|a| !a.is_empty()).collect();
+    let mut it = parts.into_iter();
+    let program = it.next().unwrap_or_default();
+    (program, it.collect())
+}
+
+/// The copyable MCP connection snippet.
+fn mcp_snippet() -> &'static str {
+    "# 1) Start CADCraft with the control port\ncadcraft --control 7979\n\n# 2) In your AI tool's MCP (stdio) settings\ncadcraft-cli mcp --connect 127.0.0.1:7979\n\n# 3) Plain mcp finds the open window itself\ncadcraft-cli mcp"
+}
+
+fn compact_params(params: &Value, max_chars: usize) -> String {
+    truncate_chars(&params.to_string(), max_chars)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_api_request(r: &ApiRequest) -> Reply {
+    use std::time::Duration;
+    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build();
+    let agent: ureq::Agent = config.into();
+    let body = chat_request_body(&r.model, &r.system, &r.user);
+    let mut req = agent.post(r.endpoint.as_str()).header("Content-Type", "application/json");
+    let key = r.api_key.trim();
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    match req.send(body) {
+        Ok(mut res) => {
+            let status = res.status().as_u16();
+            let text = res.body_mut().read_to_string().unwrap_or_default();
+            if !(200..300).contains(&status) {
+                return Reply { ok: false, text: format!("{} HTTP {status}: {}", crate::i18n::t("API error"), error_detail(&text)) };
+            }
+            match extract_reply_text(&text) {
+                Some(t) if !t.trim().is_empty() => Reply { ok: true, text: t },
+                _ => Reply { ok: false, text: format!("{}: {}", crate::i18n::t("No message content in the API reply"), excerpt(&text, 240)) },
+            }
+        }
+        Err(e) => Reply { ok: false, text: format!("{}: {e}", crate::i18n::t("API request failed")) },
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_cli_request(c: &CliRequest) -> Reply {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let (prog, args) = split_command_line(&c.command);
+    if prog.is_empty() {
+        return Reply { ok: false, text: crate::i18n::t("Enter a CLI command (e.g. claude -p)").into() };
+    }
+    let full_prompt = format!("{}\n\n---\n사용자 요청: {}", c.system, c.user);
+    let mut cmd = Command::new(&prog);
+    cmd.args(&args).arg(&full_prompt).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(ch) => ch,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Reply {
+                ok: false,
+                text: crate::tf!("Local CLI not found: {program} — check it is installed (e.g. claude -p, codex exec)", program = prog),
+            };
+        }
+        Err(e) => return Reply { ok: false, text: format!("{} (`{prog}`): {e}", crate::i18n::t("CLI failed to start")) },
+    };
+    let deadline = Instant::now() + Duration::from_secs(CLI_TIMEOUT_SECS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Reply { ok: false, text: format!("{}: {e}", crate::i18n::t("CLI wait failed")) },
+        }
+    };
+    let Some(_status) = status else {
+        return Reply { ok: false, text: crate::tf!("The local CLI did not finish within {secs} s and was stopped", secs = CLI_TIMEOUT_SECS) };
+    };
+    let Ok(out) = child.wait_with_output() else {
+        return Reply { ok: false, text: crate::i18n::t("CLI output could not be read").into() };
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() {
+        return Reply { ok: false, text: format!("{} ({}): {}", crate::i18n::t("The CLI exited with an error"), out.status, excerpt(&stderr, 400)) };
+    }
+    if stdout.is_empty() {
+        return Reply { ok: false, text: format!("{} {}", crate::i18n::t("The CLI printed nothing."), excerpt(&stderr, 300)) };
+    }
+    Reply { ok: true, text: stdout }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_request(request: Request) {
+    let (tx, rx) = channel::<Reply>();
+    if let Ok(mut slot) = REPLY_RX.lock() {
+        *slot = Some(rx);
+    }
+    let language = request.language();
+    std::thread::spawn(move || {
+        let reply = crate::i18n::with_language(language, || match request {
+            Request::Api(r) => run_api_request(&r),
+            Request::Cli(c) => run_cli_request(&c),
+        });
+        let _ = tx.send(reply);
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_request(_request: Request) {
+    let (tx, rx) = channel::<Reply>();
+    let _ = tx.send(Reply { ok: false, text: "The web build cannot call an API or a local CLI; paste a JSON plan manually instead.".to_string() });
+    if let Ok(mut slot) = REPLY_RX.lock() {
+        *slot = Some(rx);
+    }
+}
+
+fn begin_request(st: &mut State, prompt: String, request: Request) {
+    st.history.push(ChatEntry::user(&prompt));
+    st.proposal = None;
+    st.prompt.clear();
+    st.busy = true;
+    spawn_request(request);
+}
+
+/// Send the prompt through the current connection mode. Validation errors land in `st.error`
+/// without touching the network or the drawing.
+fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>) {
+    st.error = None;
+    st.status = None;
+    if st.busy {
+        return;
+    }
+    let prompt = st.prompt.trim().to_string();
+    if prompt.is_empty() {
+        st.error = Some(crate::i18n::t("Enter a request first").to_string());
+        return;
+    }
+    match st.mode {
+        ConnectionMode::Mcp => {
+            st.status = Some(crate::i18n::t("MCP mode connects external tools; no request is sent from here").to_string());
+        }
+        ConnectionMode::Api => {
+            let base = st.base_url.trim().to_string();
+            let model = st.model.trim().to_string();
+            if base.is_empty() {
+                st.error = Some(crate::i18n::t("Enter a Base URL").to_string());
+                return;
+            }
+            if model.is_empty() {
+                st.error = Some(crate::i18n::t("Enter a model name").to_string());
+                return;
+            }
+            let preset = preset_of(&st.preset);
+            let resolved = resolve_api_key_with(preset, &st.api_key, env);
+            if preset.needs_key && resolved.is_none() {
+                let names = preset.env.join(" / ");
+                st.error = Some(crate::tf!("API key missing. Type it in API Key or set an environment variable ({names}).", names = names));
+                return;
+            }
+            let api_key = resolved.map(|(k, _)| k).unwrap_or_default();
+            let request = Request::Api(ApiRequest {
+                endpoint: chat_endpoint(&base),
+                model,
+                api_key,
+                system: SYSTEM_PROMPT.to_string(),
+                user: prompt.clone(),
+                language,
+            });
+            begin_request(st, prompt, request);
+        }
+        ConnectionMode::Cli => {
+            let command = st.cli_command.trim().to_string();
+            if command.is_empty() {
+                st.error = Some(crate::i18n::t("Enter a CLI command (e.g. claude -p)").to_string());
+                return;
+            }
+            let request = Request::Cli(CliRequest { command, system: SYSTEM_PROMPT.to_string(), user: prompt.clone(), language });
+            begin_request(st, prompt, request);
+        }
+    }
+}
+
+fn submit(st: &mut State, language: &'static str) {
+    submit_with_env(st, language, &env_lookup);
+}
+
+/// A reply arrived: store it in the history and turn it into a proposal (never auto-run).
+fn handle_reply(st: &mut State, reply: Reply) {
+    st.busy = false;
+    if !reply.ok {
+        st.error = Some(reply.text.clone());
+        st.status = None;
+        st.history.push(ChatEntry::note(&format!("{}: {}", crate::i18n::t("Error"), reply.text)));
+        return;
+    }
+    st.history.push(ChatEntry::assistant(&reply.text));
+    match cadcraft_engine::cmd::ksai::parse_plan_text(&reply.text) {
+        Ok(plan) => {
+            st.proposal = Some(plan);
+            st.error = None;
+            st.status = Some(crate::i18n::t("Plan ready — review the preview and accept or reject").to_string());
+        }
+        Err(e) => {
+            st.proposal = None;
+            st.error = Some(e);
+            st.status = None;
+        }
+    }
+}
+
+/// Take the next reply from the background thread, if any. Never blocks.
+fn poll_reply(ctx: &egui::Context, st: &mut State) {
+    let outcome = {
+        let Ok(guard) = REPLY_RX.lock() else { return };
+        match guard.as_ref() {
+            None => return,
+            Some(rx) => rx.try_recv(),
+        }
+    };
+    match outcome {
+        Ok(reply) => {
+            cancel_pending();
+            handle_reply(st, reply);
+            ctx.request_repaint();
+        }
+        Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        Err(TryRecvError::Disconnected) => {
+            cancel_pending();
+            st.busy = false;
+            st.error = Some(crate::i18n::t("The request ended without a reply").to_string());
+        }
+    }
+}
+
+/// Accept: run the reviewed plan through `ksai` (one undo group). On failure the engine has rolled
+/// the whole turn back; the plan goes to the manual JSON box so it can be edited and retried.
+fn accept_proposal(app: &mut CadApp, st: &mut State) {
+    let Some(plan) = st.proposal.clone() else { return };
+    let steps: Vec<Value> = plan.steps.iter().map(cadcraft_engine::cmd::ksai::AiStep::to_json).collect();
+    match app.run("ksai", json!({ "steps": steps })) {
+        Ok(v) => {
+            let msg = v.get("message").and_then(Value::as_str).unwrap_or("").to_string();
+            st.status = Some(msg.clone());
+            st.error = None;
+            st.history.push(ChatEntry::note(&msg));
+            st.proposal = None;
+        }
+        Err(e) => {
+            st.error = Some(e);
+            st.status = None;
+            let json = plan.to_json();
+            st.manual_json = serde_json::to_string_pretty(&json).unwrap_or_else(|_| json.to_string());
+            st.manual_open = true;
+            st.proposal = None;
+        }
+    }
+}
+
+/// The AI assistant palette, drawn from `CadApp::draw` on the right edge when open.
+pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let want = OPEN_REQUEST.swap(false, Ordering::Relaxed);
+    if want && app.session.doc().is_ok() {
+        super::ks_parts::close(&ctx);
+        super::ks_calc::close(&ctx);
+        super::ks_detail::close(&ctx);
+        super::ks_title::close(&ctx);
+        let uid = drawing_uid(app);
+        let generation = AI_GEN.load(Ordering::Relaxed);
+        let existing = temp::<State>(&ctx, STATE_KEY).filter(|s| s.generation == generation && s.uid == uid);
+        match existing {
+            Some(mut st) => {
+                st.open = true;
+                st.error = None;
+                set_temp(&ctx, STATE_KEY, st);
+            }
+            None => {
+                // A reply still on its way belongs to the earlier drawing (or a closed panel).
+                cancel_pending();
+                AI_GEN.fetch_add(1, Ordering::Relaxed);
+                let mut st = State::new(AI_GEN.load(Ordering::Relaxed), uid, &app.ui.ks_ai);
+                st.open = true;
+                set_temp(&ctx, STATE_KEY, st);
+            }
+        }
+    }
+    let uid = drawing_uid(app);
+    let generation = AI_GEN.load(Ordering::Relaxed);
+    let Some(mut st) = temp::<State>(&ctx, STATE_KEY).filter(|s| s.generation == generation && s.uid == uid && s.open) else {
+        // The drawing changed under an open panel: drop any reply meant for the old drawing.
+        if temp::<State>(&ctx, STATE_KEY).is_some_and(|s| s.generation != generation || s.uid != uid) {
+            cancel_pending();
+        }
+        return;
+    };
+    if app.session.doc().is_err() {
+        st.open = false;
+        set_temp(&ctx, STATE_KEY, st);
+        return;
+    }
+
+    poll_reply(&ctx, &mut st);
+
+    let t = Tokens::get();
+    let mut close_clicked = false;
+    let mut send_clicked = false;
+    let mut mode_clicked: Option<ConnectionMode> = None;
+    let mut preset_clicked: Option<usize> = None;
+    let mut chip_clicked: Option<usize> = None;
+    let mut accept_clicked = false;
+    let mut reject_clicked = false;
+    let mut preview_clicked = false;
+    let mut clear_clicked = false;
+    let mut copy_clicked = false;
+
+    egui::Panel::right("cc_ks_ai")
+        .exact_size(PALETTE_WIDTH)
+        .resizable(false)
+        .frame(egui::Frame::NONE.fill(t.panel).inner_margin(egui::Margin::symmetric(PALETTE_MARGIN_X, 8)))
+        .show(ui, |ui| {
+            let inner_w = (PALETTE_WIDTH - 2.0 * f32::from(PALETTE_MARGIN_X)).max(120.0);
+            let min = ui.cursor().min;
+            ui.expand_to_include_rect(egui::Rect::from_min_size(min, vec2(inner_w, 0.0)));
+            ui.set_width_range(inner_w..=inner_w);
+
+            // Header.
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(crate::i18n::t("AI Drawing Assistant")).strong().color(t.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let resp = ui.small_button("×").on_hover_text(crate::i18n::t("Close"));
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), crate::i18n::t("Close")));
+                    if resp.clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+            ui.separator();
+
+            // Connection mode tabs.
+            ui.label(RichText::new(crate::i18n::t("Connection")).weak());
+            ui.horizontal(|ui| {
+                for mode in [ConnectionMode::Api, ConnectionMode::Cli, ConnectionMode::Mcp] {
+                    let active = st.mode == mode;
+                    let text = RichText::new(crate::i18n::t(mode.label())).color(if active { Color32::WHITE } else { t.text });
+                    let button =
+                        egui::Button::new(text).fill(if active { ACTIVE_BLUE } else { t.control }).stroke(Stroke::NONE).min_size(vec2(0.0, 24.0));
+                    if ui.add(button).clicked() && !active {
+                        mode_clicked = Some(mode);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            match st.mode {
+                ConnectionMode::Api => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                        for (i, p) in PRESETS.iter().enumerate() {
+                            let active = st.preset == p.key;
+                            let text = RichText::new(crate::i18n::t(p.label)).color(if active { Color32::WHITE } else { t.text });
+                            let button = egui::Button::new(text)
+                                .fill(if active { ACTIVE_BLUE } else { t.control })
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(0.0, 22.0));
+                            if ui.add(button).on_hover_text(crate::i18n::t(p.hint)).clicked() && !active {
+                                preset_clicked = Some(i);
+                            }
+                        }
+                    });
+                    let preset = preset_of(&st.preset);
+                    ui.label(RichText::new(crate::i18n::t(preset.hint)).small().weak());
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(crate::i18n::t("Base URL")).weak());
+                    ui.add(egui::TextEdit::singleline(&mut st.base_url).desired_width(inner_w).hint_text(preset.base_url));
+                    ui.label(RichText::new(crate::i18n::t("Model name")).weak());
+                    ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(inner_w).hint_text(preset.model));
+                    ui.label(RichText::new(crate::i18n::t("API Key")).weak());
+                    let key_hint = preset.env.first().copied().unwrap_or("");
+                    ui.add(egui::TextEdit::singleline(&mut st.api_key).desired_width(inner_w).password(true).hint_text(key_hint));
+                    let (status, ok) = key_status(preset, &st.api_key, &env_lookup);
+                    ui.label(RichText::new(status).small().color(if ok { OK_GREEN } else { t.warn }));
+                    ui.label(RichText::new(crate::i18n::t("API key is not saved to the drawing or settings")).small().weak());
+                }
+                ConnectionMode::Cli => {
+                    ui.label(RichText::new(crate::i18n::t("CLI command")).weak());
+                    ui.add(
+                        egui::TextEdit::singleline(&mut st.cli_command)
+                            .desired_width(inner_w)
+                            .hint_text(crate::i18n::t("e.g. claude -p or codex exec (60 s timeout)")),
+                    );
+                    ui.label(
+                        RichText::new(crate::i18n::t("The prompt is passed as the last argument; stdout should contain the JSON plan"))
+                            .small()
+                            .weak(),
+                    );
+                }
+                ConnectionMode::Mcp => {
+                    ui.label(RichText::new(crate::i18n::t("MCP setup")).weak());
+                    ui.label(RichText::new(crate::i18n::t("Add this to an external AI tool's MCP settings to control this window")).small().weak());
+                    ui.add_space(2.0);
+                    egui::Frame::NONE.fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(
+                        ui,
+                        |ui| {
+                            ui.add(egui::Label::new(RichText::new(mcp_snippet()).monospace().small().color(t.text)).selectable(true));
+                        },
+                    );
+                    ui.add_space(2.0);
+                    let copy_label = if st.copied { crate::i18n::t("Copied") } else { crate::i18n::t("Copy") };
+                    if ui.button(copy_label).clicked() {
+                        copy_clicked = true;
+                    }
+                }
+            }
+
+            // Prompt box, quick chips and send button (API and local CLI modes).
+            if st.mode != ConnectionMode::Mcp {
+                ui.add_space(4.0);
+                ui.label(RichText::new(crate::i18n::t("Request")).weak());
+                ui.add(
+                    egui::TextEdit::multiline(&mut st.prompt)
+                        .desired_width(inner_w)
+                        .desired_rows(3)
+                        .hint_text(crate::i18n::t("e.g. Draw an A3 sheet with a title block and three flange circles")),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                    for (i, (label, _)) in QUICK_CHIPS.iter().enumerate() {
+                        let button = egui::Button::new(RichText::new(crate::i18n::t(label)).small()).min_size(vec2(0.0, 22.0));
+                        if ui.add(button).clicked() {
+                            chip_clicked = Some(i);
+                        }
+                    }
+                });
+                ui.add_space(3.0);
+                let send_label = if st.busy { crate::i18n::t("Waiting for the reply...") } else { crate::i18n::t("Send request") };
+                let send = egui::Button::new(RichText::new(send_label).strong().color(Color32::WHITE))
+                    .fill(ACTIVE_BLUE)
+                    .stroke(Stroke::NONE)
+                    .min_size(vec2(inner_w, 30.0));
+                if ui.add_enabled(!st.busy, send).clicked() {
+                    send_clicked = true;
+                }
+                if st.busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(crate::i18n::t("Waiting for the reply...")).small().weak());
+                    });
+                }
+            }
+
+            if let Some(status) = &st.status {
+                ui.label(RichText::new(status.as_str()).small().color(OK_GREEN));
+            }
+            if let Some(err) = &st.error {
+                ui.label(RichText::new(err.as_str()).small().color(t.warn));
+            }
+
+            // Proposal review: nothing is applied until the user accepts.
+            if let Some(plan) = &st.proposal {
+                ui.add_space(4.0);
+                ui.separator();
+                ui.label(RichText::new(crate::i18n::t("Proposal — not applied yet")).strong().color(t.text));
+                ui.label(
+                    RichText::new(crate::i18n::t("Accepting runs every step as one undo group: one Ctrl+Z reverts the whole turn.")).small().weak(),
+                );
+                egui::Frame::NONE.fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(
+                    ui,
+                    |ui| {
+                        for (i, step) in plan.steps.iter().enumerate() {
+                            ui.add(
+                                egui::Label::new(RichText::new(format!("{}. {}", i + 1, step.label)).strong().small().color(t.text))
+                                    .selectable(false),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{} {}", step.cmd, compact_params(&step.params, 150))).monospace().small().color(t.text),
+                                )
+                                .selectable(false),
+                            );
+                            ui.add_space(2.0);
+                        }
+                    },
+                );
+                let gap = ui.spacing().item_spacing.x;
+                let button_w = ((inner_w - gap) / 2.0).max(60.0);
+                ui.horizontal(|ui| {
+                    let reject = egui::Button::new(RichText::new(crate::i18n::t("Reject (cancel)")).small()).min_size(vec2(button_w, 30.0));
+                    if ui.add(reject).clicked() {
+                        reject_clicked = true;
+                    }
+                    let accept = egui::Button::new(RichText::new(crate::i18n::t("Accept (run on drawing)")).strong().color(Color32::WHITE))
+                        .fill(ACTIVE_BLUE)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(button_w, 30.0));
+                    if ui.add(accept).clicked() {
+                        accept_clicked = true;
+                    }
+                });
+            }
+
+            // Manual JSON plan: usable with no API key or CLI at all.
+            ui.add_space(4.0);
+            ui.separator();
+            let manual_text =
+                RichText::new(crate::i18n::t("Paste JSON plan manually")).strong().color(if st.manual_open { Color32::WHITE } else { t.text });
+            let manual = egui::Button::new(manual_text)
+                .fill(if st.manual_open { ACTIVE_BLUE } else { t.control })
+                .stroke(Stroke::NONE)
+                .min_size(vec2(inner_w, 24.0));
+            if ui.add(manual).clicked() {
+                st.manual_open = !st.manual_open;
+            }
+            if st.manual_open {
+                ui.label(RichText::new(crate::i18n::t("Try it without an API key: paste a JSON plan and preview it first")).small().weak());
+                ui.add(
+                    egui::TextEdit::multiline(&mut st.manual_json)
+                        .desired_width(inner_w)
+                        .desired_rows(4)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text("[{\"cmd\":\"line\",\"params\":{\"points\":[[0,0],[100,0]]},\"label\":\"top edge\"}]"),
+                );
+                if ui.button(crate::i18n::t("Preview plan")).clicked() {
+                    preview_clicked = true;
+                }
+            }
+
+            // Conversation history (current session only).
+            ui.add_space(4.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Conversation")).strong().color(t.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button(crate::i18n::t("Clear chat")).clicked() {
+                        clear_clicked = true;
+                    }
+                });
+            });
+            if st.history.is_empty() {
+                ui.label(RichText::new(crate::i18n::t("No messages yet")).small().weak());
+            } else {
+                let start = st.history.len().saturating_sub(HISTORY_SHOWN);
+                egui::ScrollArea::vertical().id_salt("ks_ai_history").max_height(160.0).show(ui, |ui| {
+                    for entry in &st.history[start..] {
+                        let who = match entry.role {
+                            ChatRole::User => crate::i18n::t("You"),
+                            ChatRole::Assistant => "AI",
+                            ChatRole::Note => crate::i18n::t("Note"),
+                        };
+                        let color = if entry.role == ChatRole::Note { t.warn } else { t.text };
+                        ui.add(egui::Label::new(RichText::new(format!("{who}: {}", entry.text)).small().color(color)).selectable(false));
+                    }
+                });
+            }
+        });
+
+    // Apply the actions collected during the frame.
+    if let Some(mode) = mode_clicked {
+        st.mode = mode;
+        st.error = None;
+        st.status = None;
+    }
+    if let Some(i) = preset_clicked
+        && let Some(p) = PRESETS.get(i)
+    {
+        st.preset = p.key.to_string();
+        st.base_url = p.base_url.to_string();
+        st.model = p.model.to_string();
+        st.error = None;
+    }
+    if let Some(i) = chip_clicked
+        && let Some((_, text)) = QUICK_CHIPS.get(i)
+    {
+        st.prompt = (*text).to_string();
+    }
+    if copy_clicked {
+        ctx.copy_text(mcp_snippet().to_string());
+        st.copied = true;
+    }
+    if clear_clicked {
+        st.history.clear();
+        st.proposal = None;
+        st.status = None;
+        st.error = None;
+        st.copied = false;
+    }
+    if preview_clicked {
+        match cadcraft_engine::cmd::ksai::parse_plan_text(&st.manual_json) {
+            Ok(plan) => {
+                st.proposal = Some(plan);
+                st.error = None;
+                st.status = Some(crate::i18n::t("Plan ready — review the preview and accept or reject").to_string());
+            }
+            Err(e) => {
+                st.proposal = None;
+                st.error = Some(e);
+                st.status = None;
+            }
+        }
+    }
+    if send_clicked {
+        submit(&mut st, app.language());
+    }
+    if reject_clicked {
+        st.proposal = None;
+        st.error = None;
+        let msg = crate::i18n::t("Plan rejected — the drawing did not change").to_string();
+        st.status = Some(msg.clone());
+        st.history.push(ChatEntry::note(&msg));
+    }
+    if accept_clicked {
+        accept_proposal(app, &mut st);
+    }
+    if close_clicked {
+        st.open = false;
+        st.busy = false;
+        cancel_pending();
+    }
+    // Remember the connection settings (never the API key).
+    if st.open {
+        app.ui.ks_ai = st.settings();
+    }
+    set_temp(&ctx, STATE_KEY, st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Share the palette tests' lock: the reply channel, open flag and interface language are global.
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::managers::ks_parts::tests::lock()
+    }
+
+    fn app() -> CadApp {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("new", &json!({})).unwrap();
+        app
+    }
+
+    fn entity_count(app: &CadApp) -> usize {
+        app.session.doc().unwrap().model.iter().count()
+    }
+
+    fn send_test_reply(text: &str) {
+        let (tx, rx) = channel::<Reply>();
+        if let Ok(mut slot) = REPLY_RX.lock() {
+            *slot = Some(rx);
+        }
+        let _ = tx.send(Reply { ok: true, text: text.to_string() });
+    }
+
+    #[test]
+    fn presets_cover_the_requested_providers_and_their_env_fallbacks() {
+        let keys: Vec<&str> = PRESETS.iter().map(|p| p.key).collect();
+        assert_eq!(keys, ["openrouter", "gemini", "nvidia", "groq", "ollama", "custom"]);
+        // Grok (xAI) was dropped on request: no xAI preset or env var remains.
+        for p in PRESETS {
+            assert!(
+                !p.key.contains("grok") && !p.base_url.contains("x.ai") && !p.env.iter().any(|e| e.contains("XAI")),
+                "{} is a Grok preset",
+                p.key
+            );
+        }
+        let nvidia = preset_of("nvidia");
+        assert_eq!(nvidia.label, "NVIDIA NIM");
+        assert_eq!(nvidia.base_url, "https://integrate.api.nvidia.com/v1");
+        assert_eq!(nvidia.model, "z-ai/glm-5.3-flash");
+        assert_eq!(nvidia.env, &["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"]);
+        let groq = preset_of("groq");
+        assert_eq!(groq.base_url, "https://api.groq.com/openai/v1");
+        assert_eq!(groq.model, "llama-3.3-70b-versatile");
+        assert_eq!(groq.env, &["GROQ_API_KEY"]);
+        let gemini = preset_of("gemini");
+        assert_eq!(gemini.base_url, "https://generativelanguage.googleapis.com/v1beta/openai");
+        assert_eq!(gemini.env, &["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+        let openrouter = preset_of("openrouter");
+        assert_eq!(openrouter.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(openrouter.env, &["OPENROUTER_API_KEY"]);
+        let ollama = preset_of("ollama");
+        assert_eq!(ollama.base_url, "http://localhost:11434/v1");
+        assert!(!ollama.needs_key && ollama.env.is_empty());
+        let custom = preset_of("custom");
+        assert_eq!(custom.base_url, "https://api.openai.com/v1");
+        assert_eq!(custom.env, &["OPENAI_API_KEY"]);
+        // The default settings start on the first preset and a local CLI command.
+        let d = KsAiSettings::default();
+        assert_eq!((d.mode.as_str(), d.preset.as_str()), ("api", "openrouter"));
+        assert_eq!(d.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(d.cli_command, "claude -p");
+    }
+
+    #[test]
+    fn api_key_resolution_prefers_the_typed_key_then_env_vars_in_order() {
+        let nvidia = preset_of("nvidia");
+        let both = |name: &str| match name {
+            "NVIDIA_API_KEY" => Some("nv-primary".to_string()),
+            "NVIDIA_NIM_API_KEY" => Some("nv-alt".to_string()),
+            _ => None,
+        };
+        let (key, source) = resolve_api_key_with(nvidia, "", &both).unwrap();
+        assert_eq!((key.as_str(), source.as_str()), ("nv-primary", "NVIDIA_API_KEY"));
+        let only_alt = |name: &str| (name == "NVIDIA_NIM_API_KEY").then(|| "nv-alt".to_string());
+        let (key, source) = resolve_api_key_with(nvidia, "", &only_alt).unwrap();
+        assert_eq!((key.as_str(), source.as_str()), ("nv-alt", "NVIDIA_NIM_API_KEY"));
+        let (key, source) = resolve_api_key_with(nvidia, "  sk-typed  ", &both).unwrap();
+        assert_eq!((key.as_str(), source.as_str()), ("sk-typed", "typed"), "a typed key wins over env");
+        let blank = |_: &str| Some("   ".to_string());
+        assert!(resolve_api_key_with(nvidia, "", &blank).is_none(), "blank env values are ignored");
+        assert!(resolve_api_key_with(nvidia, "", &|_| None).is_none());
+        // Ollama needs no key.
+        assert!(resolve_api_key_with(preset_of("ollama"), "", &|_| None).is_none());
+        crate::i18n::with_language("ko", || {
+            let (status, ok) = key_status(preset_of("ollama"), "", &|_| None);
+            assert!(ok && status.contains("로컬 실행"), "{status}");
+        });
+    }
+
+    #[test]
+    fn key_status_reports_missing_keys_with_the_env_var_name() {
+        let _g = lock();
+        crate::i18n::with_language("ko", || {
+            let (status, ok) = key_status(preset_of("groq"), "", &|_| None);
+            assert!(!ok);
+            assert!(status.contains("GROQ_API_KEY"), "{status}");
+            let (status, ok) = key_status(preset_of("nvidia"), "", &|n| (n == "NVIDIA_NIM_API_KEY").then(|| "k".to_string()));
+            assert!(ok);
+            assert!(status.contains("NVIDIA_NIM_API_KEY"), "{status}");
+            let (status, ok) = key_status(preset_of("gemini"), "typed", &|_| None);
+            assert!(ok);
+            assert!(status.contains("세션"), "{status}");
+        });
+    }
+
+    #[test]
+    fn chat_endpoint_and_reply_extraction_handle_openai_compatible_shapes() {
+        assert_eq!(chat_endpoint("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/chat/completions");
+        assert_eq!(chat_endpoint("https://openrouter.ai/api/v1/"), "https://openrouter.ai/api/v1/chat/completions");
+        assert_eq!(chat_endpoint("http://localhost:11434/v1/chat/completions"), "http://localhost:11434/v1/chat/completions");
+        let body = r#"{"choices":[{"message":{"role":"assistant","content":"```json\n[{\"cmd\":\"line\"}]\n```"}}]}"#;
+        assert_eq!(extract_reply_text(body).unwrap(), "```json\n[{\"cmd\":\"line\"}]\n```");
+        let parts = r#"{"choices":[{"message":{"content":[{"type":"text","text":"ab"},{"type":"text","text":"cd"}]}}]}"#;
+        assert_eq!(extract_reply_text(parts).unwrap(), "abcd");
+        assert!(extract_reply_text("{}").is_none());
+        assert_eq!(error_detail(r#"{"error":{"message":"invalid api key"}}"#), "invalid api key");
+        // The request body carries the model and both messages, without any extra fields.
+        let req: Value = serde_json::from_str(&chat_request_body("m1", "sys", "usr")).unwrap();
+        assert_eq!(req["model"], "m1");
+        assert_eq!(req["messages"][0]["role"], "system");
+        assert_eq!(req["messages"][1]["content"], "usr");
+        assert_eq!(req["stream"], false);
+    }
+
+    #[test]
+    fn command_line_split_and_missing_cli_give_a_clean_error() {
+        assert_eq!(split_command_line("claude -p"), ("claude".to_string(), vec!["-p".to_string()]));
+        assert_eq!(split_command_line("codex exec --json"), ("codex".to_string(), vec!["exec".to_string(), "--json".to_string()]));
+        assert_eq!(split_command_line("   "), (String::new(), Vec::new()));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _g = lock();
+            let reply = run_cli_request(&CliRequest {
+                command: "cadcraft-no-such-cli-xyz -p".into(),
+                system: "sys".into(),
+                user: "user".into(),
+                language: "en",
+            });
+            assert!(!reply.ok);
+            assert!(reply.text.contains("cadcraft-no-such-cli-xyz"), "{}", reply.text);
+        }
+    }
+
+    #[test]
+    fn submit_validates_before_any_request_is_spawned() {
+        let _g = lock();
+        crate::i18n::with_language("ko", || {
+            let mut st = State::new(1, None, &KsAiSettings::default());
+            submit_with_env(&mut st, "ko", &|_| None);
+            assert!(st.error.as_deref().unwrap_or("").contains("요청"), "{:?}", st.error);
+            assert!(!st.busy);
+
+            st.prompt = "원 그려줘".into();
+            st.base_url.clear();
+            submit_with_env(&mut st, "ko", &|_| None);
+            assert!(st.error.as_deref().unwrap_or("").contains("Base URL"), "{:?}", st.error);
+            assert!(!st.busy);
+
+            st.base_url = "https://openrouter.ai/api/v1".into();
+            st.model.clear();
+            submit_with_env(&mut st, "ko", &|_| None);
+            assert!(st.error.as_deref().unwrap_or("").contains("모델"), "{:?}", st.error);
+
+            st.model = "openai/gpt-oss-20b:free".into();
+            submit_with_env(&mut st, "ko", &|_| None);
+            assert!(st.error.as_deref().unwrap_or("").contains("OPENROUTER_API_KEY"), "{:?}", st.error);
+            assert!(!st.busy, "no request is sent without a key");
+            assert_eq!(st.prompt, "원 그려줘", "the prompt stays for editing");
+            assert!(st.history.is_empty());
+        });
+    }
+
+    #[test]
+    fn toolbar_button_opens_the_panel_and_modes_and_presets_switch() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut CadApp| {
+                crate::chrome::ks_paper::toolbar(app, ui);
+                palette(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(!is_open(&h.ctx), "closed by default");
+        h.get_by_label(crate::i18n::t("AI Assistant")).click();
+        h.run_steps(2);
+        assert!(is_open(&h.ctx), "the strip's AI Assistant button opens the palette");
+
+        // Connection mode tabs.
+        h.get_by_label(crate::i18n::t("Local CLI")).click();
+        h.run_steps(2);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().mode, ConnectionMode::Cli);
+        assert_eq!(h.state().ui.ks_ai.mode, "cli");
+        h.get_by_label("MCP").click();
+        h.run_steps(2);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().mode, ConnectionMode::Mcp);
+        h.get_by_label("API").click();
+        h.run_steps(2);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().mode, ConnectionMode::Api);
+
+        // Preset chips fill the base URL and model.
+        h.get_by_label("NVIDIA NIM").click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!(
+                (st.preset.as_str(), st.base_url.as_str(), st.model.as_str()),
+                ("nvidia", "https://integrate.api.nvidia.com/v1", "z-ai/glm-5.3-flash")
+            );
+        }
+        h.get_by_label("Groq").click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!((st.preset.as_str(), st.model.as_str()), ("groq", "llama-3.3-70b-versatile"));
+        }
+        h.get_by_label(crate::i18n::t("Custom endpoint")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!((st.preset.as_str(), st.base_url.as_str()), ("custom", "https://api.openai.com/v1"));
+        }
+        assert_eq!(h.state().ui.ks_ai.preset, "custom", "preset choice is remembered");
+        // No API key field value is written into the remembered settings (there is none to write).
+        assert_eq!(h.state().ui.ks_ai.base_url, "https://api.openai.com/v1");
+
+        // Quick chip prefills the prompt.
+        h.get_by_label(crate::i18n::t("M10 bolt front view")).click();
+        h.run_steps(2);
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().prompt.contains("M10"));
+    }
+
+    #[test]
+    fn arriving_reply_shows_a_proposal_and_accept_runs_one_undo_group() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        crate::i18n::with_language("ko", || {
+            let app = app();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 900.0))
+                .with_accessibility_check(false)
+                .allow_missing_glyphs()
+                .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+            h.run_steps(2);
+            OPEN_REQUEST.store(true, Ordering::Relaxed);
+            h.run_steps(2);
+            assert!(is_open(&h.ctx));
+            {
+                let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                st.busy = true;
+                set_temp(&h.ctx, STATE_KEY, st);
+            }
+            send_test_reply(
+                "도면에 선과 원을 그립니다.\n```json\n[{\"cmd\":\"line\",\"params\":{\"points\":[[0,0],[100,0]]},\"label\":\"윗변\"},{\"cmd\":\"circle\",\"params\":{\"center\":[50,25],\"radius\":20},\"label\":\"원\"}]\n```",
+            );
+            h.run_steps(3);
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(!st.busy, "the reply ends the busy state");
+                assert!(st.error.is_none(), "{:?}", st.error);
+                let plan = st.proposal.expect("proposal shown, not auto-run");
+                assert_eq!(plan.steps.len(), 2);
+                assert_eq!(plan.steps[0].label, "윗변");
+                assert!(st.status.as_deref().unwrap_or("").contains("미리보기"), "{:?}", st.status);
+                assert_eq!(st.history.len(), 1, "assistant reply is in the history");
+            }
+            assert_eq!(entity_count(&h.state()), 0, "nothing touches the drawing before acceptance");
+
+            h.get_by_label(crate::i18n::t("Accept (run on drawing)")).click();
+            h.run_steps(2);
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(st.proposal.is_none(), "proposal closes after running");
+                assert!(st.error.is_none(), "{:?}", st.error);
+                assert!(st.status.as_deref().unwrap_or("").contains("실행했습니다"), "{:?}", st.status);
+            }
+            assert_eq!(entity_count(&h.state()), 2, "line and circle drawn");
+            assert_eq!(h.state().session.state().unwrap().undo.len(), 1, "the turn is one undo group");
+            h.state_mut().run("undo", json!({ "count": 1 })).unwrap();
+            assert_eq!(entity_count(&h.state()), 0, "one undo reverts the whole turn");
+
+            // A second reply can be rejected: the drawing stays as it was.
+            send_test_reply(r#"[{"cmd":"circle","params":{"center":[0,0],"radius":5},"label":"원"}]"#);
+            h.run_steps(3);
+            assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().proposal.is_some());
+            h.get_by_label(crate::i18n::t("Reject (cancel)")).click();
+            h.run_steps(2);
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(st.proposal.is_none());
+                assert!(st.status.as_deref().unwrap_or("").contains("거부"), "{:?}", st.status);
+            }
+            assert_eq!(entity_count(&h.state()), 0, "a rejected plan does not change the drawing");
+        });
+    }
+
+    #[test]
+    fn reply_error_is_shown_and_failed_accept_moves_the_plan_to_manual_json() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        h.run_steps(2);
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        h.run_steps(2);
+        // An API error reply lands in the error line, not as a proposal.
+        {
+            let (tx, rx) = channel::<Reply>();
+            *REPLY_RX.lock().unwrap() = Some(rx);
+            tx.send(Reply { ok: false, text: "API error HTTP 401: invalid key".into() }).unwrap();
+        }
+        h.run_steps(3);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none());
+            assert!(st.error.as_deref().unwrap_or("").contains("401"), "{:?}", st.error);
+        }
+        // A reply without a JSON plan reports the parse error.
+        send_test_reply("죄송하지만 도면은 못 그립니다.");
+        h.run_steps(3);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none());
+            assert!(st.error.as_deref().unwrap_or("").contains("JSON"), "{:?}", st.error);
+        }
+        // A valid plan whose step fails in the engine (missing radius) moves the plan to the
+        // manual JSON box so it can be edited and retried.
+        send_test_reply(
+            r#"[{"cmd":"line","params":{"points":[[0,0],[10,0]]},"label":"선"},{"cmd":"circle","params":{"center":[0,0]},"label":"반지름 없음"}]"#,
+        );
+        h.run_steps(3);
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().proposal.is_some());
+        h.get_by_label(crate::i18n::t("Accept (run on drawing)")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none());
+            assert!(st.manual_open && st.manual_json.contains("circle"), "the plan is editable in the manual box");
+            assert!(st.error.as_deref().unwrap_or("").contains("되돌렸"), "{:?}", st.error);
+        }
+        assert_eq!(entity_count(&h.state()), 0, "the failing turn was rolled back entirely");
+    }
+
+    #[test]
+    fn manual_json_preview_works_without_any_api_key() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        h.run_steps(2);
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        h.run_steps(2);
+        assert!(is_open(&h.ctx));
+
+        // Open the manual box with its own button and paste a valid plan.
+        h.get_by_label(crate::i18n::t("Paste JSON plan manually")).click();
+        h.run_steps(2);
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().manual_open);
+        {
+            let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            st.manual_json = r#"[{"cmd":"line","params":{"points":[[0,0],[100,0]]},"label":"윗변"}]"#.into();
+            set_temp(&h.ctx, STATE_KEY, st);
+        }
+        h.run_steps(1);
+        h.get_by_label(crate::i18n::t("Preview plan")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.error.is_none(), "{:?}", st.error);
+            let plan = st.proposal.expect("manual JSON makes a proposal");
+            assert_eq!(plan.steps[0].cmd, "line");
+            assert_eq!(plan.steps[0].label, "윗변");
+        }
+        assert_eq!(entity_count(&h.state()), 0, "preview never runs the plan");
+
+        // Invalid JSON reports the parse error; a blocked command reports the guardrail error.
+        {
+            let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            st.manual_json = "not json".into();
+            set_temp(&h.ctx, STATE_KEY, st);
+        }
+        h.run_steps(1);
+        h.get_by_label(crate::i18n::t("Preview plan")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none());
+            assert!(st.error.as_deref().unwrap_or("").contains("JSON"), "{:?}", st.error);
+        }
+        {
+            let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            st.manual_json = r#"[{"cmd":"save","params":{}}]"#.into();
+            set_temp(&h.ctx, STATE_KEY, st);
+        }
+        h.run_steps(1);
+        h.get_by_label(crate::i18n::t("Preview plan")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none());
+            assert!(st.error.as_deref().unwrap_or("").contains("허용되지 않습니다"), "{:?}", st.error);
+        }
+    }
+
+    #[test]
+    fn panel_is_mutually_exclusive_with_title_parts_calc_and_detail_palettes() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        let app = app();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui_state(
+            |ui, app: &mut CadApp| {
+                super::super::ks_title::palette(app, ui);
+                palette(app, ui);
+            },
+            app,
+        );
+        h.run_steps(2);
+        // The typed command `ksai` (and its alias `aichat`) opens the panel.
+        h.state_mut().run("aichat", Value::Null).unwrap();
+        h.run_steps(2);
+        assert!(is_open(&h.ctx), "aichat routes to the palette");
+
+        // Opening the title block palette closes the AI panel…
+        h.state_mut().run("kstitle", Value::Null).unwrap();
+        h.run_steps(2);
+        assert!(super::super::ks_title::is_open(&h.ctx));
+        assert!(!is_open(&h.ctx), "title palette takes over");
+        // …and opening the AI panel again closes the title block palette.
+        h.state_mut().run("ksai", Value::Null).unwrap();
+        h.run_steps(2);
+        assert!(is_open(&h.ctx));
+        assert!(!super::super::ks_title::is_open(&h.ctx));
+    }
+
+    #[test]
+    fn new_labels_are_translated_to_korean_and_chinese() {
+        let _g = lock();
+        let ko = [
+            ("AI Assistant", "AI 도우미"),
+            ("AI Assistant...", "AI 도우미..."),
+            ("Open the built-in AI assistant panel (API, local CLI or MCP)", "내장 AI 도우미 팔레트 열기 (API · 로컬 CLI · MCP)"),
+            ("AI Drawing Assistant", "AI 도면 도우미"),
+            ("Connection", "연결 방식"),
+            ("Local CLI", "로컬 CLI"),
+            ("Custom endpoint", "직접 입력"),
+            ("Base URL", "기본 URL"),
+            ("Model name", "모델 이름"),
+            ("API Key", "API 키"),
+            ("CLI command", "CLI 명령"),
+            ("MCP setup", "MCP 연결 설정"),
+            ("Request", "요청"),
+            ("Send request", "요청 보내기"),
+            ("Waiting for the reply...", "응답을 기다리는 중..."),
+            ("Proposal — not applied yet", "AI 실행 계획 미리보기 (도면 미반영)"),
+            ("Accept (run on drawing)", "수락 (도면에 실행)"),
+            ("Reject (cancel)", "거부 (취소)"),
+            ("Paste JSON plan manually", "JSON 직접 붙여넣기"),
+            ("Preview plan", "계획 미리보기"),
+            ("Conversation", "대화 기록"),
+            ("Clear chat", "대화 지우기"),
+            ("You", "나"),
+            ("Note", "비고"),
+            ("A3 frame + title block", "A3 도곽+표제란"),
+            ("Flange 3 circles", "플랜지 원 3개"),
+            ("M10 bolt front view", "M10 볼트 정면"),
+            ("Fill title block", "표제란 채우기"),
+        ];
+        for (en, ko_text) in ko {
+            assert_eq!(crate::i18n::tr("ko", en), ko_text, "ko label {en}");
+        }
+        let zh = [
+            ("AI Assistant", "AI 助手"),
+            ("AI Assistant...", "AI 助手..."),
+            ("AI Drawing Assistant", "AI 图纸助手"),
+            ("Connection", "连接方式"),
+            ("Local CLI", "本地 CLI"),
+            ("Custom endpoint", "手动输入"),
+            ("Base URL", "基础 URL"),
+            ("Model name", "模型名称"),
+            ("API Key", "API 密钥"),
+            ("CLI command", "CLI 命令"),
+            ("MCP setup", "MCP 连接设置"),
+            ("Request", "请求"),
+            ("Send request", "发送请求"),
+            ("Waiting for the reply...", "正在等待回复..."),
+            ("Accept (run on drawing)", "接受（应用到图纸）"),
+            ("Reject (cancel)", "拒绝（取消）"),
+            ("Paste JSON plan manually", "手动粘贴 JSON 计划"),
+            ("Preview plan", "预览计划"),
+            ("Conversation", "对话记录"),
+            ("Clear chat", "清除对话"),
+            ("A3 frame + title block", "A3 图框+标题栏"),
+            ("Flange 3 circles", "法兰 3 个圆"),
+            ("M10 bolt front view", "M10 螺栓正视图"),
+            ("Fill title block", "填写标题栏"),
+        ];
+        for (en, zh_text) in zh {
+            assert_eq!(crate::i18n::tr("zh", en), zh_text, "zh label {en}");
+        }
+    }
+}

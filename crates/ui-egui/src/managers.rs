@@ -21,6 +21,8 @@ mod battman;
 pub(crate) mod bomtable;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
+/// The built-in AI assistant palette (KSAI / AICHAT): API, local CLI, MCP snippet and JSON-plan review.
+pub(crate) mod ks_ai;
 /// The KS design calculator palette (KSCALC): bolt, shaft, key, bearing, gear and V-belt tabs.
 pub(crate) mod ks_calc;
 /// The KS detail-view palette (DETAILVIEW / ksdetail): magnified detail view with DIMLFAC compensation.
@@ -104,6 +106,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "kstitle" | "kstb" | "kstitleblock" => {
             // Docked title-block palette; JSON parameters run the engine `kstitle` command.
             ks_title::open(app);
+            return Some(Ok(Value::Null));
+        }
+        "ksai" | "aichat" | "aiassistant" => {
+            // Docked AI assistant palette; JSON parameters (`plan` / `steps`) run the engine `ksai` command.
+            ks_ai::open(app);
             return Some(Ok(Value::Null));
         }
         _ => return None,

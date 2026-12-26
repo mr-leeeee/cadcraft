@@ -1812,7 +1812,8 @@ pub(super) fn drawing_entities(s: &Session, draw: &KsDrawing, at: Vec2) -> Vec<(
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
     let mut out: Vec<(EntityKind, &'static str)> = Vec::new();
     for t in &draw.labels {
-        let text = make_text(s, &style, t.at + at, &t.text, t.height, t.rotation, (HAlign::Left, VAlign::Baseline));
+        let align = if t.right { HAlign::Right } else { HAlign::Left };
+        let text = make_text(s, &style, t.at + at, &t.text, t.height, t.rotation, (align, VAlign::Baseline));
         out.push((text, LAYER_TEXT));
     }
     for (lines, layer) in [(&draw.outline, LAYER_OUTLINE), (&draw.thin, LAYER_THIN), (&draw.dims, LAYER_DIM), (&draw.center, LAYER_CENTER)] {

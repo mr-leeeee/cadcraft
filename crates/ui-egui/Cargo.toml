@@ -40,6 +40,8 @@ craft-update = { workspace = true }
 # Agents in the open window: the agent link host and the Agents page of Options.
 craft-automation = { workspace = true, features = ["ui", "agents"] }
 craft-control = { workspace = true, features = ["agents"] }
+# OpenAI-compatible Chat Completions for the built-in AI assistant (same feature set as craft-update's ureq).
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "_ring", "gzip", "platform-verifier"] }
 
 [dev-dependencies]
 # `Updater::ready_for_tests`.

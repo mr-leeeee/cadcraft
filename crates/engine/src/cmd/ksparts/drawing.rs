@@ -22,10 +22,10 @@ use super::{
     PipeSection, RoundBarKind, RoundBarSection, SectionProfile, SectionResult, SetParts, TubeSection, Verdict,
 };
 
-/// A text placed on a KSPARTS drawing (baseline-left anchor, height in mm, CCW rotation).
+/// A text placed on a KSPARTS drawing (baseline anchor, height in mm, CCW rotation).
 #[derive(Clone, Debug, PartialEq)]
 pub struct KsText {
-    /// Baseline-left point.
+    /// Baseline anchor: the left end, or the right end when `right` is set.
     pub at: Vec2,
     /// Text.
     pub text: String,
@@ -33,6 +33,9 @@ pub struct KsText {
     pub height: f64,
     /// Rotation in radians, counter-clockwise from +x (0 horizontal, π/2 reading bottom to top).
     pub rotation: f64,
+    /// Right-aligned: `at` is the right end of the text (`HAlign::Right`), so a wide OS font
+    /// grows leftwards inside the cell instead of past the border.
+    pub right: bool,
 }
 
 /// The 1:1 KSPARTS drawing grouped by line kind, with its bounding box.
@@ -118,7 +121,11 @@ fn text_corners(t: &KsText) -> [Vec2; 4] {
     let w = text_width(&t.text, t.height);
     let dir = Vec2::new(t.rotation.cos(), t.rotation.sin());
     let up = Vec2::new(-t.rotation.sin(), t.rotation.cos());
-    [t.at, t.at + dir * w, t.at + dir * w + up * t.height, t.at + up * t.height]
+    if t.right {
+        [t.at - dir * w, t.at, t.at + up * t.height, t.at - dir * w + up * t.height]
+    } else {
+        [t.at, t.at + dir * w, t.at + dir * w + up * t.height, t.at + up * t.height]
+    }
 }
 
 fn grow(min: &mut Vec2, max: &mut Vec2, p: Vec2) {
@@ -193,7 +200,7 @@ impl Draw {
     }
 
     pub(super) fn text_sized(&mut self, at: Vec2, s: &str, rot: f64, th: f64) {
-        self.labels.push(KsText { at, text: s.to_string(), height: th, rotation: rot });
+        self.labels.push(KsText { at, text: s.to_string(), height: th, rotation: rot, right: false });
     }
 
     pub(super) fn label_h(&mut self, cx: f64, baseline: f64, s: &str) {
@@ -329,7 +336,7 @@ pub(super) fn rotated(d: &KsDrawing, deg: f64) -> KsDrawing {
     let center = lines(&d.center);
     let dims = lines(&d.dims);
     let labels: Vec<KsText> =
-        d.labels.iter().map(|t| KsText { at: rot(t.at), text: t.text.clone(), height: t.height, rotation: t.rotation + a }).collect();
+        d.labels.iter().map(|t| KsText { at: rot(t.at), text: t.text.clone(), height: t.height, rotation: t.rotation + a, right: t.right }).collect();
     let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);
     let mut max = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
     for list in [&outline, &thin, &center, &dims] {

@@ -60,7 +60,11 @@ fn label_aabb(t: &KsText) -> (f64, f64, f64, f64) {
     let w = ksparts_text_width(&t.text, t.height);
     let dir = Vec2::new(t.rotation.cos(), t.rotation.sin());
     let up = Vec2::new(-t.rotation.sin(), t.rotation.cos());
-    let pts = [t.at, t.at + dir * w, t.at + dir * w + up * t.height, t.at + up * t.height];
+    let pts = if t.right {
+        [t.at - dir * w, t.at, t.at + up * t.height, t.at - dir * w + up * t.height]
+    } else {
+        [t.at, t.at + dir * w, t.at + dir * w + up * t.height, t.at + up * t.height]
+    };
     let minx = pts.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
     let maxx = pts.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
     let miny = pts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);

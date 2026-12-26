@@ -595,6 +595,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         super::ks_parts::close(&ctx);
         super::ks_detail::close(&ctx);
         super::ks_title::close(&ctx);
+        super::ks_ai::close(&ctx);
         if app.session.running.as_ref().is_some_and(|r| r.id != "kscalc") {
             app.session.cancel();
         }

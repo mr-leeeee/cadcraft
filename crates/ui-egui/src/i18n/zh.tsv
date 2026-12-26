@@ -1899,3 +1899,69 @@ menu	Util	实用工具
 	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 零件（螺栓、螺母、型钢、孔、BOM）...
 	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 设计计算器（螺栓、轴、键、轴承、齿轮、V带）...
 	KS Title Block...	KS 标题栏...
+	AI Assistant	AI 助手
+	AI Assistant...	AI 助手...
+	Open the built-in AI assistant panel (API, local CLI or MCP)	打开内置 AI 助手面板（API、本地 CLI 或 MCP）
+	AI Drawing Assistant	AI 图纸助手
+	Connection	连接方式
+	Local CLI	本地 CLI
+	Custom endpoint	手动输入
+	Base URL	基础 URL
+	Model name	模型名称
+	API Key	API 密钥
+	API key entered (used for this session only)	已输入 API 密钥（仅本次会话使用）
+	Using environment variable {name}	正在使用环境变量 {name}
+	Local execution — no API key needed	本地运行 — 无需 API 密钥
+	API key missing — set {names} or type it above	缺少 API 密钥 — 请设置环境变量 {names} 或在上方输入
+	API key is not saved to the drawing or settings	API 密钥不会保存到图纸或设置中
+	CLI command	CLI 命令
+	e.g. claude -p or codex exec (60 s timeout)	例如 claude -p 或 codex exec（60 秒超时）
+	The prompt is passed as the last argument; stdout should contain the JSON plan	提示词作为最后一个参数传入，标准输出需包含 JSON 执行计划
+	MCP setup	MCP 连接设置
+	Add this to an external AI tool's MCP settings to control this window	把此配置加入外部 AI 工具的 MCP 设置，即可直接控制此窗口
+	Copied	已复制
+	Request	请求
+	e.g. Draw an A3 sheet with a title block and three flange circles	例如：绘制 A3 图框和标题栏，并画三个法兰圆
+	A3 frame + title block	A3 图框+标题栏
+	Flange 3 circles	法兰 3 个圆
+	M10 bolt front view	M10 螺栓正视图
+	Fill title block	填写标题栏
+	Waiting for the reply...	正在等待回复...
+	Send request	发送请求
+	Proposal — not applied yet	AI 执行计划预览（尚未应用）
+	Accepting runs every step as one undo group: one Ctrl+Z reverts the whole turn.	接受后将一次执行所有步骤，按一次 Ctrl+Z 即可撤销整轮操作。
+	Reject (cancel)	拒绝（取消）
+	Accept (run on drawing)	接受（应用到图纸）
+	Paste JSON plan manually	手动粘贴 JSON 计划
+	Try it without an API key: paste a JSON plan and preview it first	无需 API 密钥：粘贴 JSON 计划并先预览
+	Preview plan	预览计划
+	Conversation	对话记录
+	Clear chat	清除对话
+	No messages yet	暂无对话
+	You	我
+	Note	提示
+	Plan ready — review the preview and accept or reject	执行计划已就绪 — 请查看预览并接受或拒绝
+	Plan rejected — the drawing did not change	已拒绝该计划 — 图纸未发生变化
+	Enter a request first	请输入请求
+	MCP mode connects external tools; no request is sent from here	MCP 模式用于连接外部工具 — 此处不发送请求
+	Enter a Base URL	请输入 Base URL
+	Enter a model name	请输入模型名称
+	API key missing. Type it in API Key or set an environment variable ({names}).	缺少 API 密钥。请在 API 密钥栏输入，或设置环境变量（{names}）。
+	Enter a CLI command (e.g. claude -p)	请输入 CLI 命令（例如 claude -p）
+	The request ended without a reply	请求已结束但没有回复
+	API error	API 错误
+	No message content in the API reply	API 回复中没有消息内容
+	API request failed	API 请求失败
+	Local CLI not found: {program} — check it is installed (e.g. claude -p, codex exec)	找不到本地 CLI：{program} — 请检查是否已安装（例如 claude -p、codex exec）
+	CLI failed to start	CLI 启动失败
+	CLI wait failed	CLI 等待失败
+	The local CLI did not finish within {secs} s and was stopped	本地 CLI 未在 {secs} 秒内完成，已停止
+	CLI output could not be read	无法读取 CLI 输出
+	The CLI exited with an error	CLI 异常退出
+	The CLI printed nothing.	CLI 没有输出。
+	OpenRouter free models change often; edit the model name if needed	OpenRouter 免费模型名称经常变化 — 必要时请修改模型名
+	Google AI Studio free tier — OpenAI-compatible endpoint	Google AI Studio 免费额度 — OpenAI 兼容端点
+	NVIDIA NIM free endpoints (no card); e.g. nvidia/nemotron-3.5-lightning-30b-a3b	NVIDIA NIM 免费端点（无需银行卡）— 例如 nvidia/nemotron-3.5-lightning-30b-a3b
+	Groq free tier — very fast	Groq 免费额度 — 速度很快
+	Runs on your PC with Ollama — no key	通过本机 Ollama 本地运行 — 无需密钥
+	Any OpenAI-compatible endpoint you type in	手动输入任意 OpenAI 兼容端点

@@ -622,7 +622,7 @@ fn build_review_drawing(input: &DetailInput, scaled: &[DetailShape], title: &str
     // Label letter next to the callout (upper-right, outside the callout).
     let k = std::f64::consts::FRAC_1_SQRT_2;
     let label_at = Vec2::new(input.source.x + callout_r * k + 0.3 * th, input.source.y + callout_r * k + 0.25 * th);
-    labels.push(KsText { at: label_at, text: input.label.clone(), height: th * 1.3, rotation: 0.0 });
+    labels.push(KsText { at: label_at, text: input.label.clone(), height: th * 1.3, rotation: 0.0, right: false });
     // Detail title under the boundary.
     let half_h = match input.window {
         DetailWindow::Circle { radius } => radius * input.scale,
@@ -634,6 +634,7 @@ fn build_review_drawing(input: &DetailInput, scaled: &[DetailShape], title: &str
         text: title.to_string(),
         height: th,
         rotation: 0.0,
+        right: false,
     });
     // Bounds.
     let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);

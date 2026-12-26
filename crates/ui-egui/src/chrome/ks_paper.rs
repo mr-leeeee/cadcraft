@@ -101,6 +101,7 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut calc_clicked = false;
     let mut detail_clicked = false;
     let mut title_clicked = false;
+    let mut ai_clicked = false;
     let active_part = crate::managers::ks_parts::active_button(ui.ctx());
     // On a narrow window the strip wraps onto extra rows instead of clipping the part buttons.
     let narrow = ui.available_width() < 1560.0;
@@ -261,6 +262,15 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                         {
                             title_clicked = true;
                         }
+                        let ai_active = crate::managers::ks_ai::is_open(ui.ctx());
+                        let ai_text = RichText::new(crate::tl!("AI Assistant")).strong().color(if ai_active { Color32::WHITE } else { t.text });
+                        let ai_button = egui::Button::new(ai_text)
+                            .fill(if ai_active { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(0.0, 22.0));
+                        if ui.add(ai_button).on_hover_text(crate::tl!("Open the built-in AI assistant panel (API, local CLI or MCP)")).clicked() {
+                            ai_clicked = true;
+                        }
                     });
                 },
             );
@@ -277,6 +287,8 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         crate::managers::ks_calc::open(app);
     } else if title_clicked {
         crate::managers::ks_title::open(app);
+    } else if ai_clicked {
+        crate::managers::ks_ai::open(app);
     } else if changed && let Err(e) = state.apply(app) {
         app.set_status(e);
     }

@@ -1869,3 +1869,68 @@ menu	Util	유틸
 	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 부품 (볼트·너트·형강·홀·BOM)...
 	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 설계 계산기 (볼트·축·키·베어링·기어·V벨트)...
 	KS Title Block...	KS 표제란...
+	AI Assistant	AI 도우미
+	AI Assistant...	AI 도우미...
+	Open the built-in AI assistant panel (API, local CLI or MCP)	내장 AI 도우미 팔레트 열기 (API · 로컬 CLI · MCP)
+	AI Drawing Assistant	AI 도면 도우미
+	Connection	연결 방식
+	Local CLI	로컬 CLI
+	Custom endpoint	직접 입력
+	Base URL	기본 URL
+	Model name	모델 이름
+	API Key	API 키
+	API key entered (used for this session only)	API 키 입력됨 (이번 세션에만 사용)
+	Using environment variable {name}	환경 변수 {name} 사용 중
+	Local execution — no API key needed	로컬 실행 — API 키가 필요 없습니다
+	API key missing — set {names} or type it above	API 키 없음 — {names} 환경 변수 설정 또는 위 칸에 입력
+	API key is not saved to the drawing or settings	API 키는 도면·설정에 저장되지 않습니다
+	CLI command	CLI 명령
+	e.g. claude -p or codex exec (60 s timeout)	예: claude -p 또는 codex exec (60초 제한)
+	The prompt is passed as the last argument; stdout should contain the JSON plan	프롬프트가 마지막 인자로 전달되며, stdout에 JSON 실행 계획이 와야 합니다
+	MCP setup	MCP 연결 설정
+	Add this to an external AI tool's MCP settings to control this window	외부 AI 도구의 MCP 설정에 넣으면 이 창을 바로 제어합니다
+	Copied	복사됨
+	Request	요청
+	e.g. Draw an A3 sheet with a title block and three flange circles	예: A3 도곽과 표제란을 그리고 플랜지 원 3개를 그려 줘
+	A3 frame + title block	A3 도곽+표제란
+	Flange 3 circles	플랜지 원 3개
+	M10 bolt front view	M10 볼트 정면
+	Fill title block	표제란 채우기
+	Waiting for the reply...	응답을 기다리는 중...
+	Send request	요청 보내기
+	Proposal — not applied yet	AI 실행 계획 미리보기 (도면 미반영)
+	Accepting runs every step as one undo group: one Ctrl+Z reverts the whole turn.	수락하면 모든 단계를 한 번에 실행하며, Ctrl+Z 한 번으로 이번 턴 전체를 되돌립니다.
+	Reject (cancel)	거부 (취소)
+	Accept (run on drawing)	수락 (도면에 실행)
+	Paste JSON plan manually	JSON 직접 붙여넣기
+	Try it without an API key: paste a JSON plan and preview it first	API 키 없이도 됩니다: JSON 계획을 붙여넣고 먼저 미리보기
+	Preview plan	계획 미리보기
+	Conversation	대화 기록
+	Clear chat	대화 지우기
+	No messages yet	아직 대화가 없습니다
+	You	나
+	Plan ready — review the preview and accept or reject	실행 계획이 준비되었습니다 — 미리보기를 확인하고 수락하거나 거부하세요
+	Plan rejected — the drawing did not change	제안을 거부했습니다 — 도면은 바뀌지 않았습니다
+	Enter a request first	요청을 입력하세요
+	MCP mode connects external tools; no request is sent from here	MCP 모드는 외부 도구를 연결합니다 — 여기서는 요청을 보내지 않습니다
+	Enter a Base URL	Base URL을 입력하세요
+	Enter a model name	모델 이름을 입력하세요
+	API key missing. Type it in API Key or set an environment variable ({names}).	API 키가 없습니다. API 키 칸에 입력하거나 환경 변수({names})를 설정하세요.
+	Enter a CLI command (e.g. claude -p)	CLI 명령을 입력하세요 (예: claude -p)
+	The request ended without a reply	응답 없이 요청이 끝났습니다
+	API error	API 오류
+	No message content in the API reply	API 응답에 메시지 내용이 없습니다
+	API request failed	API 요청 실패
+	Local CLI not found: {program} — check it is installed (e.g. claude -p, codex exec)	로컬 CLI를 찾을 수 없습니다: {program} — PC에 설치되어 있는지 확인하세요 (예: claude -p, codex exec)
+	CLI failed to start	CLI를 시작하지 못했습니다
+	CLI wait failed	CLI 대기 실패
+	The local CLI did not finish within {secs} s and was stopped	로컬 CLI가 {secs}초 안에 끝나지 않아 중단했습니다
+	CLI output could not be read	CLI 출력을 읽지 못했습니다
+	The CLI exited with an error	CLI가 오류로 끝났습니다
+	The CLI printed nothing.	CLI 출력이 비어 있습니다.
+	OpenRouter free models change often; edit the model name if needed	OpenRouter 무료 모델 이름은 자주 바뀝니다 — 필요하면 모델 칸에서 바꾸세요
+	Google AI Studio free tier — OpenAI-compatible endpoint	Google AI Studio 무료 한도 — OpenAI 호환 엔드포인트
+	NVIDIA NIM free endpoints (no card); e.g. nvidia/nemotron-3.5-lightning-30b-a3b	NVIDIA NIM 무료 엔드포인트 (카드 불필요) — 예: nvidia/nemotron-3.5-lightning-30b-a3b
+	Groq free tier — very fast	Groq 무료 한도 — 매우 빠름
+	Runs on your PC with Ollama — no key	내 PC의 Ollama로 로컬 실행 — 키 불필요
+	Any OpenAI-compatible endpoint you type in	아무 OpenAI 호환 엔드포인트나 직접 입력

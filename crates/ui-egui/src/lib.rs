@@ -119,6 +119,8 @@ pub struct UiState {
     pub ks_paper: chrome::ks_paper::KsPaperState,
     /// The KS title block palette's remembered defaults (company, author, material, projection).
     pub ks_title: managers::ks_title::KsTitleDefaults,
+    /// The AI assistant palette's remembered connection settings (no API key is ever stored).
+    pub ks_ai: managers::ks_ai::KsAiSettings,
     pub show_file_tabs: bool,
     pub show_status_bar: bool,
     pub show_command_line: bool,
@@ -223,6 +225,7 @@ impl Default for UiState {
             show_toolbar: true,
             ks_paper: chrome::ks_paper::KsPaperState::default(),
             ks_title: managers::ks_title::KsTitleDefaults::default(),
+            ks_ai: managers::ks_ai::KsAiSettings::default(),
             show_file_tabs: true,
             show_status_bar: true,
             show_command_line: true,
@@ -1410,6 +1413,7 @@ impl CadApp {
             managers::ks_calc::palette(self, ui);
             managers::ks_detail::palette(self, ui);
             managers::ks_title::palette(self, ui);
+            managers::ks_ai::palette(self, ui);
         }
         self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {

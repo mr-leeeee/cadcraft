@@ -24,7 +24,7 @@ use std::sync::OnceLock;
 use cadcraft_geom::Vec2;
 use serde_json::{Map, Value, json};
 
-use super::super::sheetmetal::{Bounds2, text_width};
+use super::super::sheetmetal::Bounds2;
 use super::{KsCheck, KsDrawing, KsText, PartKind, Series, Verdict, bearings, default_key_length, find_bearing, find_fastener, find_key, keyways};
 
 // ---------------------------------------------------------------------------------------------
@@ -1670,9 +1670,13 @@ pub fn calc_json(res: &CalcResult) -> Value {
     Value::Object(m)
 }
 
-/// Width of a Hangul-heavy text estimate: `text_width` counts Hangul as 1.0·h; leave 18% slack like `bom.rs`.
+/// Width of a Hangul-heavy text estimate for Windows Korean fonts: ASCII letters and digits run
+/// about 0.8·h (not 0.62·h) and Hangul reaches about 1.3·h, so keep generous per-character widths
+/// plus 15% slack. Right-column values are also natively right-aligned, so a slightly wider font
+/// grows into the slack towards the column rule instead of past the right border.
 fn cell_w(text: &str, h: f64) -> f64 {
-    text_width(text, h) * 1.18
+    let units: f64 = text.chars().map(|c| if c.is_ascii() { 0.78 } else { 1.3 }).sum();
+    units * h * 1.15
 }
 
 struct Sheet {
@@ -1693,7 +1697,11 @@ impl Sheet {
         }
     }
     fn text(&mut self, at: Vec2, s: &str, h: f64) {
-        self.labels.push(KsText { at, text: s.to_string(), height: h, rotation: 0.0 });
+        self.labels.push(KsText { at, text: s.to_string(), height: h, rotation: 0.0, right: false });
+    }
+    /// Right-aligned text: `at` is the right end of the baseline (`HAlign::Right`).
+    fn right_text(&mut self, at: Vec2, s: &str, h: f64) {
+        self.labels.push(KsText { at, text: s.to_string(), height: h, rotation: 0.0, right: true });
     }
     fn finish(self) -> KsDrawing {
         let pad = 2.0 * self.th;
@@ -1707,17 +1715,19 @@ impl Sheet {
 /// Build the drawing of the calculation summary table (title + inputs + results + verdict),
 /// with its top-left corner at the origin. Insert it at `at` by translating every point/label.
 ///
-/// Layout (units mm at text height `text_h`): a title line above a ruled two-column table
-/// (`항목` left, `값` right-aligned). A separator rule divides inputs from the results and the
-/// last row shows the verdict. Korean text widths get 18% slack (like `bom.rs`) so values never
-/// touch the column rule.
+/// Layout (units mm at text height `text_h`): a title band above a ruled two-column table
+/// (`항목` left, `값` right-aligned with native `HAlign::Right`). A separator rule divides inputs
+/// from the results and the last row shows the verdict. Horizontal padding (1.2·h) and generous
+/// width estimates leave room for wide Windows Korean fonts; right-column values are anchored
+/// at the right padding line, so an even wider font grows leftward inside the cell and can never
+/// cross the right border.
 pub fn calc_table_drawing(res: &CalcResult, text_h: f64) -> Result<KsDrawing, String> {
     if !text_h.is_finite() || !(1.0..=20.0).contains(&text_h) {
         return Err(format!("`textHeight`은(는) 1~20 mm여야 합니다 (입력: {text_h})"));
     }
     let th = text_h;
-    let pad_x = 0.8 * th;
-    let row_h = 2.3 * th;
+    let pad_x = 1.2 * th;
+    let row_h = 2.6 * th;
     let title_h = th * 1.25;
     // Column widths from all rows.
     let mut w_label = cell_w("항목", th);
@@ -1746,9 +1756,9 @@ pub fn calc_table_drawing(res: &CalcResult, text_h: f64) -> Result<KsDrawing, St
     let title_text = res.title.clone();
     let title_w = cell_w(&title_text, title_h) + 2.0 * pad_x;
     let total_w = w.max(title_w);
-    let title_h_total = row_h;
+    let title_band = 2.8 * th;
     let body_h = row_h * rows.len() as f64;
-    let total_h = title_h_total + body_h;
+    let total_h = title_band + body_h;
     // Top-left at origin: title baseline in the title band, table below it.
     let mut sh = Sheet { th, x0: 0.0, y0: 0.0, w: total_w, h: total_h, outline: Vec::new(), thin: Vec::new(), labels: Vec::new() };
     // Outer border.
@@ -1757,11 +1767,12 @@ pub fn calc_table_drawing(res: &CalcResult, text_h: f64) -> Result<KsDrawing, St
     sh.line(Vec2::new(total_w, -total_h), Vec2::new(0.0, -total_h));
     sh.line(Vec2::new(0.0, -total_h), Vec2::new(0.0, 0.0));
     // Title band bottom.
-    sh.line(Vec2::new(0.0, -title_h_total), Vec2::new(total_w, -title_h_total));
-    sh.text(Vec2::new(pad_x, -title_h_total + (row_h - title_h) * 0.5), &title_text, title_h);
+    sh.line(Vec2::new(0.0, -title_band), Vec2::new(total_w, -title_band));
+    sh.text(Vec2::new(pad_x, -title_band + (title_band - title_h) * 0.5), &title_text, title_h);
     // Table rows.
-    let mut y = -title_h_total;
+    let mut y = -title_band;
     let x_mid = w_label.min(total_w - w_value);
+    let right_x = total_w - pad_x;
     for (kind, text) in &rows {
         let bottom = y - row_h;
         sh.line(Vec2::new(0.0, bottom), Vec2::new(total_w, bottom));
@@ -1769,8 +1780,7 @@ pub fn calc_table_drawing(res: &CalcResult, text_h: f64) -> Result<KsDrawing, St
         match kind {
             RowKind::Header => {
                 sh.text(Vec2::new(pad_x, base), "항목", th);
-                let vw = text_width("값", th);
-                sh.text(Vec2::new(total_w - pad_x - vw, base), "값", th);
+                sh.right_text(Vec2::new(right_x, base), "값", th);
             }
             RowKind::Section => {
                 sh.text(Vec2::new(pad_x, base), text, th);
@@ -1778,14 +1788,13 @@ pub fn calc_table_drawing(res: &CalcResult, text_h: f64) -> Result<KsDrawing, St
             RowKind::Data => {
                 let (label, value) = text.split_once('\t').unwrap_or((text.as_str(), ""));
                 sh.text(Vec2::new(pad_x, base), label, th);
-                let vw = text_width(value, th);
-                sh.text(Vec2::new(total_w - pad_x - vw, base), value, th);
+                sh.right_text(Vec2::new(right_x, base), value, th);
             }
         }
         y = bottom;
     }
     // Column divider runs from the header row down to the bottom (inside the outer border).
-    sh.line(Vec2::new(x_mid, -title_h_total), Vec2::new(x_mid, -total_h));
+    sh.line(Vec2::new(x_mid, -title_band), Vec2::new(x_mid, -total_h));
     Ok(sh.finish())
 }
 
@@ -1799,7 +1808,11 @@ enum RowKind {
 pub fn translate_drawing(d: &KsDrawing, at: Vec2) -> KsDrawing {
     let tr = |p: Vec2| p + at;
     let map_lines = |ls: &[Vec<Vec2>]| ls.iter().map(|l| l.iter().map(|p| tr(*p)).collect()).collect::<Vec<_>>();
-    let labels = d.labels.iter().map(|t| KsText { at: tr(t.at), text: t.text.clone(), height: t.height, rotation: t.rotation }).collect::<Vec<_>>();
+    let labels = d
+        .labels
+        .iter()
+        .map(|t| KsText { at: tr(t.at), text: t.text.clone(), height: t.height, rotation: t.rotation, right: t.right })
+        .collect::<Vec<_>>();
     KsDrawing {
         outline: map_lines(&d.outline),
         thin: map_lines(&d.thin),
@@ -2077,23 +2090,87 @@ mod tests {
         assert!(texts.iter().any(|t| t == &"계산 결과"));
         assert!(texts.iter().any(|t| t == &"판정"));
         assert!(texts.iter().any(|t| t == &"OK"));
-        // Values are right-aligned: their right edge (at.x + width) is the same column edge.
-        let widest = d.bounds.max.x;
-        let value_x: Vec<f64> = d
+        // Every right-column value (and the 값 header) is natively right-aligned at the same
+        // anchor: total_w - pad_x (pad_x = 1.2·h), so a wider OS font grows left inside the cell
+        // and can never pass the right border.
+        let th = 3.0_f64;
+        let pad_x = 1.2 * th;
+        let total_w = d.bounds.max.x - 2.0 * th;
+        let right_x = total_w - pad_x;
+        let values: Vec<&KsText> = d
             .labels
             .iter()
-            .filter(|t| t.text.ends_with("mm²") || t.text.ends_with("MPa") || t.text.ends_with("kN") || t.text.ends_with("N·m"))
-            .map(|t| t.at.x + text_width(&t.text, t.height))
+            .filter(|t| {
+                t.text.ends_with("mm²")
+                    || t.text.ends_with("MPa")
+                    || t.text.ends_with("kN")
+                    || t.text.ends_with("N·m")
+                    || t.height.eq(&th) && (t.text == "값" || t.text == "OK")
+            })
             .collect();
-        assert!(value_x.len() >= 4);
-        for x in value_x {
-            assert!((x - (widest - 0.8 * 3.0 - 2.0 * 3.0)).abs() < 0.8 * 3.0 + 1e-6, "right edge {x} vs {widest}");
+        assert!(values.len() >= 4);
+        for t in &values {
+            assert!(t.right, "value {:?} must be right-aligned", t.text);
+            assert!((t.at.x - right_x).abs() < 1e-6, "value {:?} anchor {} vs {}", t.text, t.at.x, right_x);
+            // Its estimated box (generous cell_w) stays right of the column divider and inside the border.
+            let left = t.at.x - cell_w(&t.text, t.height);
+            assert!(left > pad_x, "value {:?} box {left} crosses the left border", t.text);
+            assert!(t.at.x <= total_w - pad_x + 1e-6, "value {:?} anchor outside the right border", t.text);
         }
+        // The column divider (x = w_label) sits left of every value's estimated left edge.
+        let x_mid = d.outline.iter().flatten().map(|p| p.x).find(|x| *x > 1e-6 && *x < total_w - 2.0 * th - 1e-6).expect("column divider");
+        let divider = d.outline.iter().filter(|l| l.len() == 2 && (l[0].x - l[1].x).abs() < 1e-9 && (l[0].x - x_mid).abs() < 1e-9).count();
+        assert!(divider == 1, "one column divider");
+        for (_, t) in d.labels.iter().enumerate().filter(|(_, t)| {
+            t.height.eq(&th) && (t.text.ends_with("mm²") || t.text.ends_with("MPa") || t.text.ends_with("kN") || t.text.ends_with("N·m"))
+        }) {
+            let left = t.at.x - cell_w(&t.text, t.height);
+            assert!(left >= x_mid + pad_x - 1e-6, "value {:?} estimated box {left} touches divider {x_mid}", t.text);
+        }
+        // The title fits inside the border with the padding on both sides.
+        let title_w = cell_w(&r.title, th * 1.25);
+        let title_left = pad_x;
+        assert!(title_left + title_w <= total_w - pad_x + 1e-6, "title right {} > {} (total_w {total_w})", title_left + title_w, total_w - pad_x);
+        // Taller rows (2.6·h) and title band (2.8·h).
+        let row_bottoms: Vec<f64> = d
+            .outline
+            .iter()
+            .filter(|l| l.len() == 2 && (l[0].y - l[1].y).abs() < 1e-9 && (l[0].x - 0.0).abs() < 1e-9 && (l[1].x - total_w).abs() < 1e-9)
+            .map(|l| l[0].y)
+            .collect();
+        assert!(row_bottoms.iter().any(|y| (y + 2.8 * th).abs() < 1e-6), "title band 2.8·h: {row_bottoms:?}");
+        let body: Vec<f64> = row_bottoms.iter().copied().filter(|y| *y < -2.8 * th - 1e-6).collect();
+        assert!(body.len() >= 2);
+        assert!((body[0] - body[1] - 2.6 * th).abs() < 1e-6, "row height 2.6·h: {body:?}");
         assert!(calc_table_drawing(&r, 0.5).is_err());
-        // Translated copy lands at the requested corner.
+        // Translated copy lands at the requested corner and keeps the right-alignment flag.
         let moved = translate_drawing(&d, Vec2::new(10.0, 20.0));
         close(moved.bounds.min.x, d.bounds.min.x + 10.0, 1e-9);
         close(moved.bounds.max.y, d.bounds.max.y + 20.0, 1e-9);
+        assert_eq!(moved.labels.iter().filter(|t| t.right).count(), d.labels.iter().filter(|t| t.right).count());
+        // Inserting the table writes the right-column values as native HAlign::Right TEXT
+        // entities on KSP_TEXT, so the CAD renderer anchors them at the right edge even when
+        // the Windows Korean font is wider than the estimate; labels and the title stay left.
+        let mut s = crate::Session::new();
+        crate::cmd::ksparts::insert_ksparts(&mut s, &d, Vec2::ZERO).unwrap();
+        let doc = s.doc().unwrap();
+        let mut right_texts: Vec<&str> = Vec::new();
+        let mut left_texts: Vec<&str> = Vec::new();
+        for e in doc.model.iter() {
+            if let cadcraft_doc::EntityKind::Text(t) = &e.kind
+                && e.common.layer == crate::cmd::ksparts::LAYER_TEXT
+            {
+                match t.halign {
+                    cadcraft_doc::HAlign::Right => right_texts.push(t.value.as_str()),
+                    cadcraft_doc::HAlign::Left => left_texts.push(t.value.as_str()),
+                    _ => {}
+                }
+            }
+        }
+        assert!(right_texts.iter().any(|t| t.ends_with("kN") || t.ends_with("MPa") || t.ends_with("N·m")), "{right_texts:?}");
+        assert!(right_texts.iter().any(|t| *t == "값"), "the value column header is right-aligned too");
+        assert!(left_texts.iter().any(|t| t.contains("볼트 체결력 계산")), "title stays left-aligned: {left_texts:?}");
+        assert!(left_texts.iter().any(|t| *t == "판정"), "row labels stay left-aligned");
     }
 
     #[test]
