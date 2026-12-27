@@ -1936,3 +1936,10 @@ menu	Util	유틸
 	Runs on your PC with Ollama — no key	내 PC의 Ollama로 로컬 실행 — 키 불필요
 	Any OpenAI-compatible endpoint you type in	아무 OpenAI 호환 엔드포인트나 직접 입력
 	Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn	실행 계획 {steps}단계 · 한 번에 실행 취소
+	Include current drawing info	현재 도면 정보 함께 보내기
+	Send a short summary of the open drawing with the request	요청과 함께 현재 도면의 요약(객체 수·도면층·KS 도곽·치수 스타일·범위)을 보냅니다
+	Loading...	불러오는 중...
+	Load model names from the endpoint (/models)	엔드포인트의 /models 에서 모델 이름을 불러옵니다
+	Choose from the list	목록에서 선택
+	Model list loaded: {count}	모델 목록을 불러왔습니다: {count}개
+	No models in the API reply	API 응답에 모델 목록이 없습니다

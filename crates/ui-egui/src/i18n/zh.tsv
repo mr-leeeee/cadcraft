@@ -1967,3 +1967,10 @@ menu	Util	实用工具
 	Runs on your PC with Ollama — no key	通过本机 Ollama 本地运行 — 无需密钥
 	Any OpenAI-compatible endpoint you type in	手动输入任意 OpenAI 兼容端点
 	Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn	执行计划 {steps} 步 · 一次 Ctrl+Z 即可全部撤销
+	Include current drawing info	随请求附带当前图形信息
+	Send a short summary of the open drawing with the request	随请求发送当前图形的摘要（对象数、图层、KS 图框、尺寸样式、范围）
+	Loading...	正在加载...
+	Load model names from the endpoint (/models)	从端点的 /models 获取模型名称
+	Choose from the list	从列表中选择
+	Model list loaded: {count}	已加载模型列表：{count} 个
+	No models in the API reply	API 响应中没有模型列表

@@ -17,6 +17,12 @@
 //! reply is parsed into a plan and shown as a **proposal** (label + command + compact parameters);
 //! nothing touches the drawing until the user presses `수락 (도면에 실행)`. The raw JSON plan can
 //! also be pasted by hand, so the panel is usable with no API key or CLI at all.
+//!
+//! Stage 2 adds two helpers to the API tab: a toggle (`Include current drawing info`, on by
+//! default) that puts a short, readable summary of the open drawing in front of the request —
+//! object count, layers, the KS sheet, the dimension style and the extents, never a file path or
+//! a key — and a `List` button that loads the endpoint's model names from `GET {base_url}/models`
+//! on a background thread and offers them in a drop-down next to the model name.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -34,6 +40,8 @@ static AI_GEN: AtomicU32 = AtomicU32::new(0);
 static OPEN_REQUEST: AtomicBool = AtomicBool::new(false);
 /// The reply channel of the one request in flight (a background thread sends once).
 static REPLY_RX: Mutex<Option<Receiver<Reply>>> = Mutex::new(None);
+/// The reply channel of the one model-list request in flight.
+static MODELS_RX: Mutex<Option<Receiver<ModelsReply>>> = Mutex::new(None);
 
 const STATE_KEY: &str = "ks_ai_state";
 const PALETTE_WIDTH: f32 = 320.0;
@@ -42,6 +50,10 @@ const ACTIVE_BLUE: Color32 = Color32::from_rgb(0x2f, 0x81, 0xf7);
 const OK_GREEN: Color32 = Color32::from_rgb(0x6a, 0xc7, 0x8a);
 const CLI_TIMEOUT_SECS: u64 = 60;
 const HISTORY_SHOWN: usize = 12;
+/// Layer names, entity kinds and model ids shown before the summary / list says "… and N more".
+const SUMMARY_LAYERS: usize = 8;
+const SUMMARY_KINDS: usize = 4;
+const MAX_MODELS: usize = 500;
 
 /// How the assistant reaches a language model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,21 +187,46 @@ const QUICK_CHIPS: [(&str, &str); 4] = [
 const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 도면 작성 도우미입니다.
 사용자의 요청을 CADCraft 엔진 명령의 JSON 실행 계획으로만 바꾸세요.
 
-응답 형식 — 설명은 짧게, 실행 계획은 ```json 펜스 안의 JSON 배열 하나로:
+응답 형식 — 설명은 짧게, 실행 계획은 ```json 펜스 안의 JSON 배열 하나로. 각 단계는 cmd·params·label 세 키만 씁니다:
 [{"cmd":"명령id","params":{...},"label":"짧은 단계 설명"}]
 
 규칙:
 - 단위는 mm, 각도는 도(°)입니다. 도면 원점은 (0,0)이고 KS 도곽(kspaper)은 (0,0)에서 시작합니다.
+- 숫자 값은 문자열이 아닌 숫자로 적으세요(예: scale: 2, radius: 20 — "2"나 "2mm" 금지).
 - 주로 쓰는 명령(param 이름 포함):
   line{points:[[x,y],...]}, pline{vertices:[[x,y],...],closed?}, circle{center,radius},
   arc{p1,p2,p3}, rectang{p1,p2}, polygon{sides,center,radius}, text{at,text,height},
   mtext{at,text,height,width?}, dimlinear{p1,p2,at}, layer.new{name,color?}, layer.set{name,color?},
-  zoom.extents, kspaper{size:"a1|a2|a3|a4",scale,orientation:"landscape|portrait",title_block:false},
-  kstitle{company,drawingTitle,drawingNo,author,checked?,date?,revision?,material?,projection:"third|first",revisions?:[{rev,date,description,by}]},
-  ksparts{kind,size,at:[x,y]}, detailview{...}, kscalc{tab,...}, sheetmetal{...}, spring{...}
+  zoom.extents, sheetmetal{...}, spring{...}
+- kspaper — KS 도곽(용지 테두리·간단 표제란·KS 도면층·KS 치수 스타일):
+  kspaper{size:"a1"|"a2"|"a3"|"a4" (문자열, 기본 "a4"), scale: 양수 숫자 (기본 1),
+          orientation:"landscape"|"portrait" (기본 "landscape"), title_block?: bool (기본 true),
+          binding_margin?: mm (기본 25), replace_existing?: bool (기본 true), draw_frame?: bool (기본 true),
+          at?: [x,y], title_fields?: kstitle 항목 객체}
+  - scale 은 반드시 양수 "숫자"로: 1:1 → 1, 1:2 → 2, 2:1 → 0.5, 1:1.5 → 1.5. "1:1"·"1:2" 같은 문자열 금지.
+  - 예: {"cmd":"kspaper","params":{"size":"a3","scale":2,"orientation":"landscape"},"label":"A3 1:2 도곽"}
+- kstitle — KS 표제란 기입(kspaper 다음 단계로):
+  kstitle{company (회사명), drawingTitle (품명), drawingNo (도면번호), author (작성자) — 모두 문자열,
+          checked? (검토), date? ("YYYY-MM-DD", 비우면 오늘), revision? (예: "A"), material? (재질),
+          projection?:"third"|"first" (기본 third=제3각법), scaleText? (척도 글자 덮어쓰기),
+          revisions?: [{rev,date,description,by}], revisionTable?: bool (기본 true),
+          size?:"a1"|"a2"|"a3"|"a4", scale?: 양수 숫자, orientation?, origin?: [x,y], bindingMargin?, replaceExisting?: bool (기본 true)}
+  - 도곽의 용지·척도·원점을 따르려면 size/scale/origin 은 생략하세요.
+  - 예: {"cmd":"kstitle","params":{"company":"경민테크(주)","drawingTitle":"플랜지","drawingNo":"KM-2612-001","author":"이해광","projection":"third"},"label":"표제란 기입"}
+- ksparts — KS 기계요소 1:1 도면 삽입: ksparts{kind, size, at:[x,y], ...}
+  - 체결류: kind:"hex_bolt_partial"|"hex_bolt_full"|"hex_nut"|"plain_washer"|"spring_washer"|"socket_screw", size:"M6"~"M64" (예: "M12"), L?: mm, series?:"ks"|"iso" (기본 ks), mode?:"single"|"set", T?: 판 두께 mm
+  - 특수 볼트·너트: kind:"countersunk"|"roundhead"|"setscrew"|"threadedrod"|"eyebolt"|"anchor"|"flangenut"|"capnut"|"wingnut", size:"M3"~"M24", L?: mm
+  - 형강·강재: name:"H-200×200×8×12" (H형강, length?: mm) 또는 category:"angle"|"channel"|"flatbar"|"tube"|"pipe"|"roundbar" 와 호칭 name (예: "L-75×75×6")
+  - 홀·탭: kind:"mtap"|"pipetap"|"cbore"|"csink"|"through"|"slot", size (예: "M8"), thickness?: mm, depth?: mm
+  - 기계요소: kind:"oring"|"bearing"|"key"|"snapring", size (예: "P-22A", "6204", "8×7", "S-20")
+  - 공통 선택: at?: [x,y] (기본 (0,0)), include_block?: bool (기본 true), include_center?: bool (기본 true), include_dims?: bool (기본 false), include_title?: bool (기본 false), material? (기본 "SS400"), rotation?: 도
+  - 예: {"cmd":"ksparts","params":{"kind":"hex_bolt_partial","size":"M10","L":40,"at":[0,0]},"label":"M10 볼트 정면도"}
+- kscalc{tab:"bolt"|"shaft"|"key"|"bearing"|"gear"|"vbelt", ...} 는 계산 요약표를 삽입하고,
+  detailview{source:[x,y], target:[x,y], scale?: 2 (숫자), label?:"A"} 는 상세도를 그립니다.
 - 새로 그리는 단계는 좌표를 직접 계산해 넣고, 기존 객체를 고치는 move/copy/rotate/scale은 확실한 handle이 있을 때만 쓰세요.
 - 파일 열기·저장·인쇄·내보내기·삭제·스크립트·셸 명령과 path/csv 같은 파일 파라미터는 절대 쓰지 마세요.
-- 몇 단계면 되는지 최소한으로 나누고, 도곽이 필요하면 kspaper 단계를 먼저 넣으세요.
+- 몇 단계면 되는지 최소한으로 나누고, 도곽이 필요하면 kspaper 단계를 먼저, 표제란은 kspaper 다음에 넣으세요.
+- 요청 맨 앞에 [현재 도면 정보] 블록이 있으면 참고만 하고, 그 문장을 계획 단계로 다시 옮기지 마세요.
 "#;
 
 /// The panel's remembered settings (no API key: that stays in memory for the session only).
@@ -261,7 +298,14 @@ struct State {
     api_keys: BTreeMap<String, String>,
     cli_command: String,
     prompt: String,
+    /// Whether a request carries the current-drawing summary block (on by default).
+    include_context: bool,
     busy: bool,
+    /// Model ids loaded from `GET {base_url}/models`, and the base URL they came from (a list
+    /// fetched for another endpoint is not offered).
+    models: Vec<String>,
+    models_base: String,
+    models_busy: bool,
     proposal: Option<cadcraft_engine::cmd::ksai::AiPlan>,
     manual_open: bool,
     manual_json: String,
@@ -285,7 +329,11 @@ impl State {
             api_keys: BTreeMap::new(),
             cli_command: if settings.cli_command.trim().is_empty() { "claude -p".into() } else { settings.cli_command.clone() },
             prompt: String::new(),
+            include_context: true,
             busy: false,
+            models: Vec::new(),
+            models_base: String::new(),
+            models_busy: false,
             proposal: None,
             manual_open: false,
             manual_json: String::new(),
@@ -322,6 +370,20 @@ impl State {
 struct Reply {
     ok: bool,
     text: String,
+}
+
+/// One `GET {base_url}/models` reply on a background thread: the model ids, or why they failed.
+#[derive(Debug)]
+struct ModelsReply {
+    ok: bool,
+    ids: Vec<String>,
+    text: String,
+}
+
+struct ModelsRequest {
+    url: String,
+    api_key: String,
+    language: &'static str,
 }
 
 struct ApiRequest {
@@ -373,6 +435,7 @@ pub(crate) fn close(ctx: &egui::Context) {
         st.busy = false;
         set_temp(ctx, STATE_KEY, st);
         cancel_pending();
+        cancel_models_pending();
     }
 }
 
@@ -390,6 +453,14 @@ fn drawing_uid(app: &CadApp) -> Option<u64> {
 pub(crate) fn chat_endpoint(base: &str) -> String {
     let b = base.trim().trim_end_matches('/');
     if b.ends_with("/chat/completions") { b.to_string() } else { format!("{b}/chat/completions") }
+}
+
+/// The model-list URL for a base URL: `GET {base_url}/models` (a trailing `/chat/completions` is
+/// dropped first, so the same base URL works for both).
+pub(crate) fn models_endpoint(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    let b = b.strip_suffix("/chat/completions").unwrap_or(b);
+    format!("{b}/models")
 }
 
 /// Resolve the API key: a typed key wins; otherwise the preset's environment variables in order.
@@ -471,6 +542,28 @@ fn extract_reply_text(body: &str) -> Option<String> {
     }
     let parts: Vec<&str> = content.as_array()?.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect();
     (!parts.is_empty()).then(|| parts.join(""))
+}
+
+/// Model ids from an OpenAI-compatible `/models` reply (`{"data":[{"id":"…"}, …]}`), in the
+/// order the service sent them, without empty or duplicate ids (at most [`MAX_MODELS`]).
+fn extract_model_ids(body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return Vec::new() };
+    let items = v.get("data").and_then(Value::as_array).or_else(|| v.get("models").and_then(Value::as_array)).or_else(|| v.as_array());
+    let Some(items) = items else { return Vec::new() };
+    let mut ids: Vec<String> = Vec::new();
+    for item in items {
+        let id = match item {
+            Value::String(s) => s.trim(),
+            _ => item.get("id").or_else(|| item.get("name")).and_then(Value::as_str).map(str::trim).unwrap_or(""),
+        };
+        if !id.is_empty() && !ids.iter().any(|x| x == id) {
+            ids.push(id.to_string());
+            if ids.len() >= MAX_MODELS {
+                break;
+            }
+        }
+    }
+    ids
 }
 
 /// The Chat Completions request body.
@@ -657,6 +750,265 @@ fn spawn_request(_request: Request) {
     }
 }
 
+/// `GET {base_url}/models` with the same agent as chat requests (platform-verified TLS).
+#[cfg(not(target_arch = "wasm32"))]
+fn run_models_request(r: &ModelsRequest) -> ModelsReply {
+    let agent = api_agent();
+    let mut req = agent.get(r.url.as_str());
+    let key = r.api_key.trim();
+    if !key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    }
+    match req.call() {
+        Ok(mut res) => {
+            let status = res.status().as_u16();
+            let text = res.body_mut().read_to_string().unwrap_or_default();
+            if !(200..300).contains(&status) {
+                return ModelsReply {
+                    ok: false,
+                    ids: Vec::new(),
+                    text: format!("{} HTTP {status}: {}", crate::i18n::t("API error"), error_detail(&text)),
+                };
+            }
+            let ids = extract_model_ids(&text);
+            if ids.is_empty() {
+                return ModelsReply {
+                    ok: false,
+                    ids: Vec::new(),
+                    text: format!("{}: {}", crate::i18n::t("No models in the API reply"), excerpt(&text, 240)),
+                };
+            }
+            ModelsReply { ok: true, ids, text: String::new() }
+        }
+        Err(e) => ModelsReply { ok: false, ids: Vec::new(), text: format!("{}: {e}", crate::i18n::t("API request failed")) },
+    }
+}
+
+/// Run the model-list request, turning a panic in the worker into an error reply.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_models_catching(run: impl FnOnce() -> ModelsReply) -> ModelsReply {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(reply) => reply,
+        Err(payload) => ModelsReply {
+            ok: false,
+            ids: Vec::new(),
+            text: crate::tf!("The request stopped with an unexpected error: {message}", message = panic_message(payload.as_ref())),
+        },
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_models_request(request: ModelsRequest) {
+    let (tx, rx) = channel::<ModelsReply>();
+    if let Ok(mut slot) = MODELS_RX.lock() {
+        *slot = Some(rx);
+    }
+    let language = request.language;
+    std::thread::spawn(move || {
+        let reply = crate::i18n::with_language(language, || run_models_catching(|| run_models_request(&request)));
+        let _ = tx.send(reply);
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_models_request(_request: ModelsRequest) {
+    let (tx, rx) = channel::<ModelsReply>();
+    let _ = tx.send(ModelsReply {
+        ok: false,
+        ids: Vec::new(),
+        text: "The web build cannot call an API or a local CLI; paste a JSON plan manually instead.".to_string(),
+    });
+    if let Ok(mut slot) = MODELS_RX.lock() {
+        *slot = Some(rx);
+    }
+}
+
+fn cancel_models_pending() {
+    if let Ok(mut slot) = MODELS_RX.lock() {
+        *slot = None;
+    }
+}
+
+/// Ask the current preset's endpoint for its model names (`GET {base_url}/models`). Only the
+/// current preset's own key slot (or its environment variables) is read.
+fn fetch_models(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>) {
+    st.error = None;
+    if st.models_busy {
+        return;
+    }
+    let base = st.base_url.trim().to_string();
+    if base.is_empty() {
+        st.error = Some(crate::i18n::t("Enter a Base URL").to_string());
+        return;
+    }
+    let preset = preset_of(&st.preset);
+    let resolved = resolve_api_key_with(preset, st.api_key(), env);
+    if preset.needs_key && resolved.is_none() {
+        let names = preset.env.join(" / ");
+        st.error = Some(crate::tf!("API key missing. Type it in API Key or set an environment variable ({names}).", names = names));
+        return;
+    }
+    let api_key = resolved.map(|(k, _)| k).unwrap_or_default();
+    st.status = None;
+    st.models.clear();
+    st.models_base = base.clone();
+    st.models_busy = true;
+    spawn_models_request(ModelsRequest { url: models_endpoint(&base), api_key, language });
+}
+
+/// Take the next model-list reply from the background thread, if any. Never blocks.
+fn poll_models(ctx: &egui::Context, st: &mut State) {
+    let outcome = {
+        let Ok(guard) = MODELS_RX.lock() else { return };
+        match guard.as_ref() {
+            None => return,
+            Some(rx) => rx.try_recv(),
+        }
+    };
+    match outcome {
+        Ok(reply) => {
+            cancel_models_pending();
+            st.models_busy = false;
+            if reply.ok {
+                st.error = None;
+                let count = reply.ids.len();
+                st.models = reply.ids;
+                st.status = Some(crate::tf!("Model list loaded: {count}", count = count));
+            } else {
+                st.error = Some(reply.text);
+            }
+            ctx.request_repaint();
+        }
+        Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        Err(TryRecvError::Disconnected) => {
+            cancel_models_pending();
+            st.models_busy = false;
+            st.error = Some(crate::i18n::t("The request ended without a reply").to_string());
+        }
+    }
+}
+
+/// The user message for one request: when the toggle is on and a summary was built, the
+/// current-drawing block goes in front of the typed request.
+fn request_user_text(prompt: &str, drawing_info: Option<&str>, include_context: bool) -> String {
+    match drawing_info.filter(|s| !s.trim().is_empty()) {
+        Some(info) if include_context => format!("{info}\n\n[요청]\n{prompt}"),
+        _ => prompt.to_string(),
+    }
+}
+
+/// A number as the drawing summary prints it: two decimals at most, no trailing zeros.
+fn fmt_summary_num(v: f64) -> String {
+    let s = format!("{v:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_string() }
+}
+
+/// The KS sheet a frame in model space describes: size, scale, portrait, binding margin and the
+/// sheet's bottom-left origin (the `paper` trim rectangle's low corner).
+fn ks_sheet_summary(d: &cadcraft_doc::Drawing) -> Option<(cadcraft_engine::cmd::kspaper::KsSize, f64, bool, f64, f64, f64)> {
+    use cadcraft_engine::cmd::kspaper;
+    for e in d.model.iter() {
+        if !kspaper::is_ks_entity(e) {
+            continue;
+        }
+        let cadcraft_doc::EntityKind::LwPolyline(pl) = &e.kind else { continue };
+        if !pl.closed {
+            continue;
+        }
+        let Some((size, scale, portrait, margin)) = kspaper::read_sheet_tag(e) else { continue };
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        for v in &pl.vertices {
+            x0 = x0.min(v.p.x);
+            y0 = y0.min(v.p.y);
+        }
+        if x0.is_finite() && y0.is_finite() {
+            return Some((size, scale, portrait, margin, x0, y0));
+        }
+    }
+    None
+}
+
+/// A short, readable summary of the open drawing sent in front of a request: object count by
+/// kind, the current layer and the first layers, the KS sheet (size, scale, origin), the dimension
+/// style and the extents with how many objects are selected. It reads the drawing itself only —
+/// never a file path, the document title or a key.
+fn drawing_summary(d: &cadcraft_doc::Drawing, selected: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("[현재 도면 정보 — 요청에 필요한 부분만 참고용으로 사용]\n".to_string());
+
+    let total = d.model.iter().count();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in d.model.iter() {
+        *counts.entry(e.kind.type_name()).or_default() += 1;
+    }
+    let mut by_kind: Vec<(&str, usize)> = counts.into_iter().collect();
+    by_kind.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let shown: Vec<String> = by_kind.iter().take(SUMMARY_KINDS).map(|(name, n)| format!("{name} {n}")).collect();
+    let rest_kinds = by_kind.len().saturating_sub(SUMMARY_KINDS);
+    let kinds = if shown.is_empty() {
+        String::new()
+    } else if rest_kinds > 0 {
+        format!(" ({}, … 외 {rest_kinds}종)", shown.join(", "))
+    } else {
+        format!(" ({})", shown.join(", "))
+    };
+    let cur_layer = d.header.str("CLAYER", "0");
+    lines.push(format!("- 객체: 모델 공간 {total}개{kinds} · 현재 도면층: {cur_layer}"));
+
+    let layers: Vec<&str> = d.layers.iter().map(|l| l.name.as_str()).collect();
+    if !layers.is_empty() {
+        let names: Vec<&str> = layers.iter().take(SUMMARY_LAYERS).copied().collect();
+        let rest = layers.len().saturating_sub(SUMMARY_LAYERS);
+        let tail = if rest > 0 { format!(", … 외 {rest}개") } else { String::new() };
+        lines.push(format!("- 도면층 {}개: {}{tail}", layers.len(), names.join(", ")));
+    }
+
+    if let Some((size, scale, portrait, margin, ox, oy)) = ks_sheet_summary(d) {
+        let (w, h) = size.mm();
+        let (pw, ph) = if portrait { (h, w) } else { (w, h) };
+        lines.push(format!(
+            "- KS 도곽: {} {} · 척도 {} (scale {}) · 원점 ({}, {}) · 도면 크기 {}×{} mm · 왼쪽 여백 {} mm",
+            size.label(),
+            if portrait { "세로" } else { "가로" },
+            cadcraft_engine::cmd::kspaper::scale_label(scale),
+            fmt_summary_num(scale),
+            fmt_summary_num(ox),
+            fmt_summary_num(oy),
+            fmt_summary_num(pw * scale),
+            fmt_summary_num(ph * scale),
+            fmt_summary_num(margin)
+        ));
+    } else {
+        lines.push("- KS 도곽: 없음".to_string());
+    }
+
+    let dimstyle = d.header.str("DIMSTYLE", "");
+    let dimscale = d.header.f64("DIMSCALE", 1.0);
+    if dimstyle.is_empty() {
+        lines.push(format!("- 치수 스타일: Standard · DIMSCALE {}", fmt_summary_num(dimscale)));
+    } else {
+        lines.push(format!("- 치수 스타일: {dimstyle} · DIMSCALE {}", fmt_summary_num(dimscale)));
+    }
+
+    let ext = d.extents(&cadcraft_doc::Space::Model);
+    let range = if ext.is_empty() {
+        "없음".to_string()
+    } else {
+        format!(
+            "{} × {} ({}, {})~({}, {})",
+            fmt_summary_num(ext.width()),
+            fmt_summary_num(ext.height()),
+            fmt_summary_num(ext.min.x),
+            fmt_summary_num(ext.min.y),
+            fmt_summary_num(ext.max.x),
+            fmt_summary_num(ext.max.y)
+        )
+    };
+    lines.push(format!("- 선택: {selected}개 · 전체 범위: {range}"));
+    lines.join("\n")
+}
+
 fn begin_request(st: &mut State, prompt: String, request: Request) {
     st.history.push(ChatEntry::user(&prompt));
     st.proposal = None;
@@ -666,8 +1018,9 @@ fn begin_request(st: &mut State, prompt: String, request: Request) {
 }
 
 /// Send the prompt through the current connection mode. Validation errors land in `st.error`
-/// without touching the network or the drawing.
-fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>) {
+/// without touching the network or the drawing. `drawing_info` is the current-drawing summary
+/// (see [`drawing_summary`]); it goes in front of the request only while `include_context` is on.
+fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>, drawing_info: Option<&str>) {
     st.error = None;
     st.status = None;
     if st.busy {
@@ -678,6 +1031,7 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
         st.error = Some(crate::i18n::t("Enter a request first").to_string());
         return;
     }
+    let user = request_user_text(&prompt, drawing_info, st.include_context);
     match st.mode {
         ConnectionMode::Mcp => {
             st.status = Some(crate::i18n::t("MCP mode connects external tools; no request is sent from here").to_string());
@@ -701,14 +1055,8 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
                 return;
             }
             let api_key = resolved.map(|(k, _)| k).unwrap_or_default();
-            let request = Request::Api(ApiRequest {
-                endpoint: chat_endpoint(&base),
-                model,
-                api_key,
-                system: SYSTEM_PROMPT.to_string(),
-                user: prompt.clone(),
-                language,
-            });
+            let request =
+                Request::Api(ApiRequest { endpoint: chat_endpoint(&base), model, api_key, system: SYSTEM_PROMPT.to_string(), user, language });
             begin_request(st, prompt, request);
         }
         ConnectionMode::Cli => {
@@ -717,14 +1065,14 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
                 st.error = Some(crate::i18n::t("Enter a CLI command (e.g. claude -p)").to_string());
                 return;
             }
-            let request = Request::Cli(CliRequest { command, system: SYSTEM_PROMPT.to_string(), user: prompt.clone(), language });
+            let request = Request::Cli(CliRequest { command, system: SYSTEM_PROMPT.to_string(), user, language });
             begin_request(st, prompt, request);
         }
     }
 }
 
-fn submit(st: &mut State, language: &'static str) {
-    submit_with_env(st, language, &env_lookup);
+fn submit(st: &mut State, language: &'static str, drawing_info: Option<&str>) {
+    submit_with_env(st, language, &env_lookup, drawing_info);
 }
 
 /// A reply arrived: store it in the history and turn it into a proposal (never auto-run).
@@ -820,6 +1168,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
             None => {
                 // A reply still on its way belongs to the earlier drawing (or a closed panel).
                 cancel_pending();
+                cancel_models_pending();
                 AI_GEN.fetch_add(1, Ordering::Relaxed);
                 let mut st = State::new(AI_GEN.load(Ordering::Relaxed), uid, &app.ui.ks_ai);
                 st.open = true;
@@ -833,6 +1182,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         // The drawing changed under an open panel: drop any reply meant for the old drawing.
         if temp::<State>(&ctx, STATE_KEY).is_some_and(|s| s.generation != generation || s.uid != uid) {
             cancel_pending();
+            cancel_models_pending();
         }
         return;
     };
@@ -843,10 +1193,13 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 
     poll_reply(&ctx, &mut st);
+    poll_models(&ctx, &mut st);
 
     let t = Tokens::get();
     let mut close_clicked = false;
     let mut send_clicked = false;
+    let mut models_clicked = false;
+    let mut model_pick: Option<String> = None;
     let mut mode_clicked: Option<ConnectionMode> = None;
     let mut preset_clicked: Option<usize> = None;
     let mut chip_clicked: Option<usize> = None;
@@ -947,8 +1300,31 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                                 ui.add_space(2.0);
                                 ui.label(RichText::new(crate::i18n::t("Base URL")).weak());
                                 ui.add(egui::TextEdit::singleline(&mut st.base_url).desired_width(inner_w).hint_text(preset.base_url));
-                                ui.label(RichText::new(crate::i18n::t("Model name")).weak());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(crate::i18n::t("Model name")).weak());
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let list_label = if st.models_busy { crate::i18n::t("Loading...") } else { crate::i18n::t("List") };
+                                        let resp = ui
+                                            .add_enabled(!st.models_busy, egui::Button::new(RichText::new(list_label).small()))
+                                            .on_hover_text(crate::i18n::t("Load model names from the endpoint (/models)"));
+                                        if resp.clicked() {
+                                            models_clicked = true;
+                                        }
+                                    });
+                                });
                                 ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(inner_w).hint_text(preset.model));
+                                if !st.models.is_empty() && st.models_base == st.base_url.trim() {
+                                    let shown = if st.model.trim().is_empty() { crate::i18n::t("Choose from the list") } else { st.model.trim() };
+                                    egui::ComboBox::from_id_salt("ks_ai_model_list").selected_text(shown).width(inner_w).show_ui(ui, |ui| {
+                                        egui::ScrollArea::vertical().id_salt("ks_ai_model_list_scroll").max_height(220.0).show(ui, |ui| {
+                                            for id in &st.models {
+                                                if ui.selectable_label(st.model.trim() == id.as_str(), id.as_str()).clicked() {
+                                                    model_pick = Some(id.clone());
+                                                }
+                                            }
+                                        });
+                                    });
+                                }
                                 ui.label(RichText::new(crate::i18n::t("API Key")).weak());
                                 let key_hint = preset.env.first().copied().unwrap_or("");
                                 ui.add(egui::TextEdit::singleline(st.api_key_slot()).desired_width(inner_w).password(true).hint_text(key_hint));
@@ -1012,6 +1388,11 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                                     }
                                 }
                             });
+                            ui.add(egui::Checkbox::new(
+                                &mut st.include_context,
+                                RichText::new(crate::i18n::t("Include current drawing info")).small(),
+                            ))
+                            .on_hover_text(crate::i18n::t("Send a short summary of the open drawing with the request"));
                             ui.add_space(3.0);
                             let send_label = if st.busy { crate::i18n::t("Waiting for the reply...") } else { crate::i18n::t("Send request") };
                             let send = egui::Button::new(RichText::new(send_label).strong().color(Color32::WHITE))
@@ -1147,6 +1528,17 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         st.base_url = p.base_url.to_string();
         st.model = p.model.to_string();
         st.error = None;
+        // A model list fetched for the earlier endpoint does not belong to this one.
+        st.models.clear();
+        st.models_base.clear();
+        st.models_busy = false;
+        cancel_models_pending();
+    }
+    if let Some(id) = model_pick {
+        st.model = id;
+    }
+    if models_clicked {
+        fetch_models(&mut st, app.language(), &env_lookup);
     }
     if let Some(i) = chip_clicked
         && let Some((_, text)) = QUICK_CHIPS.get(i)
@@ -1179,7 +1571,8 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     if send_clicked {
-        submit(&mut st, app.language());
+        let info = app.session.doc().ok().map(|d| drawing_summary(d, app.session.selection().len()));
+        submit(&mut st, app.language(), info.as_deref());
     }
     if reject_clicked {
         st.proposal = None;
@@ -1195,6 +1588,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         st.open = false;
         st.busy = false;
         cancel_pending();
+        cancel_models_pending();
     }
     // Remember the connection settings (never the API key).
     if st.open {
@@ -1228,6 +1622,14 @@ mod tests {
             *slot = Some(rx);
         }
         let _ = tx.send(Reply { ok: true, text: text.to_string() });
+    }
+
+    fn send_test_models(ids: &[&str]) {
+        let (tx, rx) = channel::<ModelsReply>();
+        if let Ok(mut slot) = MODELS_RX.lock() {
+            *slot = Some(rx);
+        }
+        let _ = tx.send(ModelsReply { ok: true, ids: ids.iter().map(|s| s.to_string()).collect(), text: String::new() });
     }
 
     #[test]
@@ -1355,23 +1757,23 @@ mod tests {
         let _g = lock();
         crate::i18n::with_language("ko", || {
             let mut st = State::new(1, None, &KsAiSettings::default());
-            submit_with_env(&mut st, "ko", &|_| None);
+            submit_with_env(&mut st, "ko", &|_| None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("요청"), "{:?}", st.error);
             assert!(!st.busy);
 
             st.prompt = "원 그려줘".into();
             st.base_url.clear();
-            submit_with_env(&mut st, "ko", &|_| None);
+            submit_with_env(&mut st, "ko", &|_| None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("Base URL"), "{:?}", st.error);
             assert!(!st.busy);
 
             st.base_url = "https://openrouter.ai/api/v1".into();
             st.model.clear();
-            submit_with_env(&mut st, "ko", &|_| None);
+            submit_with_env(&mut st, "ko", &|_| None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("모델"), "{:?}", st.error);
 
             st.model = "openai/gpt-oss-20b:free".into();
-            submit_with_env(&mut st, "ko", &|_| None);
+            submit_with_env(&mut st, "ko", &|_| None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("OPENROUTER_API_KEY"), "{:?}", st.error);
             assert!(!st.busy, "no request is sent without a key");
             assert_eq!(st.prompt, "원 그려줘", "the prompt stays for editing");
@@ -1477,7 +1879,7 @@ mod tests {
                 assert!(st.status.as_deref().unwrap_or("").contains("미리보기"), "{:?}", st.status);
                 assert_eq!(st.history.len(), 1, "assistant reply is in the history");
             }
-            assert_eq!(entity_count(&h.state()), 0, "nothing touches the drawing before acceptance");
+            assert_eq!(entity_count(h.state()), 0, "nothing touches the drawing before acceptance");
 
             h.get_by_label(crate::i18n::t("Accept (run on drawing)")).click();
             h.run_steps(2);
@@ -1487,10 +1889,10 @@ mod tests {
                 assert!(st.error.is_none(), "{:?}", st.error);
                 assert!(st.status.as_deref().unwrap_or("").contains("실행했습니다"), "{:?}", st.status);
             }
-            assert_eq!(entity_count(&h.state()), 2, "line and circle drawn");
+            assert_eq!(entity_count(h.state()), 2, "line and circle drawn");
             assert_eq!(h.state().session.state().unwrap().undo.len(), 1, "the turn is one undo group");
             h.state_mut().run("undo", json!({ "count": 1 })).unwrap();
-            assert_eq!(entity_count(&h.state()), 0, "one undo reverts the whole turn");
+            assert_eq!(entity_count(h.state()), 0, "one undo reverts the whole turn");
 
             // A second reply can be rejected: the drawing stays as it was.
             send_test_reply(r#"[{"cmd":"circle","params":{"center":[0,0],"radius":5},"label":"원"}]"#);
@@ -1503,7 +1905,7 @@ mod tests {
                 assert!(st.proposal.is_none());
                 assert!(st.status.as_deref().unwrap_or("").contains("거부"), "{:?}", st.status);
             }
-            assert_eq!(entity_count(&h.state()), 0, "a rejected plan does not change the drawing");
+            assert_eq!(entity_count(h.state()), 0, "a rejected plan does not change the drawing");
         });
     }
 
@@ -1699,7 +2101,7 @@ mod tests {
             assert!(st.manual_open && st.manual_json.contains("circle"), "the plan is editable in the manual box");
             assert!(st.error.as_deref().unwrap_or("").contains("되돌렸"), "{:?}", st.error);
         }
-        assert_eq!(entity_count(&h.state()), 0, "the failing turn was rolled back entirely");
+        assert_eq!(entity_count(h.state()), 0, "the failing turn was rolled back entirely");
     }
 
     #[test]
@@ -1737,7 +2139,7 @@ mod tests {
             assert_eq!(plan.steps[0].cmd, "line");
             assert_eq!(plan.steps[0].label, "윗변");
         }
-        assert_eq!(entity_count(&h.state()), 0, "preview never runs the plan");
+        assert_eq!(entity_count(h.state()), 0, "preview never runs the plan");
 
         // Invalid JSON reports the parse error; a blocked command reports the guardrail error.
         {
@@ -1853,6 +2255,196 @@ mod tests {
     }
 
     #[test]
+    fn system_prompt_spells_out_the_kspaper_kstitle_and_ksparts_schemas() {
+        // The model gets the exact parameter names, types and the numeric-scale rule it needs.
+        for needle in [
+            "kspaper{",
+            "size:\"a1\"|\"a2\"|\"a3\"|\"a4\"",
+            "scale: 양수 숫자",
+            "1:2 → 2",
+            "2:1 → 0.5",
+            "문자열 금지",
+            "kstitle{",
+            "company",
+            "drawingTitle",
+            "drawingNo",
+            "author",
+            "projection?",
+            "ksparts{",
+            "hex_bolt_partial",
+            "snapring",
+            "at?: [x,y]",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
+        }
+        // No file parameter is ever invited.
+        assert!(SYSTEM_PROMPT.contains("파일 파라미터는 절대 쓰지 마세요"));
+    }
+
+    #[test]
+    fn drawing_summary_lists_counts_layers_ks_sheet_dimension_style_and_extents() {
+        let mut a = app();
+        a.session.execute("kspaper", &json!({ "size": "a3", "scale": "1:2", "orientation": "landscape" })).unwrap();
+        a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 50.0]] })).unwrap();
+        a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+        let d = a.session.doc().unwrap();
+        let text = drawing_summary(d, 2);
+        assert!(text.starts_with("[현재 도면 정보"), "{text}");
+        assert!(text.contains("- 객체: 모델 공간 25개"), "{text}");
+        assert!(text.contains("현재 도면층: 0"), "{text}");
+        assert!(text.contains("도면층 9개: 0, Defpoints, 01_외형선"), "{text}");
+        assert!(text.contains("KS_BORDER, … 외 1개"), "{text}");
+        assert!(text.contains("KS 도곽: A3 가로 · 척도 1:2 (scale 2) · 원점 (0, 0) · 도면 크기 840×594 mm"), "{text}");
+        assert!(text.contains("치수 스타일: KS_DIM_A3_1_2 · DIMSCALE 2"), "{text}");
+        assert!(text.contains("선택: 2개 · 전체 범위: 840 × 594 (0, 0)~(840, 594)"), "{text}");
+        // The drawing only: no path separator, file name or key.
+        assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+
+        // An empty drawing still describes itself, with no KS sheet and no extents.
+        let empty = app();
+        let text = drawing_summary(empty.session.doc().unwrap(), 0);
+        assert!(text.contains("- 객체: 모델 공간 0개 · 현재 도면층: 0"), "{text}");
+        assert!(text.contains("- KS 도곽: 없음"), "{text}");
+        assert!(text.contains("- 선택: 0개 · 전체 범위: 없음"), "{text}");
+    }
+
+    #[test]
+    fn request_user_text_puts_the_summary_in_front_only_when_the_toggle_is_on() {
+        let info = "[현재 도면 정보 — 참고]\n- 객체: 모델 공간 3개";
+        let on = request_user_text("원 그려줘", Some(info), true);
+        assert!(on.starts_with(info), "{on}");
+        assert!(on.ends_with("[요청]\n원 그려줘"), "{on}");
+        assert_eq!(request_user_text("원 그려줘", Some(info), false), "원 그려줘", "the toggle is off");
+        assert_eq!(request_user_text("원 그려줘", None, true), "원 그려줘", "no drawing to describe");
+        assert_eq!(request_user_text("원 그려줘", Some("   "), true), "원 그려줘", "a blank summary is ignored");
+    }
+
+    #[test]
+    fn models_endpoint_and_reply_parsing_handle_openai_compatible_shapes() {
+        assert_eq!(models_endpoint("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/models");
+        assert_eq!(models_endpoint("https://openrouter.ai/api/v1/"), "https://openrouter.ai/api/v1/models");
+        assert_eq!(models_endpoint("http://localhost:11434/v1/chat/completions"), "http://localhost:11434/v1/models");
+        let body =
+            r#"{"object":"list","data":[{"id":"gemini-2.5-flash"},{"id":"gemini-2.5-pro"},{"id":"gemini-2.5-flash"},{"id":""},{"name":"qwen3:8b"}]}"#;
+        assert_eq!(extract_model_ids(body), ["gemini-2.5-flash", "gemini-2.5-pro", "qwen3:8b"]);
+        assert!(extract_model_ids("not json").is_empty());
+        assert!(extract_model_ids("{}").is_empty());
+        let many = format!("{{\"data\":[{}]}}", (0..MAX_MODELS + 20).map(|i| format!("{{\"id\":\"m{i}\"}}")).collect::<Vec<_>>().join(","));
+        assert_eq!(extract_model_ids(&many).len(), MAX_MODELS);
+    }
+
+    #[test]
+    fn models_request_fetches_the_list_from_a_local_endpoint_and_reports_failures() {
+        let _g = lock();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::{Read as _, Write as _};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let mut seen = String::new();
+                for (body, status) in [
+                    (r#"{"object":"list","data":[{"id":"alpha"},{"id":"beta"}]}"#, "200 OK"),
+                    (r#"{"error":{"message":"invalid api key"}}"#, "401 Unauthorized"),
+                ] {
+                    let Ok((mut sock, _)) = listener.accept() else { return seen };
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).unwrap_or(0);
+                    seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes());
+                    let _ = sock.flush();
+                }
+                seen
+            });
+            let good = ModelsRequest { url: format!("http://127.0.0.1:{port}/models"), api_key: "test-key".into(), language: "ko" };
+            let reply = run_models_catching(|| run_models_request(&good));
+            assert!(reply.ok, "{}", reply.text);
+            assert_eq!(reply.ids, ["alpha", "beta"]);
+            let bad = ModelsRequest { url: format!("http://127.0.0.1:{port}/models"), api_key: "bad-key".into(), language: "ko" };
+            let reply = crate::i18n::with_language("ko", || run_models_catching(|| run_models_request(&bad)));
+            assert!(!reply.ok);
+            assert!(reply.text.contains("401") && reply.text.contains("invalid api key"), "{}", reply.text);
+            let seen = server.join().unwrap().to_ascii_lowercase();
+            assert!(seen.contains("get /models http/1.1"), "{seen}");
+            assert!(seen.contains("authorization: bearer test-key"), "{seen}");
+        }
+    }
+
+    #[test]
+    fn context_toggle_and_model_list_work_in_the_panel() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        h.run_steps(2);
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        h.run_steps(2);
+        assert!(is_open(&h.ctx));
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().include_context, "the drawing summary is sent by default");
+
+        // The one-line toggle turns the summary off and on again.
+        h.get_by_label(crate::i18n::t("Include current drawing info")).click();
+        h.run_steps(2);
+        assert!(!temp::<State>(&h.ctx, STATE_KEY).unwrap().include_context);
+        h.get_by_label(crate::i18n::t("Include current drawing info")).click();
+        h.run_steps(2);
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().include_context);
+
+        // `List` with no base URL says why instead of starting a request.
+        {
+            let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            st.base_url.clear();
+            set_temp(&h.ctx, STATE_KEY, st);
+        }
+        h.run_steps(1);
+        h.get_by_label(crate::i18n::t("List")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.error.as_deref().unwrap_or("").contains("Base URL"), "{:?}", st.error);
+            assert!(st.models.is_empty() && !st.models_busy, "nothing was fetched");
+        }
+
+        // A model-list reply fills the drop-down under the model name; picking one sets the model.
+        {
+            let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            st.base_url = "https://openrouter.ai/api/v1".into();
+            st.models_busy = true;
+            st.models_base = st.base_url.clone();
+            set_temp(&h.ctx, STATE_KEY, st);
+        }
+        send_test_models(&["openai/gpt-oss-20b:free", "google/gemma-3-27b:free"]);
+        h.run_steps(3);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!(st.models, ["openai/gpt-oss-20b:free", "google/gemma-3-27b:free"]);
+            assert!(!st.models_busy);
+            assert!(st.status.as_deref().unwrap_or("").contains('2'), "{:?}", st.status);
+        }
+        h.get_by_role(egui::accesskit::Role::ComboBox).click();
+        h.run_steps(3);
+        h.get_by_label("google/gemma-3-27b:free").click();
+        h.run_steps(3);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().model, "google/gemma-3-27b:free");
+
+        // Switching preset drops the list of the earlier endpoint.
+        h.get_by_label("Groq").click();
+        h.run_steps(2);
+        let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+        assert!(st.models.is_empty() && st.models_base.is_empty(), "the old endpoint's list is gone");
+        assert!(h.query_by_role(egui::accesskit::Role::ComboBox).is_none(), "no drop-down without a list");
+    }
+
+    #[test]
     fn new_labels_are_translated_to_korean_and_chinese() {
         let _g = lock();
         let ko = [
@@ -1886,6 +2478,17 @@ mod tests {
             ("Flange 3 circles", "플랜지 원 3개"),
             ("M10 bolt front view", "M10 볼트 정면"),
             ("Fill title block", "표제란 채우기"),
+            ("Include current drawing info", "현재 도면 정보 함께 보내기"),
+            (
+                "Send a short summary of the open drawing with the request",
+                "요청과 함께 현재 도면의 요약(객체 수·도면층·KS 도곽·치수 스타일·범위)을 보냅니다",
+            ),
+            ("Loading...", "불러오는 중..."),
+            ("List", "목록"),
+            ("Load model names from the endpoint (/models)", "엔드포인트의 /models 에서 모델 이름을 불러옵니다"),
+            ("Choose from the list", "목록에서 선택"),
+            ("Model list loaded: {count}", "모델 목록을 불러왔습니다: {count}개"),
+            ("No models in the API reply", "API 응답에 모델 목록이 없습니다"),
         ];
         for (en, ko_text) in ko {
             assert_eq!(crate::i18n::tr("ko", en), ko_text, "ko label {en}");
@@ -1917,6 +2520,14 @@ mod tests {
             ("Flange 3 circles", "法兰 3 个圆"),
             ("M10 bolt front view", "M10 螺栓正视图"),
             ("Fill title block", "填写标题栏"),
+            ("Include current drawing info", "随请求附带当前图形信息"),
+            ("Send a short summary of the open drawing with the request", "随请求发送当前图形的摘要（对象数、图层、KS 图框、尺寸样式、范围）"),
+            ("Loading...", "正在加载..."),
+            ("List", "列表"),
+            ("Load model names from the endpoint (/models)", "从端点的 /models 获取模型名称"),
+            ("Choose from the list", "从列表中选择"),
+            ("Model list loaded: {count}", "已加载模型列表：{count} 个"),
+            ("No models in the API reply", "API 响应中没有模型列表"),
         ];
         for (en, zh_text) in zh {
             assert_eq!(crate::i18n::tr("zh", en), zh_text, "zh label {en}");

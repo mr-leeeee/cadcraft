@@ -374,6 +374,7 @@ pub fn run_bom(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     if let Some(path) = &csv {
+        crate::file_access::check_write(path).map_err(|e| bad("ksbom", e))?;
         let text = bom_csv(&table);
         std::fs::write(path, text.as_bytes()).map_err(|e| bad("ksbom", format!("CSV를 쓰지 못했습니다 ({path}): {e}")))?;
     }

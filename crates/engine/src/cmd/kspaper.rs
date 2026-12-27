@@ -188,8 +188,7 @@ pub fn parse_params(p: &Value) -> std::result::Result<KsPaperParams, String> {
         out.size = KsSize::from_key(key).ok_or_else(|| format!("알 수 없는 용지 크기 `{key}`: a1, a2, a3, a4"))?;
     }
     if let Some(v) = p.get("scale").filter(|v| !v.is_null()) {
-        let s = v.as_f64().filter(|x| x.is_finite() && *x > 0.0).ok_or_else(|| "`scale`은(는) 0보다 큰 숫자여야 합니다".to_string())?;
-        out.scale = s;
+        out.scale = parse_scale(v)?;
     }
     if let Some(v) = p.get("orientation").filter(|v| !v.is_null()) {
         let o = v.as_str().ok_or_else(|| "`orientation`은(는) landscape 또는 portrait여야 합니다".to_string())?;
@@ -230,6 +229,45 @@ pub fn scale_label(scale: f64) -> String {
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     };
     if scale >= 1.0 { format!("1:{}", trim(scale)) } else { format!("{}:1", trim(1.0 / scale)) }
+}
+
+/// The `scale` parameter as a drawing scale: a positive number (`2`, `0.5`) or a ratio / number
+/// string (`"1:2"` → 2, `"2:1"` → 0.5, `"1:1.5"` → 1.5, `"1"` → 1) — the inverse of
+/// [`scale_label`]. Zero, negative, NaN, infinite and malformed values are refused.
+fn parse_scale(v: &Value) -> std::result::Result<f64, String> {
+    if let Some(n) = v.as_f64() {
+        return if n.is_finite() && n > 0.0 {
+            Ok(n)
+        } else {
+            Err("`scale`은(는) 0보다 큰 숫자 또는 비율 문자열(예: \"1:2\", \"2:1\", \"1:1.5\")이어야 합니다".to_string())
+        };
+    }
+    match v.as_str() {
+        Some(text) => parse_scale_text(text).ok_or_else(|| {
+            format!("`scale` {text:?}을(를) 해석할 수 없습니다 — 0보다 큰 숫자 또는 비율(예: \"1:2\", \"2:1\", \"1:1.5\")여야 합니다")
+        }),
+        None => Err("`scale`은(는) 0보다 큰 숫자 또는 비율 문자열(예: \"1:2\", \"2:1\", \"1:1.5\")이어야 합니다".to_string()),
+    }
+}
+
+/// Parse a scale text: `"1:2"` (paper : drawing) is scale 2, `"2:1"` is 0.5, `"1"` is 1. `None`
+/// for anything that is not a positive finite scale.
+fn parse_scale_text(text: &str) -> Option<f64> {
+    let positive = |part: &str| -> Option<f64> {
+        let v = part.trim().parse::<f64>().ok()?;
+        (v.is_finite() && v > 0.0).then_some(v)
+    };
+    let t = text.trim();
+    match t.split_once(':') {
+        None => positive(t),
+        Some((paper, drawing)) => {
+            if drawing.contains(':') {
+                return None;
+            }
+            let scale = positive(drawing)? / positive(paper)?;
+            (scale.is_finite() && scale > 0.0).then_some(scale)
+        }
+    }
 }
 
 /// The title block's line positions and labels, in drawing units.
@@ -959,7 +997,21 @@ mod tests {
             json!({ "size": 4 }),
             json!({ "scale": 0.0 }),
             json!({ "scale": -1.0 }),
-            json!({ "scale": "1:2" }),
+            json!({ "scale": true }),
+            json!({ "scale": "" }),
+            json!({ "scale": "abc" }),
+            json!({ "scale": "0" }),
+            json!({ "scale": "-2" }),
+            json!({ "scale": "1:0" }),
+            json!({ "scale": "0:1" }),
+            json!({ "scale": "-1:2" }),
+            json!({ "scale": "1:-2" }),
+            json!({ "scale": "1:2:3" }),
+            json!({ "scale": "1:" }),
+            json!({ "scale": ":2" }),
+            json!({ "scale": "1:inf" }),
+            json!({ "scale": "1:NaN" }),
+            json!({ "scale": "1e-320:1" }),
             json!({ "orientation": "up" }),
             json!({ "title_block": "yes" }),
             json!({ "binding_margin": -1.0 }),
@@ -1016,6 +1068,36 @@ mod tests {
             let expect = w - OTHER_MARGIN - tbw;
             assert!(lefts.iter().any(|x| (x - expect).abs() < 1e-9), "{size}: expected a title block line at x={expect}, got {lefts:?}");
         }
+    }
+
+    #[test]
+    fn ratio_scale_strings_parse_as_the_inverse_of_scale_label() {
+        for (text, scale, label, dim_style) in [
+            ("1:1", 1.0, "1:1", "KS_DIM_A4_1_1"),
+            ("1:2", 2.0, "1:2", "KS_DIM_A4_1_2"),
+            ("2:1", 0.5, "2:1", "KS_DIM_A4_2_1"),
+            ("1:1.5", 1.5, "1:1.5", "KS_DIM_A4_1_1_5"),
+            ("2.5:1", 0.4, "2.5:1", "KS_DIM_A4_2_5_1"),
+            ("1", 1.0, "1:1", "KS_DIM_A4_1_1"),
+            (" 1 : 2 ", 2.0, "1:2", "KS_DIM_A4_1_2"),
+        ] {
+            let mut s = session();
+            let r = run_ks(&mut s, json!({ "scale": text }));
+            assert!((r["scale"].as_f64().unwrap() - scale).abs() < 1e-12, "{text}: scale {}", r["scale"]);
+            assert_eq!(r["scaleLabel"], label, "{text}");
+            assert_eq!(r["dimStyle"], dim_style, "{text}");
+            let d = s.doc().unwrap();
+            assert_eq!(d.header.f64("DIMSCALE", 0.0), scale, "{text} DIMSCALE");
+            assert_eq!(scale_label(scale), label);
+        }
+        // Every label `scale_label` prints reads back as the same scale.
+        for scale in [1.0, 2.0, 0.5, 1.5, 2.5, 5.0, 10.0, 100.0, 0.4, 0.25, 0.2] {
+            let label = scale_label(scale);
+            let back = parse_scale(&json!(label)).unwrap_or_else(|e| panic!("{scale} → {label}: {e}"));
+            assert!((back - scale).abs() < 1e-12, "{scale} → {label} → {back}");
+        }
+        assert_eq!(parse_scale(&json!("1")), Ok(1.0));
+        assert_eq!(parse_scale(&json!(2)), Ok(2.0));
     }
 
     #[test]

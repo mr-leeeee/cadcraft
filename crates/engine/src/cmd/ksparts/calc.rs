@@ -251,7 +251,7 @@ pub fn vbelt_section(key: &str) -> Option<&'static VbeltSection> {
         "씨" => "C",
         other => other,
     };
-    VBELT_SECTIONS.iter().find(|s| s.key == k || s.key.eq_ignore_ascii_case(&k))
+    VBELT_SECTIONS.iter().find(|s| s.key == k || s.key.eq_ignore_ascii_case(k))
 }
 
 /// Bearing rating row from `bearing_rating.tsv` (Cr, C0r in kN).
@@ -769,18 +769,36 @@ pub fn compute_calc_json(p: &Value) -> Result<CalcResult, String> {
     compute_calc(&inp)
 }
 
-fn finish_result(
-    tab: CalcTab,
+/// Whether `x` is not a positive number — zero, negative or NaN (a load/scale input that is
+/// refused).
+fn not_positive(x: f64) -> bool {
+    x.is_nan() || x <= 0.0
+}
+
+/// The parts of a result that [`finish_result`] assembles besides the tab.
+struct ResultDraft {
     title: String,
-    subtitle: &str,
+    subtitle: &'static str,
     inputs: Vec<CalcRow>,
     results: Vec<CalcRow>,
     checks: Vec<KsCheck>,
     summary: String,
     values: Map<String, Value>,
-) -> CalcResult {
-    let verdict = worst(&checks);
-    CalcResult { tab, title, subtitle: subtitle.to_string(), inputs, results, checks, verdict, summary, values }
+}
+
+fn finish_result(tab: CalcTab, d: ResultDraft) -> CalcResult {
+    let verdict = worst(&d.checks);
+    CalcResult {
+        tab,
+        title: d.title,
+        subtitle: d.subtitle.to_string(),
+        inputs: d.inputs,
+        results: d.results,
+        checks: d.checks,
+        verdict,
+        summary: d.summary,
+        values: d.values,
+    }
 }
 
 // ------------------------------- 1 · Bolt -----------------------------------------------
@@ -803,7 +821,7 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
         (None, Some(f)) => (inp.k * f * 1000.0 * d / 1000.0, f * 1000.0),
         (None, None) => return Err("체결 토크 `T`(N·m) 또는 축력 `F`(kN) 중 하나를 입력하세요".into()),
     };
-    if !(t_nm > 0.0) || !(f_n > 0.0) {
+    if not_positive(t_nm) || not_positive(f_n) {
         return Err("체결 토크·축력은 0보다 커야 합니다".into());
     }
     let v_n = inp.shear_kn.max(0.0) * 1000.0;
@@ -897,20 +915,22 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Bolt,
-        title,
-        "KS B 1002 / ISO 898-1 · T = K·F·d · As = π/4·((d2+d3)/2)² · σvm = √(σt²+3τ²)",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS B 1002 / ISO 898-1 · T = K·F·d · As = π/4·((d2+d3)/2)² · σvm = √(σt²+3τ²)",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 
 // ------------------------------- 2 · Shaft ----------------------------------------------
 
 fn compute_shaft(inp: &CalcInput) -> Result<CalcResult, String> {
-    if !(inp.power_kw > 0.0) || !(inp.speed_rpm > 0.0) {
+    if not_positive(inp.power_kw) || not_positive(inp.speed_rpm) {
         return Err("동력 P(kW)와 회전수 N(rpm)은 0보다 커야 합니다".into());
     }
     if inp.bending_nm < 0.0 {
@@ -995,13 +1015,15 @@ fn compute_shaft(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Shaft,
-        title,
-        "KS B 0001 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS B 0001 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 
@@ -1012,7 +1034,7 @@ fn find_key_row(inp: &CalcInput) -> Result<&'static super::KeyWay, String> {
         return find_key(size).ok_or_else(|| format!("키 규격 `{size}`을(를) 찾을 수 없습니다 (예: 8×7, 12×8)"));
     }
     let d = inp.shaft_d;
-    if !(d > 0.0) {
+    if not_positive(d) {
         return Err("축 지름 d는 0보다 커야 합니다".into());
     }
     keyways()
@@ -1023,11 +1045,11 @@ fn find_key_row(inp: &CalcInput) -> Result<&'static super::KeyWay, String> {
 
 fn compute_key(inp: &CalcInput) -> Result<CalcResult, String> {
     let t_nm = inp.torque_nm.ok_or_else(|| "전달 토크 `T`(N·m)를 입력하세요".to_string())?;
-    if !(t_nm > 0.0) {
+    if not_positive(t_nm) {
         return Err("전달 토크 T는 0보다 커야 합니다".into());
     }
     let d = inp.shaft_d;
-    if !(d > 0.0) {
+    if not_positive(d) {
         return Err("축 지름 d는 0보다 커야 합니다".into());
     }
     let row = find_key_row(inp)?;
@@ -1036,7 +1058,7 @@ fn compute_key(inp: &CalcInput) -> Result<CalcResult, String> {
         Some(v) => return Err(format!("키 길이 L은 0보다 커야 합니다 (입력: {v})")),
         None => default_key_length(row),
     };
-    if !(inp.key_tau_a > 0.0) || !(inp.key_sigma_a > 0.0) {
+    if not_positive(inp.key_tau_a) || not_positive(inp.key_sigma_a) {
         return Err("키 허용응력(τa, σa)은 0보다 커야 합니다".into());
     }
     let ft = 2.0 * t_nm * 1000.0 / d;
@@ -1136,13 +1158,15 @@ fn compute_key(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Key,
-        title,
-        "KS B 1311 / JIS B 1301 · τ = 2T/(d·b·L) · σb = 4T/(d·h·L) · L_min = max(2T/(d·b·τa), 4T/(d·h·σa))",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS B 1311 / JIS B 1301 · τ = 2T/(d·b·L) · σb = 4T/(d·h·L) · L_min = max(2T/(d·b·τa), 4T/(d·h·σa))",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 
@@ -1186,16 +1210,16 @@ fn compute_bearing(inp: &CalcInput) -> Result<CalcResult, String> {
         .ok_or_else(|| format!("베어링 {}의 정격하중(Cr, C0r)이 표에 없습니다 — `C`(동정격, kN)를 직접 입력하세요", row.size))?;
     let c = inp.c_dyn.unwrap_or(rating.c);
     let c0 = inp.c_static.unwrap_or(rating.c0);
-    if !(c > 0.0) || !(c0 > 0.0) {
+    if not_positive(c) || not_positive(c0) {
         return Err("기본 동정격하중 C와 정정격하중 C0는 0보다 커야 합니다".into());
     }
-    if !(inp.speed_rpm > 0.0) {
+    if not_positive(inp.speed_rpm) {
         return Err("회전수 N(rpm)은 0보다 커야 합니다".into());
     }
     if inp.fr < 0.0 || inp.fa < 0.0 || (inp.fr == 0.0 && inp.fa == 0.0 && inp.p_override.is_none()) {
         return Err("방사하중 Fr과 축하중 Fa은 0 이상이어야 하며, 둘 다 0일 수 없습니다".into());
     }
-    if !(inp.load_factor > 0.0) {
+    if not_positive(inp.load_factor) {
         return Err("하중계수 fd는 0보다 커야 합니다".into());
     }
     let (e, y, x_factor, p_eq) = if let Some(p) = inp.p_override {
@@ -1206,16 +1230,14 @@ fn compute_bearing(inp: &CalcInput) -> Result<CalcResult, String> {
         if inp.fa == 0.0 || (inp.fr > 0.0 && inp.fa / inp.fr <= e) { (e, y, 1.0, inp.fr) } else { (e, y, 0.56, 0.56 * inp.fr + y * inp.fa) }
     };
     let p_design = inp.load_factor * p_eq;
-    if !(p_design > 0.0) {
+    if not_positive(p_design) {
         return Err("등가동하중 P가 0입니다 — Fr, Fa 또는 P를 확인하세요".into());
     }
     let l10 = (c / p_design).powi(3);
     let l10h = 1_000_000.0 / (60.0 * inp.speed_rpm) * l10;
     let target = inp.target_hours.max(0.0);
     let life_ratio = if target > 0.0 { l10h / target } else { f64::INFINITY };
-    let v = if target <= 0.0 {
-        Verdict::Ok
-    } else if l10h >= target {
+    let v = if target <= 0.0 || l10h >= target {
         Verdict::Ok
     } else if l10h >= 0.8 * target {
         Verdict::Warn
@@ -1293,13 +1315,15 @@ fn compute_bearing(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Bearing,
-        title,
-        "KS B 2023 / ISO 281 · L10 = (C/Pd)³ · L10h = 10⁶/(60·N)·L10 · P = 0.56·Fr + Y·Fa (Fa/Fr > e)",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS B 2023 / ISO 281 · L10 = (C/Pd)³ · L10h = 10⁶/(60·N)·L10 · P = 0.56·Fr + Y·Fa (Fa/Fr > e)",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 
@@ -1307,7 +1331,7 @@ fn compute_bearing(inp: &CalcInput) -> Result<CalcResult, String> {
 
 fn compute_gear(inp: &CalcInput) -> Result<CalcResult, String> {
     let m = inp.module;
-    if !(m > 0.0) {
+    if not_positive(m) {
         return Err("모듈 m은 0보다 커야 합니다".into());
     }
     if inp.z1 < 2 || inp.z2 < 2 {
@@ -1438,13 +1462,15 @@ fn compute_gear(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Gear,
-        title,
-        "KS B 1403 / KS B 0204 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis σ = Ft/(b·m·Y)",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS B 1403 / KS B 0204 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis σ = Ft/(b·m·Y)",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 
@@ -1452,10 +1478,10 @@ fn compute_gear(inp: &CalcInput) -> Result<CalcResult, String> {
 
 fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
     let sec = vbelt_section(&inp.section).ok_or_else(|| format!("알 수 없는 V벨트 형 `{}`: M, A, B, C", inp.section))?;
-    if !(inp.d1 > 0.0 && inp.d2 > 0.0) {
+    if not_positive(inp.d1) || not_positive(inp.d2) {
         return Err("풀리 피치 지름 D1, D2는 0보다 커야 합니다".into());
     }
-    if !(inp.speed1 > 0.0) {
+    if not_positive(inp.speed1) {
         return Err("풀리 1 회전수 N1(rpm)은 0보다 커야 합니다".into());
     }
     let delta = inp.d2 - inp.d1;
@@ -1464,12 +1490,12 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
     let half_arc = PI * (inp.d1 + inp.d2) / 2.0;
     let l_min = half_arc + 2.0_f64.sqrt() * delta.abs();
     if let Some(l) = inp.belt_length
-        && !(l > 0.0)
+        && not_positive(l)
     {
         return Err(format!("벨트 길이 L은 0보다 커야 합니다 (입력: {})", num(l, 1)));
     }
     if let Some(c) = inp.center
-        && !(c > 0.0)
+        && not_positive(c)
     {
         return Err(format!("축간 거리 C는 0보다 커야 합니다 (입력: {})", num(c, 1)));
     }
@@ -1512,7 +1538,7 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
                 ));
             }
             let c = (b + disc.sqrt()) / 4.0;
-            if !(c > 0.0) {
+            if not_positive(c) {
                 return Err(format!(
                     "벨트 길이 L = {} mm로는 축간 거리 C를 풀 수 없습니다 — 최소 길이 L_min = {} mm 이상이어야 합니다 (D1 {}, D2 {})",
                     num(l, 1),
@@ -1630,13 +1656,15 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
     );
     Ok(finish_result(
         CalcTab::Vbelt,
-        title,
-        "KS M 6535 / KS B 1400 · L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C) · θ1 = 180° − 2·asin((D2−D1)/(2C)) · v = π·D1·N1/60000",
-        inputs,
-        results,
-        checks,
-        summary,
-        values,
+        ResultDraft {
+            title,
+            subtitle: "KS M 6535 / KS B 1400 · L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C) · θ1 = 180° − 2·asin((D2−D1)/(2C)) · v = π·D1·N1/60000",
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
     ))
 }
 

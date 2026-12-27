@@ -1311,7 +1311,7 @@ pub fn compute_mech(inp: &MechInput) -> std::result::Result<MechResult, String> 
         snapring,
         drawing: KsDrawing::empty(),
     };
-    res.drawing = super::drawing_mech::build_mech(&res);
+    res.drawing = super::drawing_mech::build_mech(&res)?;
     res.drawing = super::drawing::rotated(&res.drawing, inp.rotation_deg);
     res.drawing.check_finite()?;
     Ok(res)

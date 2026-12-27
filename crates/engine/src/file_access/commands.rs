@@ -36,6 +36,7 @@ pub const FILES: &[&str] = &[
     "imageattach",
     "import",
     "insert",
+    "ksbom",
     "layout",
     "layout.saveas",
     "linetype",
@@ -471,8 +472,10 @@ pub const NO_FILES: &[&str] = &[
     "volume.measure",
     "kspaper",
     "ksparts",
+    "kscalc",
     "kstitle",
     "ksai",
+    "detailview",
     "sheetmetal",
     "spring",
     "bomtable",
@@ -551,8 +554,9 @@ mod tests {
 
     /// Words in a command's parameter doc that usually name a file. In these commands they don't:
     /// `array` and `arraypath` follow a path of objects, `refedit.levels` reports paths of nested
-    /// references, and `blocks.reference.grips` reports a direction.
-    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips"];
+    /// references, `blocks.reference.grips` reports a direction, and `ksai` only runs allowlisted
+    /// drawing commands with file-like parameters refused — names the words to say so.
+    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips", "ksai"];
 
     /// The words of a command's documentation, lower case.
     fn words(doc: &str) -> BTreeSet<String> {
@@ -594,6 +598,33 @@ mod tests {
             assert_eq!(refusal("open"), None);
             assert_eq!(refusal("line"), None);
         });
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// `ksbom` writes its CSV under the write root only: outside it the command is refused and no
+    /// file is written.
+    #[test]
+    fn ksbom_writes_its_csv_only_under_the_write_root() {
+        let base = std::env::temp_dir().join(format!("cc-ksbom-{}", std::process::id()));
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let roots = AutomationRoots::new(None, Some(&out)).unwrap();
+        let mut s = crate::Session::new();
+        s.execute("ksparts", &serde_json::json!({ "kind": "hex_bolt_partial", "size": "M12", "L": 50 })).unwrap();
+
+        let outside = base.join("outside.csv");
+        confine(roots.as_ref(), || {
+            let err = s.execute("ksbom", &serde_json::json!({ "csv": outside.to_string_lossy() })).unwrap_err();
+            assert!(err.to_string().contains("automation path rejected"), "{err}");
+        });
+        assert!(!outside.exists(), "no CSV is written outside the roots");
+
+        let inside = out.join("bom.csv");
+        confine(roots.as_ref(), || {
+            let r = s.execute("ksbom", &serde_json::json!({ "csv": inside.to_string_lossy() })).unwrap();
+            assert_eq!(r["rowCount"], 1);
+        });
+        assert!(inside.exists(), "the CSV is written inside the write root");
         let _ = std::fs::remove_dir_all(base);
     }
 }

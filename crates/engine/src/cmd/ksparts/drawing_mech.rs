@@ -10,25 +10,26 @@ use super::drawing::{Draw, Layer, centre_cross, title_block};
 use super::{Bearing, KeyWay, KsDrawing, MechKind, MechResult, MechView, ORing, SnapRing, SnapRingType};
 
 /// Build the 1:1 drawing of a mechanical element.
-pub(super) fn build_mech(res: &MechResult) -> KsDrawing {
+pub(super) fn build_mech(res: &MechResult) -> std::result::Result<KsDrawing, String> {
     let view = res.input.view;
+    let missing = |what: &str| format!("{what} 치수 데이터가 없어 도면을 그릴 수 없습니다");
     let mut g = match res.input.kind {
         MechKind::ORing => {
-            let r = res.oring.as_ref().expect("oring row");
+            let r = res.oring.as_ref().ok_or_else(|| missing("O링"))?;
             let th = (r.bore / 14.0).clamp(2.5, 8.0);
             let mut g = Draw::new(th, res.input.options);
             oring_view(&mut g, r, view);
             g
         }
         MechKind::Bearing => {
-            let b = res.bearing.as_ref().expect("bearing row");
+            let b = res.bearing.as_ref().ok_or_else(|| missing("베어링"))?;
             let th = (b.od / 20.0).clamp(2.5, 10.0);
             let mut g = Draw::new(th, res.input.options);
             bearing_view(&mut g, b, view);
             g
         }
         MechKind::Key => {
-            let k = res.keyway.as_ref().expect("key row");
+            let k = res.keyway.as_ref().ok_or_else(|| missing("평행 키"))?;
             let d = k.shaft_nominal();
             let th = (d / 8.0).clamp(2.0, 10.0);
             let mut g = Draw::new(th, res.input.options);
@@ -36,7 +37,7 @@ pub(super) fn build_mech(res: &MechResult) -> KsDrawing {
             g
         }
         MechKind::SnapRing => {
-            let s = res.snapring.as_ref().expect("snap ring row");
+            let s = res.snapring.as_ref().ok_or_else(|| missing("리테이닝 링"))?;
             let th = (s.d1 / 12.0).clamp(2.0, 8.0);
             let mut g = Draw::new(th, res.input.options);
             snapring(&mut g, s);
@@ -46,7 +47,7 @@ pub(super) fn build_mech(res: &MechResult) -> KsDrawing {
     let mut lines = vec![res.title.clone()];
     lines.extend(res.summary.iter().skip(1).cloned());
     title_block(&mut g, &lines);
-    g.finish()
+    Ok(g.finish())
 }
 
 fn p(c: Vec2, r: f64, deg: f64) -> Vec2 {
@@ -254,11 +255,12 @@ fn key_section(g: &mut Draw, k: &KeyWay, c: Vec2) {
     let alpha = (half_b / r).clamp(0.0, 0.999).asin().to_degrees();
     let y_notch = (r * r - half_b * half_b).max(0.0).sqrt();
     // Shaft circle with the top keyway notch: a single closed outline.
-    let mut shaft = Vec::new();
-    shaft.push(Vec2::new(c.x - half_b, c.y + y_notch));
-    shaft.push(Vec2::new(c.x - half_b, c.y + r - k.t1));
-    shaft.push(Vec2::new(c.x + half_b, c.y + r - k.t1));
-    shaft.push(Vec2::new(c.x + half_b, c.y + y_notch));
+    let mut shaft = vec![
+        Vec2::new(c.x - half_b, c.y + y_notch),
+        Vec2::new(c.x - half_b, c.y + r - k.t1),
+        Vec2::new(c.x + half_b, c.y + r - k.t1),
+        Vec2::new(c.x + half_b, c.y + y_notch),
+    ];
     push_arc(&mut shaft, c, r, 90.0 - alpha, 90.0 + alpha - 360.0, 64);
     if let Some(first) = shaft.first().copied() {
         shaft.push(first);
