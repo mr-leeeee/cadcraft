@@ -492,11 +492,24 @@ fn compact_params(params: &Value, max_chars: usize) -> String {
     truncate_chars(&params.to_string(), max_chars)
 }
 
+/// The HTTPS agent for API requests.
+///
+/// `ureq` is built with `rustls-no-provider` + `_ring` + `platform-verifier` and without
+/// `rustls-webpki-roots`, so the default `RootCerts::WebPki` cannot be used: the first HTTPS
+/// request would panic inside the worker thread (`WebPki is disabled. You need to explicitly
+/// configure root certs on Agent`). Name the platform verifier explicitly — the OS checks each
+/// certificate chain itself (same setup as `craft-update`) — and keep `Rustls`, whose `_ring`
+/// feature falls back to the ring crypto provider when no process-wide one is set.
+#[cfg(not(target_arch = "wasm32"))]
+fn api_agent() -> ureq::Agent {
+    use std::time::Duration;
+    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
+    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build().into()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn run_api_request(r: &ApiRequest) -> Reply {
-    use std::time::Duration;
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build();
-    let agent: ureq::Agent = config.into();
+    let agent = api_agent();
     let body = chat_request_body(&r.model, &r.system, &r.user);
     let mut req = agent.post(r.endpoint.as_str()).header("Content-Type", "application/json");
     let key = r.api_key.trim();
@@ -577,6 +590,38 @@ fn run_cli_request(c: &CliRequest) -> Reply {
     Reply { ok: true, text: stdout }
 }
 
+/// The message carried by a panic payload (`&str` or `String`), else a short stand-in.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// Run one request, turning a panic in the worker into an error reply. Without this a panicking
+/// worker drops the channel sender and the panel can only say "응답 없이 요청이 끝났습니다".
+#[cfg(not(target_arch = "wasm32"))]
+fn run_catching(run: impl FnOnce() -> Reply) -> Reply {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(reply) => reply,
+        Err(payload) => Reply {
+            ok: false,
+            text: crate::tf!("The request stopped with an unexpected error: {message}", message = panic_message(payload.as_ref())),
+        },
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn execute_request(request: Request) -> Reply {
+    run_catching(|| match request {
+        Request::Api(r) => run_api_request(&r),
+        Request::Cli(c) => run_cli_request(&c),
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn spawn_request(request: Request) {
     let (tx, rx) = channel::<Reply>();
@@ -585,10 +630,7 @@ fn spawn_request(request: Request) {
     }
     let language = request.language();
     std::thread::spawn(move || {
-        let reply = crate::i18n::with_language(language, || match request {
-            Request::Api(r) => run_api_request(&r),
-            Request::Cli(c) => run_cli_request(&c),
-        });
+        let reply = crate::i18n::with_language(language, || execute_request(request));
         let _ = tx.send(reply);
     });
 }
@@ -1533,6 +1575,60 @@ mod tests {
     }
 
     #[test]
+    fn https_api_request_uses_platform_verified_tls_and_returns_an_error_reply_instead_of_panicking() {
+        let _g = lock();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use std::io::Read as _;
+            let agent = api_agent();
+            let tls = agent.config().tls_config();
+            assert_eq!(tls.provider(), ureq::tls::TlsProvider::Rustls);
+            assert!(matches!(tls.root_certs(), ureq::tls::RootCerts::PlatformVerifier), "{:?}", tls.root_certs());
+
+            // A local listener accepts the TCP connection, reads the TLS ClientHello and hangs up:
+            // ureq builds its rustls config (the old `WebPki is disabled` panic site) and the
+            // handshake fails as an ordinary error — deterministic, with no internet needed.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                if let Ok((mut sock, _)) = listener.accept() {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf);
+                }
+            });
+            let request = ApiRequest {
+                endpoint: format!("https://127.0.0.1:{port}/chat/completions"),
+                model: "gemini-2.5-flash".into(),
+                api_key: "test-key".into(),
+                system: "sys".into(),
+                user: "user".into(),
+                language: "ko",
+            };
+            crate::i18n::with_language("ko", || {
+                let reply = execute_request(Request::Api(request));
+                assert!(!reply.ok, "{}", reply.text);
+                assert!(reply.text.contains("API 요청 실패"), "{}", reply.text);
+            });
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_panicking_worker_becomes_an_error_reply_with_the_panic_message() {
+        let _g = lock();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            crate::i18n::with_language("ko", || {
+                let reply = run_catching(|| panic!("boom from worker"));
+                assert!(!reply.ok);
+                assert!(reply.text.contains("boom from worker"), "{}", reply.text);
+                assert!(reply.text.contains("예기치 않은 오류"), "{}", reply.text);
+            });
+        }
+        assert_eq!(panic_message(&42i32), "unknown");
+    }
+
+    #[test]
     fn panel_is_mutually_exclusive_with_title_parts_calc_and_detail_palettes() {
         let _g = lock();
         use egui_kittest::Harness;
@@ -1581,6 +1677,7 @@ mod tests {
             ("Request", "요청"),
             ("Send request", "요청 보내기"),
             ("Waiting for the reply...", "응답을 기다리는 중..."),
+            ("The request stopped with an unexpected error: {message}", "예기치 않은 오류로 요청이 중단되었습니다: {message}"),
             ("Proposal — not applied yet", "AI 실행 계획 미리보기 (도면 미반영)"),
             ("Accept (run on drawing)", "수락 (도면에 실행)"),
             ("Reject (cancel)", "거부 (취소)"),
@@ -1613,6 +1710,7 @@ mod tests {
             ("Request", "请求"),
             ("Send request", "发送请求"),
             ("Waiting for the reply...", "正在等待回复..."),
+            ("The request stopped with an unexpected error: {message}", "请求因意外错误而中止：{message}"),
             ("Accept (run on drawing)", "接受（应用到图纸）"),
             ("Reject (cancel)", "拒绝（取消）"),
             ("Paste JSON plan manually", "手动粘贴 JSON 计划"),

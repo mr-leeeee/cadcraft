@@ -1949,6 +1949,7 @@ menu	Util	实用工具
 	API key missing. Type it in API Key or set an environment variable ({names}).	缺少 API 密钥。请在 API 密钥栏输入，或设置环境变量（{names}）。
 	Enter a CLI command (e.g. claude -p)	请输入 CLI 命令（例如 claude -p）
 	The request ended without a reply	请求已结束但没有回复
+	The request stopped with an unexpected error: {message}	请求因意外错误而中止：{message}
 	API error	API 错误
 	No message content in the API reply	API 回复中没有消息内容
 	API request failed	API 请求失败

@@ -1918,6 +1918,7 @@ menu	Util	유틸
 	API key missing. Type it in API Key or set an environment variable ({names}).	API 키가 없습니다. API 키 칸에 입력하거나 환경 변수({names})를 설정하세요.
 	Enter a CLI command (e.g. claude -p)	CLI 명령을 입력하세요 (예: claude -p)
 	The request ended without a reply	응답 없이 요청이 끝났습니다
+	The request stopped with an unexpected error: {message}	예기치 않은 오류로 요청이 중단되었습니다: {message}
 	API error	API 오류
 	No message content in the API reply	API 응답에 메시지 내용이 없습니다
 	API request failed	API 요청 실패
