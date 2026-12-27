@@ -1935,3 +1935,4 @@ menu	Util	유틸
 	Groq free tier — very fast	Groq 무료 한도 — 매우 빠름
 	Runs on your PC with Ollama — no key	내 PC의 Ollama로 로컬 실행 — 키 불필요
 	Any OpenAI-compatible endpoint you type in	아무 OpenAI 호환 엔드포인트나 직접 입력
+	Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn	실행 계획 {steps}단계 · 한 번에 실행 취소

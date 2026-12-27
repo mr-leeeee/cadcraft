@@ -1966,3 +1966,4 @@ menu	Util	实用工具
 	Groq free tier — very fast	Groq 免费额度 — 速度很快
 	Runs on your PC with Ollama — no key	通过本机 Ollama 本地运行 — 无需密钥
 	Any OpenAI-compatible endpoint you type in	手动输入任意 OpenAI 兼容端点
+	Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn	执行计划 {steps} 步 · 一次 Ctrl+Z 即可全部撤销

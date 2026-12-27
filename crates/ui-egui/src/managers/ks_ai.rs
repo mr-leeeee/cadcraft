@@ -18,6 +18,7 @@
 //! nothing touches the drawing until the user presses `수락 (도면에 실행)`. The raw JSON plan can
 //! also be pasted by hand, so the panel is usable with no API key or CLI at all.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -255,8 +256,9 @@ struct State {
     preset: String,
     base_url: String,
     model: String,
-    /// Typed API key — memory only; never written to `UiState`, the drawing or git.
-    api_key: String,
+    /// Typed API keys per preset key — memory only; never written to `UiState`, the drawing or git.
+    /// Switching presets shows that preset's own slot, so one service's key never leaks to another.
+    api_keys: BTreeMap<String, String>,
     cli_command: String,
     prompt: String,
     busy: bool,
@@ -280,7 +282,7 @@ impl State {
             preset: preset.key.to_string(),
             base_url: if settings.base_url.trim().is_empty() { preset.base_url.to_string() } else { settings.base_url.clone() },
             model: if settings.model.trim().is_empty() { preset.model.to_string() } else { settings.model.clone() },
-            api_key: String::new(),
+            api_keys: BTreeMap::new(),
             cli_command: if settings.cli_command.trim().is_empty() { "claude -p".into() } else { settings.cli_command.clone() },
             prompt: String::new(),
             busy: false,
@@ -292,6 +294,17 @@ impl State {
             error: None,
             copied: false,
         }
+    }
+
+    /// The key typed for the current preset (empty when none was typed for it).
+    fn api_key(&self) -> &str {
+        self.api_keys.get(&self.preset).map(String::as_str).unwrap_or("")
+    }
+
+    /// The editable key slot of the current preset.
+    fn api_key_slot(&mut self) -> &mut String {
+        let preset = self.preset.clone();
+        self.api_keys.entry(preset).or_default()
     }
 
     fn settings(&self) -> KsAiSettings {
@@ -681,7 +694,7 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
                 return;
             }
             let preset = preset_of(&st.preset);
-            let resolved = resolve_api_key_with(preset, &st.api_key, env);
+            let resolved = resolve_api_key_with(preset, st.api_key(), env);
             if preset.needs_key && resolved.is_none() {
                 let names = preset.env.join(" / ");
                 st.error = Some(crate::tf!("API key missing. Type it in API Key or set an environment variable ({names}).", names = names));
@@ -866,221 +879,259 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
             });
             ui.separator();
 
-            // Connection mode tabs.
-            ui.label(RichText::new(crate::i18n::t("Connection")).weak());
-            ui.horizontal(|ui| {
-                for mode in [ConnectionMode::Api, ConnectionMode::Cli, ConnectionMode::Mcp] {
-                    let active = st.mode == mode;
-                    let text = RichText::new(crate::i18n::t(mode.label())).color(if active { Color32::WHITE } else { t.text });
-                    let button =
-                        egui::Button::new(text).fill(if active { ACTIVE_BLUE } else { t.control }).stroke(Stroke::NONE).min_size(vec2(0.0, 24.0));
-                    if ui.add(button).clicked() && !active {
-                        mode_clicked = Some(mode);
-                    }
+            // A pending proposal keeps its accept/reject bar pinned to the bottom of the panel:
+            // the bar is laid out first (bottom-up), and the rest of the panel fills the space
+            // above it in a ScrollArea, so a long plan or a short window can never push the
+            // buttons off screen.
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                if let Some(plan) = &st.proposal {
+                    let gap = ui.spacing().item_spacing.x;
+                    let button_w = ((inner_w - gap) / 2.0).max(60.0);
+                    ui.allocate_ui_with_layout(vec2(inner_w, 30.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let reject = egui::Button::new(RichText::new(crate::i18n::t("Reject (cancel)")).small()).min_size(vec2(button_w, 30.0));
+                        if ui.add(reject).clicked() {
+                            reject_clicked = true;
+                        }
+                        let accept = egui::Button::new(RichText::new(crate::i18n::t("Accept (run on drawing)")).strong().color(Color32::WHITE))
+                            .fill(ACTIVE_BLUE)
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(button_w, 30.0));
+                        if ui.add(accept).clicked() {
+                            accept_clicked = true;
+                        }
+                    });
+                    let summary = crate::tf!("Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn", steps = plan.steps.len());
+                    ui.label(RichText::new(summary).small().weak());
+                    ui.separator();
+                    ui.add_space(2.0);
                 }
-            });
-            ui.add_space(4.0);
 
-            match st.mode {
-                ConnectionMode::Api => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
-                        for (i, p) in PRESETS.iter().enumerate() {
-                            let active = st.preset == p.key;
-                            let text = RichText::new(crate::i18n::t(p.label)).color(if active { Color32::WHITE } else { t.text });
-                            let button = egui::Button::new(text)
-                                .fill(if active { ACTIVE_BLUE } else { t.control })
-                                .stroke(Stroke::NONE)
-                                .min_size(vec2(0.0, 22.0));
-                            if ui.add(button).on_hover_text(crate::i18n::t(p.hint)).clicked() && !active {
-                                preset_clicked = Some(i);
+                let body_h = ui.available_height().max(0.0);
+                ui.allocate_ui_with_layout(vec2(inner_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    egui::ScrollArea::vertical().id_salt("ks_ai_body").auto_shrink([false, false]).show(ui, |ui| {
+                        // Connection mode tabs.
+                        ui.label(RichText::new(crate::i18n::t("Connection")).weak());
+                        ui.horizontal(|ui| {
+                            for mode in [ConnectionMode::Api, ConnectionMode::Cli, ConnectionMode::Mcp] {
+                                let active = st.mode == mode;
+                                let text = RichText::new(crate::i18n::t(mode.label())).color(if active { Color32::WHITE } else { t.text });
+                                let button = egui::Button::new(text)
+                                    .fill(if active { ACTIVE_BLUE } else { t.control })
+                                    .stroke(Stroke::NONE)
+                                    .min_size(vec2(0.0, 24.0));
+                                if ui.add(button).clicked() && !active {
+                                    mode_clicked = Some(mode);
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+
+                        match st.mode {
+                            ConnectionMode::Api => {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                    for (i, p) in PRESETS.iter().enumerate() {
+                                        let active = st.preset == p.key;
+                                        let text = RichText::new(crate::i18n::t(p.label)).color(if active { Color32::WHITE } else { t.text });
+                                        let button = egui::Button::new(text)
+                                            .fill(if active { ACTIVE_BLUE } else { t.control })
+                                            .stroke(Stroke::NONE)
+                                            .min_size(vec2(0.0, 22.0));
+                                        if ui.add(button).on_hover_text(crate::i18n::t(p.hint)).clicked() && !active {
+                                            preset_clicked = Some(i);
+                                        }
+                                    }
+                                });
+                                let preset = preset_of(&st.preset);
+                                ui.label(RichText::new(crate::i18n::t(preset.hint)).small().weak());
+                                ui.add_space(2.0);
+                                ui.label(RichText::new(crate::i18n::t("Base URL")).weak());
+                                ui.add(egui::TextEdit::singleline(&mut st.base_url).desired_width(inner_w).hint_text(preset.base_url));
+                                ui.label(RichText::new(crate::i18n::t("Model name")).weak());
+                                ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(inner_w).hint_text(preset.model));
+                                ui.label(RichText::new(crate::i18n::t("API Key")).weak());
+                                let key_hint = preset.env.first().copied().unwrap_or("");
+                                ui.add(egui::TextEdit::singleline(st.api_key_slot()).desired_width(inner_w).password(true).hint_text(key_hint));
+                                let (status, ok) = key_status(preset, st.api_key(), &env_lookup);
+                                ui.label(RichText::new(status).small().color(if ok { OK_GREEN } else { t.warn }));
+                                ui.label(RichText::new(crate::i18n::t("API key is not saved to the drawing or settings")).small().weak());
+                            }
+                            ConnectionMode::Cli => {
+                                ui.label(RichText::new(crate::i18n::t("CLI command")).weak());
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut st.cli_command)
+                                        .desired_width(inner_w)
+                                        .hint_text(crate::i18n::t("e.g. claude -p or codex exec (60 s timeout)")),
+                                );
+                                ui.label(
+                                    RichText::new(crate::i18n::t("The prompt is passed as the last argument; stdout should contain the JSON plan"))
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                            ConnectionMode::Mcp => {
+                                ui.label(RichText::new(crate::i18n::t("MCP setup")).weak());
+                                ui.label(
+                                    RichText::new(crate::i18n::t("Add this to an external AI tool's MCP settings to control this window"))
+                                        .small()
+                                        .weak(),
+                                );
+                                ui.add_space(2.0);
+                                egui::Frame::NONE
+                                    .fill(t.field)
+                                    .stroke(Stroke::new(1.0, t.border))
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::same(6))
+                                    .show(ui, |ui| {
+                                        ui.add(egui::Label::new(RichText::new(mcp_snippet()).monospace().small().color(t.text)).selectable(true));
+                                    });
+                                ui.add_space(2.0);
+                                let copy_label = if st.copied { crate::i18n::t("Copied") } else { crate::i18n::t("Copy") };
+                                if ui.button(copy_label).clicked() {
+                                    copy_clicked = true;
+                                }
                             }
                         }
-                    });
-                    let preset = preset_of(&st.preset);
-                    ui.label(RichText::new(crate::i18n::t(preset.hint)).small().weak());
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(crate::i18n::t("Base URL")).weak());
-                    ui.add(egui::TextEdit::singleline(&mut st.base_url).desired_width(inner_w).hint_text(preset.base_url));
-                    ui.label(RichText::new(crate::i18n::t("Model name")).weak());
-                    ui.add(egui::TextEdit::singleline(&mut st.model).desired_width(inner_w).hint_text(preset.model));
-                    ui.label(RichText::new(crate::i18n::t("API Key")).weak());
-                    let key_hint = preset.env.first().copied().unwrap_or("");
-                    ui.add(egui::TextEdit::singleline(&mut st.api_key).desired_width(inner_w).password(true).hint_text(key_hint));
-                    let (status, ok) = key_status(preset, &st.api_key, &env_lookup);
-                    ui.label(RichText::new(status).small().color(if ok { OK_GREEN } else { t.warn }));
-                    ui.label(RichText::new(crate::i18n::t("API key is not saved to the drawing or settings")).small().weak());
-                }
-                ConnectionMode::Cli => {
-                    ui.label(RichText::new(crate::i18n::t("CLI command")).weak());
-                    ui.add(
-                        egui::TextEdit::singleline(&mut st.cli_command)
-                            .desired_width(inner_w)
-                            .hint_text(crate::i18n::t("e.g. claude -p or codex exec (60 s timeout)")),
-                    );
-                    ui.label(
-                        RichText::new(crate::i18n::t("The prompt is passed as the last argument; stdout should contain the JSON plan"))
-                            .small()
-                            .weak(),
-                    );
-                }
-                ConnectionMode::Mcp => {
-                    ui.label(RichText::new(crate::i18n::t("MCP setup")).weak());
-                    ui.label(RichText::new(crate::i18n::t("Add this to an external AI tool's MCP settings to control this window")).small().weak());
-                    ui.add_space(2.0);
-                    egui::Frame::NONE.fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(
-                        ui,
-                        |ui| {
-                            ui.add(egui::Label::new(RichText::new(mcp_snippet()).monospace().small().color(t.text)).selectable(true));
-                        },
-                    );
-                    ui.add_space(2.0);
-                    let copy_label = if st.copied { crate::i18n::t("Copied") } else { crate::i18n::t("Copy") };
-                    if ui.button(copy_label).clicked() {
-                        copy_clicked = true;
-                    }
-                }
-            }
 
-            // Prompt box, quick chips and send button (API and local CLI modes).
-            if st.mode != ConnectionMode::Mcp {
-                ui.add_space(4.0);
-                ui.label(RichText::new(crate::i18n::t("Request")).weak());
-                ui.add(
-                    egui::TextEdit::multiline(&mut st.prompt)
-                        .desired_width(inner_w)
-                        .desired_rows(3)
-                        .hint_text(crate::i18n::t("e.g. Draw an A3 sheet with a title block and three flange circles")),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
-                    for (i, (label, _)) in QUICK_CHIPS.iter().enumerate() {
-                        let button = egui::Button::new(RichText::new(crate::i18n::t(label)).small()).min_size(vec2(0.0, 22.0));
-                        if ui.add(button).clicked() {
-                            chip_clicked = Some(i);
-                        }
-                    }
-                });
-                ui.add_space(3.0);
-                let send_label = if st.busy { crate::i18n::t("Waiting for the reply...") } else { crate::i18n::t("Send request") };
-                let send = egui::Button::new(RichText::new(send_label).strong().color(Color32::WHITE))
-                    .fill(ACTIVE_BLUE)
-                    .stroke(Stroke::NONE)
-                    .min_size(vec2(inner_w, 30.0));
-                if ui.add_enabled(!st.busy, send).clicked() {
-                    send_clicked = true;
-                }
-                if st.busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(RichText::new(crate::i18n::t("Waiting for the reply...")).small().weak());
-                    });
-                }
-            }
-
-            if let Some(status) = &st.status {
-                ui.label(RichText::new(status.as_str()).small().color(OK_GREEN));
-            }
-            if let Some(err) = &st.error {
-                ui.label(RichText::new(err.as_str()).small().color(t.warn));
-            }
-
-            // Proposal review: nothing is applied until the user accepts.
-            if let Some(plan) = &st.proposal {
-                ui.add_space(4.0);
-                ui.separator();
-                ui.label(RichText::new(crate::i18n::t("Proposal — not applied yet")).strong().color(t.text));
-                ui.label(
-                    RichText::new(crate::i18n::t("Accepting runs every step as one undo group: one Ctrl+Z reverts the whole turn.")).small().weak(),
-                );
-                egui::Frame::NONE.fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(egui::Margin::same(6)).show(
-                    ui,
-                    |ui| {
-                        for (i, step) in plan.steps.iter().enumerate() {
+                        // Prompt box, quick chips and send button (API and local CLI modes).
+                        if st.mode != ConnectionMode::Mcp {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(crate::i18n::t("Request")).weak());
                             ui.add(
-                                egui::Label::new(RichText::new(format!("{}. {}", i + 1, step.label)).strong().small().color(t.text))
-                                    .selectable(false),
+                                egui::TextEdit::multiline(&mut st.prompt)
+                                    .desired_width(inner_w)
+                                    .desired_rows(3)
+                                    .hint_text(crate::i18n::t("e.g. Draw an A3 sheet with a title block and three flange circles")),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                                for (i, (label, _)) in QUICK_CHIPS.iter().enumerate() {
+                                    let button = egui::Button::new(RichText::new(crate::i18n::t(label)).small()).min_size(vec2(0.0, 22.0));
+                                    if ui.add(button).clicked() {
+                                        chip_clicked = Some(i);
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+                            let send_label = if st.busy { crate::i18n::t("Waiting for the reply...") } else { crate::i18n::t("Send request") };
+                            let send = egui::Button::new(RichText::new(send_label).strong().color(Color32::WHITE))
+                                .fill(ACTIVE_BLUE)
+                                .stroke(Stroke::NONE)
+                                .min_size(vec2(inner_w, 30.0));
+                            if ui.add_enabled(!st.busy, send).clicked() {
+                                send_clicked = true;
+                            }
+                            if st.busy {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(RichText::new(crate::i18n::t("Waiting for the reply...")).small().weak());
+                                });
+                            }
+                        }
+
+                        if let Some(status) = &st.status {
+                            ui.label(RichText::new(status.as_str()).small().color(OK_GREEN));
+                        }
+                        if let Some(err) = &st.error {
+                            ui.label(RichText::new(err.as_str()).small().color(t.warn));
+                        }
+
+                        // Proposal review: nothing is applied until the user accepts.
+                        if let Some(plan) = &st.proposal {
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.label(RichText::new(crate::i18n::t("Proposal — not applied yet")).strong().color(t.text));
+                            ui.label(
+                                RichText::new(crate::i18n::t("Accepting runs every step as one undo group: one Ctrl+Z reverts the whole turn."))
+                                    .small()
+                                    .weak(),
+                            );
+                            egui::Frame::NONE
+                                .fill(t.field)
+                                .stroke(Stroke::new(1.0, t.border))
+                                .corner_radius(4.0)
+                                .inner_margin(egui::Margin::same(6))
+                                .show(ui, |ui| {
+                                    for (i, step) in plan.steps.iter().enumerate() {
+                                        ui.add(
+                                            egui::Label::new(RichText::new(format!("{}. {}", i + 1, step.label)).strong().small().color(t.text))
+                                                .selectable(false),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(format!("{} {}", step.cmd, compact_params(&step.params, 150)))
+                                                    .monospace()
+                                                    .small()
+                                                    .color(t.text),
+                                            )
+                                            .selectable(false),
+                                        );
+                                        ui.add_space(2.0);
+                                    }
+                                });
+                        }
+
+                        // Manual JSON plan: usable with no API key or CLI at all.
+                        ui.add_space(4.0);
+                        ui.separator();
+                        let manual_text = RichText::new(crate::i18n::t("Paste JSON plan manually")).strong().color(if st.manual_open {
+                            Color32::WHITE
+                        } else {
+                            t.text
+                        });
+                        let manual = egui::Button::new(manual_text)
+                            .fill(if st.manual_open { ACTIVE_BLUE } else { t.control })
+                            .stroke(Stroke::NONE)
+                            .min_size(vec2(inner_w, 24.0));
+                        if ui.add(manual).clicked() {
+                            st.manual_open = !st.manual_open;
+                        }
+                        if st.manual_open {
+                            ui.label(
+                                RichText::new(crate::i18n::t("Try it without an API key: paste a JSON plan and preview it first")).small().weak(),
                             );
                             ui.add(
-                                egui::Label::new(
-                                    RichText::new(format!("{} {}", step.cmd, compact_params(&step.params, 150))).monospace().small().color(t.text),
-                                )
-                                .selectable(false),
+                                egui::TextEdit::multiline(&mut st.manual_json)
+                                    .desired_width(inner_w)
+                                    .desired_rows(4)
+                                    .font(egui::TextStyle::Monospace)
+                                    .hint_text("[{\"cmd\":\"line\",\"params\":{\"points\":[[0,0],[100,0]]},\"label\":\"top edge\"}]"),
                             );
-                            ui.add_space(2.0);
+                            if ui.button(crate::i18n::t("Preview plan")).clicked() {
+                                preview_clicked = true;
+                            }
                         }
-                    },
-                );
-                let gap = ui.spacing().item_spacing.x;
-                let button_w = ((inner_w - gap) / 2.0).max(60.0);
-                ui.horizontal(|ui| {
-                    let reject = egui::Button::new(RichText::new(crate::i18n::t("Reject (cancel)")).small()).min_size(vec2(button_w, 30.0));
-                    if ui.add(reject).clicked() {
-                        reject_clicked = true;
-                    }
-                    let accept = egui::Button::new(RichText::new(crate::i18n::t("Accept (run on drawing)")).strong().color(Color32::WHITE))
-                        .fill(ACTIVE_BLUE)
-                        .stroke(Stroke::NONE)
-                        .min_size(vec2(button_w, 30.0));
-                    if ui.add(accept).clicked() {
-                        accept_clicked = true;
-                    }
-                });
-            }
 
-            // Manual JSON plan: usable with no API key or CLI at all.
-            ui.add_space(4.0);
-            ui.separator();
-            let manual_text =
-                RichText::new(crate::i18n::t("Paste JSON plan manually")).strong().color(if st.manual_open { Color32::WHITE } else { t.text });
-            let manual = egui::Button::new(manual_text)
-                .fill(if st.manual_open { ACTIVE_BLUE } else { t.control })
-                .stroke(Stroke::NONE)
-                .min_size(vec2(inner_w, 24.0));
-            if ui.add(manual).clicked() {
-                st.manual_open = !st.manual_open;
-            }
-            if st.manual_open {
-                ui.label(RichText::new(crate::i18n::t("Try it without an API key: paste a JSON plan and preview it first")).small().weak());
-                ui.add(
-                    egui::TextEdit::multiline(&mut st.manual_json)
-                        .desired_width(inner_w)
-                        .desired_rows(4)
-                        .font(egui::TextStyle::Monospace)
-                        .hint_text("[{\"cmd\":\"line\",\"params\":{\"points\":[[0,0],[100,0]]},\"label\":\"top edge\"}]"),
-                );
-                if ui.button(crate::i18n::t("Preview plan")).clicked() {
-                    preview_clicked = true;
-                }
-            }
-
-            // Conversation history (current session only).
-            ui.add_space(4.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::i18n::t("Conversation")).strong().color(t.text));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button(crate::i18n::t("Clear chat")).clicked() {
-                        clear_clicked = true;
-                    }
+                        // Conversation history (current session only).
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(crate::i18n::t("Conversation")).strong().color(t.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button(crate::i18n::t("Clear chat")).clicked() {
+                                    clear_clicked = true;
+                                }
+                            });
+                        });
+                        if st.history.is_empty() {
+                            ui.label(RichText::new(crate::i18n::t("No messages yet")).small().weak());
+                        } else {
+                            let start = st.history.len().saturating_sub(HISTORY_SHOWN);
+                            egui::ScrollArea::vertical().id_salt("ks_ai_history").max_height(160.0).show(ui, |ui| {
+                                for entry in &st.history[start..] {
+                                    let who = match entry.role {
+                                        ChatRole::User => crate::i18n::t("You"),
+                                        ChatRole::Assistant => "AI",
+                                        ChatRole::Note => crate::i18n::t("Note"),
+                                    };
+                                    let color = if entry.role == ChatRole::Note { t.warn } else { t.text };
+                                    ui.add(egui::Label::new(RichText::new(format!("{who}: {}", entry.text)).small().color(color)).selectable(false));
+                                }
+                            });
+                        }
+                    });
                 });
             });
-            if st.history.is_empty() {
-                ui.label(RichText::new(crate::i18n::t("No messages yet")).small().weak());
-            } else {
-                let start = st.history.len().saturating_sub(HISTORY_SHOWN);
-                egui::ScrollArea::vertical().id_salt("ks_ai_history").max_height(160.0).show(ui, |ui| {
-                    for entry in &st.history[start..] {
-                        let who = match entry.role {
-                            ChatRole::User => crate::i18n::t("You"),
-                            ChatRole::Assistant => "AI",
-                            ChatRole::Note => crate::i18n::t("Note"),
-                        };
-                        let color = if entry.role == ChatRole::Note { t.warn } else { t.text };
-                        ui.add(egui::Label::new(RichText::new(format!("{who}: {}", entry.text)).small().color(color)).selectable(false));
-                    }
-                });
-            }
         });
 
     // Apply the actions collected during the frame.
@@ -1457,6 +1508,149 @@ mod tests {
     }
 
     #[test]
+    fn a_long_plan_keeps_accept_and_reject_inside_a_short_panel_and_both_click() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let viewport = egui::vec2(1280.0, 500.0);
+        let mut h = Harness::builder()
+            .with_size(viewport)
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        h.run_steps(2);
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        h.run_steps(2);
+        assert!(is_open(&h.ctx));
+
+        // 18 steps — far taller than the 500 px window, so the body has to scroll.
+        let long_plan = |offset: i32| -> String {
+            let steps: Vec<String> = (1..=18)
+                .map(|i| {
+                    let y = offset + i * 5;
+                    format!(r#"{{"cmd":"line","params":{{"points":[[0,{y}],[100,{y}]]}},"label":"선 {i}"}}"#)
+                })
+                .collect();
+            format!("```json\n[{}]\n```", steps.join(","))
+        };
+        send_test_reply(&long_plan(0));
+        h.run_steps(3);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().proposal.as_ref().map(|p| p.steps.len()), Some(18));
+
+        // Both buttons stay inside the panel, pinned at the bottom edge of the window.
+        let panel_left = viewport.x - PALETTE_WIDTH;
+        let accept_rect = h.get_by_label(crate::i18n::t("Accept (run on drawing)")).rect();
+        let reject_rect = h.get_by_label(crate::i18n::t("Reject (cancel)")).rect();
+        for (label, rect) in [("accept", accept_rect), ("reject", reject_rect)] {
+            assert!(rect.min.y >= 0.0 && rect.max.y <= viewport.y, "{label} is off screen: {rect:?}");
+            assert!(rect.min.x >= panel_left && rect.max.x <= viewport.x, "{label} is outside the panel: {rect:?}");
+            assert!(rect.min.y >= viewport.y - 80.0, "{label} is pinned to the bottom bar, not buried in the body: {rect:?}");
+        }
+        assert!(accept_rect.min.x >= reject_rect.max.x, "reject and accept sit side by side: {reject_rect:?} {accept_rect:?}");
+        let summary = crate::i18n::format("Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn", &[("steps", "18".to_string())]);
+        let summary_rect = h.get_by_role_and_label(egui::accesskit::Role::Label, &summary).rect();
+        assert!(
+            summary_rect.max.y <= reject_rect.min.y && summary_rect.min.y >= viewport.y - 80.0,
+            "summary sits above the buttons: {summary_rect:?}"
+        );
+
+        // A real pointer click on the pinned accept button runs the whole plan.
+        h.get_by_label(crate::i18n::t("Accept (run on drawing)")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none(), "the click ran the plan");
+            assert!(st.error.is_none(), "{:?}", st.error);
+        }
+        assert_eq!(entity_count(h.state()), 18, "all 18 steps drawn");
+        assert!(h.query_by_label(crate::i18n::t("Accept (run on drawing)")).is_none(), "the pinned bar is gone without a proposal");
+
+        // Another long plan can be rejected from the same pinned bar: the drawing stays as it was.
+        send_test_reply(&long_plan(1000));
+        h.run_steps(3);
+        assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().proposal.is_some());
+        let reject_rect = h.get_by_label(crate::i18n::t("Reject (cancel)")).rect();
+        assert!(reject_rect.max.y <= viewport.y, "reject is visible in the short window: {reject_rect:?}");
+        h.get_by_label(crate::i18n::t("Reject (cancel)")).click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(st.proposal.is_none(), "the click rejected the plan");
+            assert!(st.status.is_some(), "a rejection note is shown");
+        }
+        assert_eq!(entity_count(h.state()), 18, "a rejected plan does not change the drawing");
+    }
+
+    #[test]
+    fn api_keys_are_kept_per_preset_and_never_leak_to_another() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let app = app();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 900.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+        h.run_steps(2);
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        h.run_steps(2);
+        assert!(is_open(&h.ctx));
+
+        // Type a key into Gemini's field.
+        h.get_by_label("Gemini").click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!(st.preset, "gemini");
+            assert_eq!(st.api_key(), "", "a preset with no typed key shows an empty field");
+        }
+        h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::PasswordInput).type_text("AIza-gemini-key");
+        h.run_steps(3);
+        assert_eq!(temp::<State>(&h.ctx, STATE_KEY).unwrap().api_key(), "AIza-gemini-key");
+
+        // Switching to OpenRouter shows an empty field — the Gemini key stays in Gemini's slot.
+        h.get_by_label("OpenRouter").click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!(st.preset, "openrouter");
+            assert_eq!(st.api_key(), "", "the Gemini key does not leak into OpenRouter");
+            assert_eq!(st.api_keys.get("gemini").map(String::as_str), Some("AIza-gemini-key"), "the Gemini slot is kept");
+        }
+
+        // An OpenRouter key goes into its own slot…
+        h.get_by_role(egui::accesskit::Role::PasswordInput).click();
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::PasswordInput).type_text("sk-or-openrouter-key");
+        h.run_steps(3);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!(
+                (st.api_key(), st.api_keys.get("gemini").map(String::as_str)),
+                ("sk-or-openrouter-key", Some("AIza-gemini-key")),
+                "each preset keeps its own key"
+            );
+        }
+
+        // …and returning to Gemini restores its own key.
+        h.get_by_label("Gemini").click();
+        h.run_steps(2);
+        {
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert_eq!((st.preset.as_str(), st.api_key()), ("gemini", "AIza-gemini-key"));
+            assert_eq!(st.api_keys.get("openrouter").map(String::as_str), Some("sk-or-openrouter-key"));
+        }
+
+        // Memory only: no key ever reaches the remembered settings.
+        let settings = format!("{:?}", h.state().ui.ks_ai);
+        assert!(!settings.contains("AIza-gemini-key") && !settings.contains("sk-or-openrouter-key"), "keys stay out of settings: {settings}");
+    }
+
+    #[test]
     fn reply_error_is_shown_and_failed_accept_moves_the_plan_to_manual_json() {
         let _g = lock();
         use egui_kittest::Harness;
@@ -1681,6 +1875,7 @@ mod tests {
             ("Proposal — not applied yet", "AI 실행 계획 미리보기 (도면 미반영)"),
             ("Accept (run on drawing)", "수락 (도면에 실행)"),
             ("Reject (cancel)", "거부 (취소)"),
+            ("Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn", "실행 계획 {steps}단계 · 한 번에 실행 취소"),
             ("Paste JSON plan manually", "JSON 직접 붙여넣기"),
             ("Preview plan", "계획 미리보기"),
             ("Conversation", "대화 기록"),
@@ -1713,6 +1908,7 @@ mod tests {
             ("The request stopped with an unexpected error: {message}", "请求因意外错误而中止：{message}"),
             ("Accept (run on drawing)", "接受（应用到图纸）"),
             ("Reject (cancel)", "拒绝（取消）"),
+            ("Execution plan: {steps} steps · one Ctrl+Z reverts the whole turn", "执行计划 {steps} 步 · 一次 Ctrl+Z 即可全部撤销"),
             ("Paste JSON plan manually", "手动粘贴 JSON 计划"),
             ("Preview plan", "预览计划"),
             ("Conversation", "对话记录"),
