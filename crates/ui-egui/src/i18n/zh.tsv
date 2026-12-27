@@ -1974,3 +1974,5 @@ menu	Util	实用工具
 	Choose from the list	从列表中选择
 	Model list loaded: {count}	已加载模型列表：{count} 个
 	No models in the API reply	API 响应中没有模型列表
+	Hole Coordinate Table	圆坐标表
+	Hole coordinate table (0,0)	圆坐标表 (0,0)

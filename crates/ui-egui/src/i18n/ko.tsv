@@ -1943,3 +1943,5 @@ menu	Util	유틸
 	Choose from the list	목록에서 선택
 	Model list loaded: {count}	모델 목록을 불러왔습니다: {count}개
 	No models in the API reply	API 응답에 모델 목록이 없습니다
+	Hole Coordinate Table	원 좌표표
+	Hole coordinate table (0,0)	원 좌표표 (0,0)

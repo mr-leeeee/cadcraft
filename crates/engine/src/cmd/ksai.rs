@@ -128,6 +128,7 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "detailview",
     "kscalc",
     "ksbom",
+    "ksholetable",
     "sheetmetal",
     "spring",
     "partno",
@@ -504,7 +505,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["aichat", "aiassistant"])
             .noundo()
             .params(
-                "{plan?: string (markdown fenced JSON or raw JSON reply) | [{cmd, params?, label?}], steps?: [{cmd, params?, label?}], dryRun?: bool (validate only)} → {executed, steps: [{cmd, label, ok, message}], undoGroup: true, message} or with dryRun {valid: true, count, steps, message}: runs an AI action plan — a JSON array of {cmd, params, label} steps using allowlisted drawing, modify, view and KS commands (line, circle, arc, rectang, pline, text, mtext, dimlinear, layer, move, copy, rotate, scale, offset, fillet, chamfer, zoom, kspaper, kstitle, ksparts, detailview, kscalc, ksbom, sheetmetal, spring, etc.); blocks file, session, shell, export, delete and undo commands and file-like parameters; validates every step first and runs the accepted plan in one undo group (a failing step rolls the whole turn back; one Ctrl+Z reverts the whole turn). Without parameters the app opens the built-in AI assistant palette",
+                "{plan?: string (markdown fenced JSON or raw JSON reply) | [{cmd, params?, label?}], steps?: [{cmd, params?, label?}], dryRun?: bool (validate only)} → {executed, steps: [{cmd, label, ok, message}], undoGroup: true, message} or with dryRun {valid: true, count, steps, message}: runs an AI action plan — a JSON array of {cmd, params, label} steps using allowlisted drawing, modify, view and KS commands (line, circle, arc, rectang, pline, text, mtext, dimlinear, layer, move, copy, rotate, scale, offset, fillet, chamfer, zoom, kspaper, kstitle, ksparts, detailview, kscalc, ksbom, ksholetable, sheetmetal, spring, etc.); blocks file, session, shell, export, delete and undo commands and file-like parameters; validates every step first and runs the accepted plan in one undo group (a failing step rolls the whole turn back; one Ctrl+Z reverts the whole turn). Without parameters the app opens the built-in AI assistant palette",
             ),
     ]
 }
@@ -634,6 +635,7 @@ mod tests {
             "detailview",
             "kscalc",
             "ksbom",
+            "ksholetable",
             "zoom.extents",
             "move",
             "copy",
@@ -655,6 +657,38 @@ mod tests {
         assert!(e.contains("path"), "{e}");
         let e = parse_plan_text(r#"[{"cmd":"line","params":{"script":"rm -rf /"}}]"#).unwrap_err();
         assert!(e.contains("script"), "{e}");
+    }
+
+    #[test]
+    fn ksholetable_is_allowed_in_ai_plans_but_its_csv_and_path_parameters_stay_blocked() {
+        assert_eq!(validate_cmd("ksholetable").as_deref(), Ok("ksholetable"));
+        // The safe parameters pass and the step runs inside the AI turn's undo group.
+        let plan = parse_plan_text(
+            r#"[{"cmd":"ksholetable","params":{"origin":[10,20],"sort":"diameter","prefix":"H","only_selected":false},"label":"원 좌표표"}]"#,
+        )
+        .unwrap();
+        assert_eq!(plan.steps[0].cmd, "ksholetable");
+        assert_eq!(plan.steps[0].params["origin"], json!([10, 20]));
+        // csv and path are still refused by the existing guardrail, wherever they appear.
+        for params in [r#"{"csv":"C:\\temp\\holes.csv"}"#, r#"{"path":"holes.csv"}"#, r#"{"origin":[0,0],"meta":{"csv":"holes.csv"}}"#] {
+            let e = parse_plan_text(&format!(r#"[{{"cmd":"ksholetable","params":{params}}}]"#)).unwrap_err();
+            assert!(e.contains("허용되지 않습니다") && (e.contains("csv") || e.contains("path")), "{params}: {e}");
+        }
+
+        let mut s = session();
+        let steps = json!([
+            { "cmd": "circle", "params": { "center": [10, 10], "radius": 5 }, "label": "원 1" },
+            { "cmd": "circle", "params": { "center": [30, 20], "radius": 9 }, "label": "원 2" },
+            { "cmd": "ksholetable", "params": { "origin": [0, 0], "sort": "x" }, "label": "원 좌표표" }
+        ]);
+        let r = s.execute("ksai", &json!({ "steps": steps })).unwrap();
+        assert_eq!(r["executed"], 3);
+        let d = s.doc().unwrap();
+        assert!(d.model.iter().any(|e| e.common.layer == "KS_HOLETABLE"), "the hole table was drawn");
+        assert!(d.model.iter().any(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Text(t) if t.value == "H2")), "labels were drawn");
+        // One Ctrl+Z reverts the whole AI turn (circles, labels and the table).
+        s.execute("undo", &json!({ "count": 1 })).unwrap();
+        assert_eq!(entity_count(&s), 0);
     }
 
     #[test]

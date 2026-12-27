@@ -37,6 +37,7 @@ pub const FILES: &[&str] = &[
     "import",
     "insert",
     "ksbom",
+    "ksholetable",
     "layout",
     "layout.saveas",
     "linetype",

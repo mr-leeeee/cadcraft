@@ -54,6 +54,10 @@ const HISTORY_SHOWN: usize = 12;
 const SUMMARY_LAYERS: usize = 8;
 const SUMMARY_KINDS: usize = 4;
 const MAX_MODELS: usize = 500;
+/// Objects the drawing summary lists with their real coordinates and handles (selected first).
+const MAX_ENTITIES: usize = 40;
+/// Longest text snippet quoted in the object-coordinate list.
+const ENTITY_TEXT_CHARS: usize = 24;
 
 /// How the assistant reaches a language model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +173,7 @@ pub const PRESETS: &[ApiPreset] = &[
 ];
 
 /// Quick prompt chips: `(label key, prompt text)`.
-const QUICK_CHIPS: [(&str, &str); 4] = [
+const QUICK_CHIPS: [(&str, &str); 5] = [
     (
         "A3 frame + title block",
         "A3 가로 도곽(kspaper)을 그리고 표제란을 채워 줘. 회사명은 경민테크(주), 작성자는 이해광, 투상법은 제3각법으로 해 줘.",
@@ -179,6 +183,10 @@ const QUICK_CHIPS: [(&str, &str); 4] = [
     (
         "Fill title block",
         "지금 도곽의 표제란을 회사명 경민테크(주), 품명 '플랜지 하우징', 도면번호 KM-2612-001, 척도 1:1, 작성자 이해광으로 채워 줘.",
+    ),
+    (
+        "Hole coordinate table (0,0)",
+        "지금 도면의 원(Circle) 좌표표를 (0,0) 기준으로 만들어 줘. ksholetable origin [0,0], sort \"x\", prefix \"H\"로 해 줘.",
     ),
 ];
 
@@ -223,6 +231,23 @@ const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 �
   - 예: {"cmd":"ksparts","params":{"kind":"hex_bolt_partial","size":"M10","L":40,"at":[0,0]},"label":"M10 볼트 정면도"}
 - kscalc{tab:"bolt"|"shaft"|"key"|"bearing"|"gear"|"vbelt", ...} 는 계산 요약표를 삽입하고,
   detailview{source:[x,y], target:[x,y], scale?: 2 (숫자), label?:"A"} 는 상세도를 그립니다.
+- ksholetable — 원(Circle) 좌표표: 원 중심을 기준점 기준 (dx, dy)와 지름 Ø로 표(번호 | X | Y | Ø)로 그리고 각 원에 라벨 H1, H2… 를 붙입니다.
+  ksholetable{origin?: [x,y] (기준점, 기본 [0,0]), sort?: "x"|"y"|"diameter"|"handle" (기본 "x"),
+              prefix?: "H" (기본 "H"), at?: [x,y] (표 좌상단, 생략 시 원들/도면 오른쪽에 자동),
+              decimals?: 0~6 (기본 2), only_selected?: bool (기본 false — 선택한 원 우선, 없으면 도면 전체 원),
+              textHeight?: mm (기본 3), summary?: bool (기본 true — 지름별 수량 요약 줄), replace_existing?: bool (기본 false)}
+  - 원을 새로 그린 단계 뒤에 좌표표를 넣을 때는 only_selected:false 로 두면 방금 그린 원 전체가 표에 들어갑니다.
+  - csv/path 파라미터는 보안 가드레일에서 차단되므로 계획에 절대 넣지 마세요.
+  - 예: {"cmd":"ksholetable","params":{"origin":[0,0],"sort":"diameter","prefix":"H"},"label":"원 좌표표"}
+- 치수 기입:
+  - 지름: dimdiameter{handle:"<원 handle>", at:[x,y]} (또는 {center:[x,y], point:[x,y]})
+  - 반지름: dimradius{handle:"<원·호 handle>", at:[x,y]} (또는 {center:[x,y], point:[x,y]})
+  - 선형: dimlinear{p1:[x,y], p2:[x,y], at:[x,y]} (또는 {object:"<handle>", at:[x,y]})
+  - at 은 치수선이 놓일 위치입니다.
+- [현재 도면 정보]의 "객체 좌표" 목록에 있는 handle 로 기존 객체를 고치거나 치수를 달 수 있습니다:
+  - move{handles:["1A"], delta:[dx,dy]} (또는 from/to), copy{handles:["1A"], delta:[dx,dy], count?: n},
+    rotate{handles:["1A"], base:[x,y], angle: 도}, scale{handles:["1A"], base:[x,y], factor: 배율}
+  - 목록에 없는 handle 은 지어내지 마세요. 필요한 객체가 40개 초과 생략으로 목록에 없으면 사용자에게 그 부분을 선택해 달라고 답하세요.
 - 새로 그리는 단계는 좌표를 직접 계산해 넣고, 기존 객체를 고치는 move/copy/rotate/scale은 확실한 handle이 있을 때만 쓰세요.
 - 파일 열기·저장·인쇄·내보내기·삭제·스크립트·셸 명령과 path/csv 같은 파일 파라미터는 절대 쓰지 마세요.
 - 몇 단계면 되는지 최소한으로 나누고, 도곽이 필요하면 kspaper 단계를 먼저, 표제란은 kspaper 다음에 넣으세요.
@@ -929,11 +954,113 @@ fn ks_sheet_summary(d: &cadcraft_doc::Drawing) -> Option<(cadcraft_engine::cmd::
     None
 }
 
+/// Text snippet for the object list: whitespace collapsed, MTEXT paragraph breaks flattened,
+/// cut to [`ENTITY_TEXT_CHARS`] characters with an ellipsis.
+fn entity_snippet(raw: &str) -> String {
+    let replaced = raw.replace("\\P", " ");
+    let clean = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = clean.chars().take(ENTITY_TEXT_CHARS).collect();
+    if clean.chars().count() > ENTITY_TEXT_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// Width × height of a polyline's vertices (0×0 when empty).
+fn polyline_size(vertices: &[cadcraft_geom::PolyVertex]) -> (f64, f64) {
+    if vertices.is_empty() {
+        return (0.0, 0.0);
+    }
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for v in vertices {
+        min_x = min_x.min(v.p.x);
+        min_y = min_y.min(v.p.y);
+        max_x = max_x.max(v.p.x);
+        max_y = max_y.max(v.p.y);
+    }
+    (max_x - min_x, max_y - min_y)
+}
+
+/// One line of the object-coordinate list: `Circle handle 1A · 중심 (50, 25) · Ø20`.
+fn entity_coord_line(e: &cadcraft_doc::Entity) -> String {
+    use cadcraft_doc::EntityKind;
+    let h = e.handle.hex();
+    match &e.kind {
+        EntityKind::Circle(c) => format!(
+            "Circle handle {h} · 중심 ({}, {}) · Ø{}",
+            fmt_summary_num(c.center.x),
+            fmt_summary_num(c.center.y),
+            fmt_summary_num(2.0 * c.radius)
+        ),
+        EntityKind::Line(l) => format!(
+            "Line handle {h} · ({}, {}) → ({}, {}) · 길이 {}",
+            fmt_summary_num(l.a.x),
+            fmt_summary_num(l.a.y),
+            fmt_summary_num(l.b.x),
+            fmt_summary_num(l.b.y),
+            fmt_summary_num((l.b - l.a).len())
+        ),
+        EntityKind::Arc(a) => format!(
+            "Arc handle {h} · 중심 ({}, {}) · r{} · {}°~{}°",
+            fmt_summary_num(a.center.x),
+            fmt_summary_num(a.center.y),
+            fmt_summary_num(a.radius),
+            fmt_summary_num(a.start.to_degrees().rem_euclid(360.0)),
+            fmt_summary_num(a.end.to_degrees().rem_euclid(360.0))
+        ),
+        EntityKind::LwPolyline(pl) => {
+            let (w, ht) = polyline_size(&pl.vertices);
+            format!(
+                "LwPolyline handle {h} · 꼭짓점 {}개 · {} · 크기 {}×{}",
+                pl.vertices.len(),
+                if pl.closed { "닫힘" } else { "열림" },
+                fmt_summary_num(w),
+                fmt_summary_num(ht)
+            )
+        }
+        EntityKind::Text(t) => {
+            let p = t.justify_point();
+            format!("Text handle {h} · ({}, {}) · \"{}\"", fmt_summary_num(p.x), fmt_summary_num(p.y), entity_snippet(&t.value))
+        }
+        EntityKind::MText(m) => {
+            format!("MText handle {h} · ({}, {}) · \"{}\"", fmt_summary_num(m.insert.x), fmt_summary_num(m.insert.y), entity_snippet(&m.contents))
+        }
+        other => format!("{} handle {h}", other.type_name()),
+    }
+}
+
+/// The object-coordinate block of the drawing summary: the selected objects when there are any,
+/// otherwise the first [`MAX_ENTITIES`] objects of model space — each with its handle and real
+/// coordinates. Over the limit, a note says how many were left out and how to bring them in.
+/// The drawing itself is read only — never a file path, a document title or a key.
+fn entity_coordinate_block(d: &cadcraft_doc::Drawing, selected: &[cadcraft_doc::Handle]) -> Vec<String> {
+    let chosen: Vec<&cadcraft_doc::Entity> = selected.iter().filter_map(|h| d.entity(*h)).map(|e| e.as_ref()).collect();
+    let from_selection = !chosen.is_empty();
+    let all: Vec<&cadcraft_doc::Entity> = if from_selection { chosen } else { d.model.iter().map(|e| e.as_ref()).collect() };
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let total = all.len();
+    let shown = total.min(MAX_ENTITIES);
+    let source = if from_selection { format!("선택 {shown}개") } else { format!("모델 공간 {shown}개") };
+    let of = if total > MAX_ENTITIES { format!(", 전체 {total}개 중") } else { String::new() };
+    let mut out = vec![format!("- 객체 좌표 ({source}{of} — handle 로 move·copy·rotate·치수에 사용):")];
+    for e in all.iter().take(MAX_ENTITIES) {
+        out.push(format!("  - {}", entity_coord_line(e)));
+    }
+    if total > MAX_ENTITIES {
+        out.push(format!("  - … 외 {}개 생략 (원하는 부분을 선택하면 그 객체 좌표를 우선 보냅니다)", total - MAX_ENTITIES));
+    }
+    out
+}
+
 /// A short, readable summary of the open drawing sent in front of a request: object count by
 /// kind, the current layer and the first layers, the KS sheet (size, scale, origin), the dimension
-/// style and the extents with how many objects are selected. It reads the drawing itself only —
-/// never a file path, the document title or a key.
-fn drawing_summary(d: &cadcraft_doc::Drawing, selected: usize) -> String {
+/// style and the extents, how many objects are selected, and the real coordinates + handles of the
+/// selected objects (or the first [`MAX_ENTITIES`] model-space objects). It reads the drawing
+/// itself only — never a file path, the document title or a key.
+fn drawing_summary(d: &cadcraft_doc::Drawing, selected: &[cadcraft_doc::Handle]) -> String {
     let mut lines: Vec<String> = Vec::new();
     lines.push("[현재 도면 정보 — 요청에 필요한 부분만 참고용으로 사용]\n".to_string());
 
@@ -1005,7 +1132,8 @@ fn drawing_summary(d: &cadcraft_doc::Drawing, selected: usize) -> String {
             fmt_summary_num(ext.max.y)
         )
     };
-    lines.push(format!("- 선택: {selected}개 · 전체 범위: {range}"));
+    lines.push(format!("- 선택: {}개 · 전체 범위: {range}", selected.len()));
+    lines.extend(entity_coordinate_block(d, selected));
     lines.join("\n")
 }
 
@@ -1571,7 +1699,8 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     if send_clicked {
-        let info = app.session.doc().ok().map(|d| drawing_summary(d, app.session.selection().len()));
+        let selection = app.session.selection();
+        let info = app.session.doc().ok().map(|d| drawing_summary(d, &selection));
         submit(&mut st, app.language(), info.as_deref());
     }
     if reject_clicked {
@@ -2274,6 +2403,18 @@ mod tests {
             "hex_bolt_partial",
             "snapring",
             "at?: [x,y]",
+            "ksholetable{",
+            "origin?: [x,y]",
+            "sort?: \"x\"|\"y\"|\"diameter\"|\"handle\"",
+            "only_selected?: bool",
+            "csv/path 파라미터는 보안 가드레일에서 차단",
+            "dimdiameter{handle:",
+            "dimradius{handle:",
+            "dimlinear{p1:[x,y], p2:[x,y], at:[x,y]}",
+            "move{handles:",
+            "copy{handles:",
+            "rotate{handles:",
+            "객체 좌표",
         ] {
             assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
         }
@@ -2288,7 +2429,10 @@ mod tests {
         a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 50.0]] })).unwrap();
         a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
         let d = a.session.doc().unwrap();
-        let text = drawing_summary(d, 2);
+        // Select the circle and the line (the last two objects drawn).
+        let all_handles: Vec<cadcraft_doc::Handle> = d.model.iter().map(|e| e.handle).collect();
+        let selected: Vec<cadcraft_doc::Handle> = all_handles[all_handles.len().saturating_sub(2)..].to_vec();
+        let text = drawing_summary(d, &selected);
         assert!(text.starts_with("[현재 도면 정보"), "{text}");
         assert!(text.contains("- 객체: 모델 공간 25개"), "{text}");
         assert!(text.contains("현재 도면층: 0"), "{text}");
@@ -2297,15 +2441,76 @@ mod tests {
         assert!(text.contains("KS 도곽: A3 가로 · 척도 1:2 (scale 2) · 원점 (0, 0) · 도면 크기 840×594 mm"), "{text}");
         assert!(text.contains("치수 스타일: KS_DIM_A3_1_2 · DIMSCALE 2"), "{text}");
         assert!(text.contains("선택: 2개 · 전체 범위: 840 × 594 (0, 0)~(840, 594)"), "{text}");
+        // The selected objects are listed with their real coordinates and handles.
+        let circle = d.entity(all_handles[all_handles.len() - 1]).unwrap();
+        let line = d.entity(all_handles[all_handles.len() - 2]).unwrap();
+        assert!(matches!(circle.kind, cadcraft_doc::EntityKind::Circle(_)) && matches!(line.kind, cadcraft_doc::EntityKind::Line(_)));
+        assert!(text.contains(&format!("Circle handle {} · 중심 (50, 25) · Ø20", circle.handle.hex())), "{text}");
+        assert!(text.contains(&format!("Line handle {} · (0, 0) → (100, 50) · 길이 111.8", line.handle.hex())), "{text}");
+        assert!(text.contains("- 객체 좌표 (선택 2개"), "{text}");
         // The drawing only: no path separator, file name or key.
         assert!(!text.contains('/') && !text.contains('\\'), "{text}");
 
         // An empty drawing still describes itself, with no KS sheet and no extents.
         let empty = app();
-        let text = drawing_summary(empty.session.doc().unwrap(), 0);
+        let text = drawing_summary(empty.session.doc().unwrap(), &[]);
         assert!(text.contains("- 객체: 모델 공간 0개 · 현재 도면층: 0"), "{text}");
         assert!(text.contains("- KS 도곽: 없음"), "{text}");
         assert!(text.contains("- 선택: 0개 · 전체 범위: 없음"), "{text}");
+        assert!(!text.contains("객체 좌표"), "no coordinate list for an empty drawing");
+    }
+
+    #[test]
+    fn drawing_summary_lists_model_space_coordinates_with_handles_for_every_object_kind() {
+        let mut a = app();
+        a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+        a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        a.session.execute("arc", &json!({ "center": [10.0, 10.0], "radius": 5.0, "start": 0.0, "end": 90.0 })).unwrap();
+        a.session.execute("pline", &json!({ "vertices": [[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [0.0, 50.0]], "closed": true })).unwrap();
+        a.session.execute("text", &json!({ "at": [10.0, 10.0], "text": "M10", "height": 3.5 })).unwrap();
+        a.session.execute("mtext", &json!({ "at": [20.0, 20.0], "text": "FLANGE\\P20", "height": 3.5 })).unwrap();
+        let d = a.session.doc().unwrap();
+        let text = drawing_summary(d, &[]);
+        let find = |kind: &str| d.model.iter().find(|e| e.kind.type_name() == kind).unwrap();
+        assert!(text.contains("- 객체 좌표 (모델 공간 6개"), "{text}");
+        assert!(text.contains(&format!("Circle handle {} · 중심 (50, 25) · Ø20", find("Circle").handle.hex())), "{text}");
+        assert!(text.contains(&format!("Line handle {} · (0, 0) → (100, 0) · 길이 100", find("Line").handle.hex())), "{text}");
+        assert!(text.contains(&format!("Arc handle {} · 중심 (10, 10) · r5 · 0°~90°", find("Arc").handle.hex())), "{text}");
+        assert!(text.contains(&format!("LwPolyline handle {} · 꼭짓점 4개 · 닫힘 · 크기 100×50", find("Polyline").handle.hex())), "{text}");
+        assert!(text.contains(&format!("Text handle {} · (10, 10) · \"M10\"", find("Text").handle.hex())), "{text}");
+        assert!(
+            text.contains(&format!("MText handle {} · (20, 20) · \"FLANGE 20\"", find("MText").handle.hex())),
+            "{text} — MTEXT paragraph breaks are flattened"
+        );
+        assert!(!text.contains('/') && !text.contains('\\'), "{text}");
+
+        // Selection wins: with one object selected only that object is listed.
+        let line_handle = find("Line").handle;
+        let text = drawing_summary(d, &[line_handle]);
+        assert!(text.contains("- 객체 좌표 (선택 1개"), "{text}");
+        assert!(text.contains(&format!("Line handle {}", line_handle.hex())), "{text}");
+        assert!(!text.contains("Circle handle"), "unselected objects are not listed: {text}");
+        assert!(!text.contains("Arc handle"), "{text}");
+    }
+
+    #[test]
+    fn drawing_summary_caps_the_coordinate_list_at_max_entities_and_says_how_many_are_left_out() {
+        let mut a = app();
+        for i in 0..(MAX_ENTITIES + 5) {
+            a.session.execute("circle", &json!({ "center": [i as f64 * 10.0, 0.0], "radius": 2.0 })).unwrap();
+        }
+        let d = a.session.doc().unwrap();
+        let text = drawing_summary(d, &[]);
+        assert_eq!(text.matches("Circle handle ").count(), MAX_ENTITIES, "at most MAX_ENTITIES objects are listed");
+        assert!(text.contains("- 객체 좌표 (모델 공간 40개, 전체 45개 중"), "{text}");
+        assert!(text.contains("- … 외 5개 생략 (원하는 부분을 선택하면 그 객체 좌표를 우선 보냅니다)"), "{text}");
+        // A selection over the cap is capped too, with its own count.
+        let selected: Vec<cadcraft_doc::Handle> = d.model.iter().take(MAX_ENTITIES + 3).map(|e| e.handle).collect();
+        let text = drawing_summary(d, &selected);
+        assert_eq!(text.matches("Circle handle ").count(), MAX_ENTITIES);
+        assert!(text.contains("- 객체 좌표 (선택 40개, 전체 43개 중"), "{text}");
+        assert!(text.contains("- … 외 3개 생략"), "{text}");
+        let _ = a;
     }
 
     #[test]
@@ -2478,6 +2683,7 @@ mod tests {
             ("Flange 3 circles", "플랜지 원 3개"),
             ("M10 bolt front view", "M10 볼트 정면"),
             ("Fill title block", "표제란 채우기"),
+            ("Hole coordinate table (0,0)", "원 좌표표 (0,0)"),
             ("Include current drawing info", "현재 도면 정보 함께 보내기"),
             (
                 "Send a short summary of the open drawing with the request",
@@ -2520,6 +2726,7 @@ mod tests {
             ("Flange 3 circles", "法兰 3 个圆"),
             ("M10 bolt front view", "M10 螺栓正视图"),
             ("Fill title block", "填写标题栏"),
+            ("Hole coordinate table (0,0)", "圆坐标表 (0,0)"),
             ("Include current drawing info", "随请求附带当前图形信息"),
             ("Send a short summary of the open drawing with the request", "随请求发送当前图形的摘要（对象数、图层、KS 图框、尺寸样式、范围）"),
             ("Loading...", "正在加载..."),

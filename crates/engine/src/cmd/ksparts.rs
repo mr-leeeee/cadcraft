@@ -44,6 +44,11 @@
 //!   도면에서 클릭한다. 배치 단계에서는 확대 결과를 커서에서 미리 보고, Enter 로 원본과 겹치지 않는
 //!   추천 위치(`suggested_target`, 최소 20 mm 간격)를 받는다.
 //!
+//! 5.8 패치(v5.8) 범위 — 원 좌표표(`holetable.rs`, 명령 `ksholetable`):
+//! - 도면의 원(선택 우선, 없으면 모델 공간 전체)의 기준점 기준 `(dx, dy)` 와 지름 `Ø=2r` 을
+//!   제목 띠·머리글·`HAlign::Right` 숫자 정렬 표로 그리고, 각 원에 `H1, H2, …` 라벨과 짧은 지시선,
+//!   지름별 수량 요약 줄을 `KS_HOLETABLE` 레이어에 넣는다. 선택적으로 CSV(`번호,X,Y,Ø`)를 쓴다(쓰기 루트 검사).
+//!
 //! 모든 계산·지오메트리는 순수 함수([`compute_fastener`], [`compute_hbeam`], [`compute_section`],
 //! [`compute_special`], [`compute_hole`], [`compute_mech`])이고, 이 파일은 데이터 파싱, JSON 명령 실행(`ksparts`),
 //! 대화상자의 캔버스 클릭 배치([`Session::start_ksparts_placement`])를 담당한다.
@@ -114,6 +119,13 @@ pub use detail::{
 mod calc_cmd;
 mod detail_cmd;
 pub use detail_cmd::{DetailPickHandle, DetailPickStatus};
+mod holetable;
+pub use holetable::{
+    CMD as HOLETABLE_CMD, DEFAULT_DECIMALS as HOLETABLE_DEFAULT_DECIMALS, DEFAULT_PREFIX as HOLETABLE_DEFAULT_PREFIX,
+    DEFAULT_TEXT_HEIGHT as HOLETABLE_DEFAULT_TEXT_HEIGHT, DiameterCount, HoleSort, HoleTableInput, HoleTableResult, HoleTableRow, LAYER_HOLETABLE,
+    XDATA_APP as HOLETABLE_XDATA_APP, compute_holetable, fmt_fixed as holetable_fmt_fixed, holetable_csv, is_holetable_entity,
+    parse_holetable_params, summary_line as holetable_summary_line,
+};
 
 /// 외형선 레이어(흰색, 연속선).
 pub const LAYER_OUTLINE: &str = "KSP_OUTLINE";
@@ -1852,6 +1864,7 @@ pub fn specs() -> Vec<CommandSpec> {
     v.extend(bom::specs());
     v.extend(calc_cmd::specs());
     v.extend(detail_cmd::specs());
+    v.extend(holetable::specs());
     v
 }
 
