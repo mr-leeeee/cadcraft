@@ -1208,11 +1208,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // A double-click on a Multi-Plot number badge is only a second toggle there, never an edit
     // of the object under it.
     let badge_double = dbl_primary && hover_pos.is_some_and(|hp| multiplot_overlay::over_badge(app, ui.ctx(), &xf, rect, hp));
+    // Red pen (in the AI assistant panel): a left drag marks an area on the drawing for the
+    // request. While the pen owns the pointer the canvas does not pick, open a selection window
+    // or feed a command; the drawing and its undo stack are never touched.
+    let red_pen = crate::managers::ks_ai::red_pen_canvas(app, ui, &xf, rect);
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
-            inside: inside && !badge_double,
-            double: dbl_primary,
+            inside: inside && !badge_double && !red_pen,
+            double: dbl_primary && !red_pen,
             hover: hover_pos,
             xf,
             xf_paper,
@@ -1240,7 +1244,12 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let idle_double = dbl_primary && app.session.running.is_none();
     let grip_clicks = !hatch_dialog && !idle_double;
-    let click_used = handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, mods, grip_clicks });
+    let click_used = if red_pen {
+        app.canvas.press = None;
+        true
+    } else {
+        handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, mods, grip_clicks })
+    };
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
 
@@ -1588,6 +1597,8 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     refedit::paint(app, ui.ctx(), rect);
     // Multi-Plot sheet boxes and number badges (a screen overlay while the dialog is open).
     multiplot_overlay::paint(app, ui.ctx(), painter, &xf, rect);
+    // Red pen strokes and the marked area's box (a screen overlay while the AI panel is open).
+    crate::managers::ks_ai::red_pen_paint(app, ui.ctx(), painter, &xf);
     // Constraint bars and dynamic dimensional constraints (model space, or inside a viewport).
     let clip = match &active_vp {
         Some(vp) => Rect::from_two_pos(

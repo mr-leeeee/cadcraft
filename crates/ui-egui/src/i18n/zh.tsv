@@ -1976,3 +1976,7 @@ menu	Util	实用工具
 	No models in the API reply	API 响应中没有模型列表
 	Hole Coordinate Table	圆坐标表
 	Hole coordinate table (0,0)	圆坐标表 (0,0)
+	Red Pen	红笔
+	Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request	在图纸上用左键圈出区域 — 仅将该区域内的对象随请求发送
+	Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})	红笔区域：已选 {count} 个对象 · ({x1}, {y1})~({x2}, {y2})
+	Drag on the drawing with the left button; Esc leaves the red pen	在图纸上用左键拖动 · 按 Esc 退出红笔

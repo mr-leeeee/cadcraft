@@ -29,7 +29,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-use egui::{Color32, RichText, Stroke, vec2};
+use cadcraft_geom::{Bounds2, Vec2};
+use egui::{Color32, Pos2, Rect, RichText, Stroke, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -58,6 +59,23 @@ const MAX_MODELS: usize = 500;
 const MAX_ENTITIES: usize = 40;
 /// Longest text snippet quoted in the object-coordinate list.
 const ENTITY_TEXT_CHARS: usize = 24;
+
+// ---------- red pen area marking ----------
+// The red pen is a screen overlay only: strokes live in this panel's memory state and are never
+// written into the drawing, its undo stack or the settings.
+/// The stroke laid over the drawing: translucent red, three points wide.
+const RED_PEN_LINE: Color32 = Color32::from_rgba_premultiplied(158, 31, 31, 175);
+/// The thin see-through box around a stroke's marked area.
+const RED_PEN_BOX: Color32 = Color32::from_rgba_premultiplied(99, 19, 19, 110);
+/// The very light fill inside that box.
+const RED_PEN_FILL: Color32 = Color32::from_rgba_premultiplied(14, 3, 3, 16);
+/// World padding around a stroke's box, in screen points at the zoom the stroke was drawn at:
+/// a thin stroke still catches the objects it circles.
+const RED_PEN_PAD_PX: f64 = 6.0;
+/// A press that travels less than this (screen points) is a stray click, not a stroke.
+const RED_PEN_MIN_DRAG_PX: f64 = 4.0;
+/// Pointer travel (screen points) before the next world point of a stroke is kept.
+const RED_PEN_MIN_POINT_PX: f64 = 1.0;
 
 /// How the assistant reaches a language model.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,6 +262,11 @@ const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 �
   - 반지름: dimradius{handle:"<원·호 handle>", at:[x,y]} (또는 {center:[x,y], point:[x,y]})
   - 선형: dimlinear{p1:[x,y], p2:[x,y], at:[x,y]} (또는 {object:"<handle>", at:[x,y]})
   - at 은 치수선이 놓일 위치입니다.
+  - dimlinear 의 at(치수선 위치)은 선이나 도형 내부와 겹치지 않게 항상 도형 전체 외곽(extents) 바깥쪽으로 충분히 띄워 놓으세요.
+    가로 치수는 도형 위쪽(y_max보다 큰 y) 또는 아래쪽(y_min보다 작은 y), 세로 치수는 왼쪽(x_min보다 작은 x) 또는 오른쪽(x_max보다 큰 x) 바깥에 둡니다.
+    예: y 범위가 0~50인 도형의 위쪽 가로 치수는 at:[중간 x, 65] 처럼 extents 밖으로 띄웁니다.
+  - 사용자가 도형·제품 치수를 요청하면 사각형 1~2개 대표 치수만 찍고 멈추지 말고, 전달된 형상의 모든 수평·수직 외곽 변과 단차(계단) 변에 빠짐없이 dimlinear 를 넣으세요.
+    겹치지 않게 수평 치수는 위/아래 바깥으로, 수직 치수는 좌/우 바깥으로 정렬합니다.
 - [현재 도면 정보]의 "객체 좌표" 목록에 있는 handle 로 기존 객체를 고치거나 치수를 달 수 있습니다:
   - move{handles:["1A"], delta:[dx,dy]} (또는 from/to), copy{handles:["1A"], delta:[dx,dy], count?: n},
     rotate{handles:["1A"], base:[x,y], angle: 도}, scale{handles:["1A"], base:[x,y], factor: 배율}
@@ -251,7 +274,8 @@ const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 �
 - 새로 그리는 단계는 좌표를 직접 계산해 넣고, 기존 객체를 고치는 move/copy/rotate/scale은 확실한 handle이 있을 때만 쓰세요.
 - 파일 열기·저장·인쇄·내보내기·삭제·스크립트·셸 명령과 path/csv 같은 파일 파라미터는 절대 쓰지 마세요.
 - 몇 단계면 되는지 최소한으로 나누고, 도곽이 필요하면 kspaper 단계를 먼저, 표제란은 kspaper 다음에 넣으세요.
-- 요청 맨 앞에 [현재 도면 정보] 블록이 있으면 참고만 하고, 그 문장을 계획 단계로 다시 옮기지 마세요.
+- [빨간 펜 표시 영역] 블록이 있으면 사용자가 도면 위에 빨간 펜으로 동그라미 친 영역입니다. 그 영역 안 객체만 대상으로 치수 기입·수정·이동을 하고(블록에 나열된 handle 사용), 영역 밖 객체는 건드리지 마세요.
+- 요청 맨 앞에 [현재 도면 정보] 또는 [빨간 펜 표시 영역] 블록이 있으면 참고만 하고, 그 문장을 계획 단계로 다시 옮기지 마세요.
 "#;
 
 /// The panel's remembered settings (no API key: that stays in memory for the session only).
@@ -338,6 +362,18 @@ struct State {
     status: Option<String>,
     error: Option<String>,
     copied: bool,
+    /// Red pen mode: a left-drag on the drawing marks an area for the next request.
+    red_pen_on: bool,
+    /// Finished freehand strokes (world coordinates), newest last. Memory only.
+    red_pen_strokes: Vec<RedPenStroke>,
+    /// The stroke being drawn right now (world points); empty while the button is up.
+    red_pen_current: Vec<Vec2>,
+    /// World padding of the stroke in progress, from the zoom at its press.
+    red_pen_pad: f64,
+    /// Bumped whenever the strokes change (a stroke finished, or cleared).
+    red_pen_gen: u64,
+    /// The objects caught by the strokes, cached for one (drawing revision, stroke generation).
+    red_pen_cache: Option<(u64, u64, Vec<cadcraft_doc::Handle>)>,
 }
 
 impl State {
@@ -366,7 +402,38 @@ impl State {
             status: None,
             error: None,
             copied: false,
+            red_pen_on: false,
+            red_pen_strokes: Vec::new(),
+            red_pen_current: Vec::new(),
+            red_pen_pad: 0.0,
+            red_pen_gen: 0,
+            red_pen_cache: None,
         }
+    }
+
+    /// Whether the red pen has a finished marked area to show and send.
+    fn red_pen_has_area(&self) -> bool {
+        !self.red_pen_strokes.is_empty()
+    }
+
+    /// Whether any red pen state is held (mode, stroke in progress or finished strokes).
+    fn red_pen_touched(&self) -> bool {
+        self.red_pen_on || !self.red_pen_strokes.is_empty() || !self.red_pen_current.is_empty()
+    }
+
+    /// Forget every red pen stroke and leave the mode (panel close, drawing switch, Clear).
+    fn red_pen_clear(&mut self) {
+        self.red_pen_on = false;
+        self.red_pen_strokes.clear();
+        self.red_pen_current.clear();
+        self.red_pen_pad = 0.0;
+        self.red_pen_updated();
+    }
+
+    /// The strokes changed: the caught-object cache no longer applies.
+    fn red_pen_updated(&mut self) {
+        self.red_pen_gen = self.red_pen_gen.wrapping_add(1);
+        self.red_pen_cache = None;
     }
 
     /// The key typed for the current preset (empty when none was typed for it).
@@ -451,13 +518,15 @@ pub(crate) fn open(_app: &mut CadApp) {
     OPEN_REQUEST.store(true, Ordering::Relaxed);
 }
 
-/// Close the AI assistant palette if it is open (and drop any reply still on its way).
+/// Close the AI assistant palette if it is open (and drop any reply still on its way). The
+/// red-pen markings are forgotten with the panel.
 pub(crate) fn close(ctx: &egui::Context) {
     if let Some(mut st) = temp::<State>(ctx, STATE_KEY)
-        && st.open
+        && (st.open || st.red_pen_touched())
     {
         st.open = false;
         st.busy = false;
+        st.red_pen_clear();
         set_temp(ctx, STATE_KEY, st);
         cancel_pending();
         cancel_models_pending();
@@ -913,12 +982,17 @@ fn poll_models(ctx: &egui::Context, st: &mut State) {
     }
 }
 
-/// The user message for one request: when the toggle is on and a summary was built, the
-/// current-drawing block goes in front of the typed request.
-fn request_user_text(prompt: &str, drawing_info: Option<&str>, include_context: bool) -> String {
-    match drawing_info.filter(|s| !s.trim().is_empty()) {
-        Some(info) if include_context => format!("{info}\n\n[요청]\n{prompt}"),
-        _ => prompt.to_string(),
+/// The user message for one request. The `[빨간 펜 표시 영역]` block (the area the user marked on
+/// the drawing) takes precedence over the automatic `[현재 도면 정보]` summary and is attached
+/// whenever a marked area exists; without one, the summary goes in front while `include_context`
+/// is on.
+fn request_user_text(prompt: &str, drawing_info: Option<&str>, red_pen: Option<&str>, include_context: bool) -> String {
+    let red = red_pen.map(str::trim).filter(|s| !s.is_empty());
+    let info = drawing_info.map(str::trim).filter(|s| !s.is_empty());
+    let block = red.or(if include_context { info } else { None });
+    match block {
+        Some(b) => format!("{b}\n\n[요청]\n{prompt}"),
+        None => prompt.to_string(),
     }
 }
 
@@ -1137,6 +1211,227 @@ fn drawing_summary(d: &cadcraft_doc::Drawing, selected: &[cadcraft_doc::Handle])
     lines.join("\n")
 }
 
+// ---------- red pen area marking ----------
+
+/// One freehand red-pen stroke over the drawing: world points in pointer order, plus the world
+/// padding (six screen points at the zoom the stroke was drawn at) that lets a thin stroke catch
+/// the objects it circles. Memory only — never a drawing entity or an undo step.
+#[derive(Clone, Debug, PartialEq)]
+struct RedPenStroke {
+    points: Vec<Vec2>,
+    pad: f64,
+}
+
+impl RedPenStroke {
+    /// The box of the stroke's own points (no padding).
+    fn raw_bounds(&self) -> Bounds2 {
+        stroke_bounds(&self.points)
+    }
+
+    /// The box the stroke marks: its points' box expanded by [`Self::pad`].
+    fn region(&self) -> Bounds2 {
+        let b = self.raw_bounds();
+        if b.is_empty() { b } else { b.expand(self.pad.max(0.0)) }
+    }
+}
+
+/// The box of a stroke's world points (`Bounds2::EMPTY` for no points).
+fn stroke_bounds(points: &[Vec2]) -> Bounds2 {
+    Bounds2::from_points(points.iter().copied())
+}
+
+/// The box covering every finished stroke's points (no padding), or `None` without strokes.
+fn red_pen_area_bounds(strokes: &[RedPenStroke]) -> Option<Bounds2> {
+    let mut b = Bounds2::EMPTY;
+    for s in strokes {
+        let sb = s.raw_bounds();
+        if !sb.is_empty() {
+            b = if b.is_empty() { sb } else { b.union(&sb) };
+        }
+    }
+    (!b.is_empty()).then_some(b)
+}
+
+/// Model-space objects whose box meets (crosses or lies inside) any red-pen stroke region, in
+/// model order. The drawing is read only — nothing is changed, selected or added to Undo.
+fn red_pen_handles(d: &cadcraft_doc::Drawing, strokes: &[RedPenStroke]) -> Vec<cadcraft_doc::Handle> {
+    let regions: Vec<Bounds2> = strokes.iter().map(RedPenStroke::region).filter(|b| !b.is_empty()).collect();
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let mut out = Vec::new();
+    for e in d.model.iter() {
+        let b = cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache);
+        if !b.is_empty() && regions.iter().any(|r| r.intersects(&b)) {
+            out.push(e.handle);
+        }
+    }
+    out
+}
+
+/// The `(min_x, min_y)~(max_x, max_y)` text of a box as the summary prints numbers.
+fn bounds_text(b: &Bounds2) -> String {
+    format!("({}, {})~({}, {})", fmt_summary_num(b.min.x), fmt_summary_num(b.min.y), fmt_summary_num(b.max.x), fmt_summary_num(b.max.y))
+}
+
+/// The one-line badge under the Red Pen button: the marked area's box and how many objects it
+/// catches (`count` comes from [`red_pen_handles`]).
+fn red_pen_badge(strokes: &[RedPenStroke], count: usize) -> Option<String> {
+    let b = red_pen_area_bounds(strokes)?;
+    Some(crate::tf!(
+        "Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})",
+        count = count,
+        x1 = fmt_summary_num(b.min.x),
+        y1 = fmt_summary_num(b.min.y),
+        x2 = fmt_summary_num(b.max.x),
+        y2 = fmt_summary_num(b.max.y)
+    ))
+}
+
+/// The `[빨간 펜 표시 영역]` block attached in front of a request: the marked area's coordinates and
+/// the real coordinates + handles of the model-space objects inside it (at most [`MAX_ENTITIES`],
+/// the rest counted as omitted). The drawing only — never a file path, a document title or a key.
+fn red_pen_block(d: &cadcraft_doc::Drawing, strokes: &[RedPenStroke]) -> Option<String> {
+    let areas: Vec<Bounds2> = strokes.iter().map(RedPenStroke::raw_bounds).filter(|b| !b.is_empty()).collect();
+    if areas.is_empty() {
+        return None;
+    }
+    let mut lines =
+        vec!["[빨간 펜 표시 영역 — 사용자가 도면 위에 빨간 펜으로 표시한 영역. 이 영역 안 객체만 대상으로 수정·치수 기입·이동]".to_string()];
+    if areas.len() == 1 {
+        lines.push(format!("- 표시 영역: {}", bounds_text(&areas[0])));
+    } else {
+        let list: Vec<String> = areas.iter().map(bounds_text).collect();
+        lines.push(format!("- 표시 영역 {}곳: {}", areas.len(), list.join(", ")));
+    }
+    let handles = red_pen_handles(d, strokes);
+    let total = handles.len();
+    lines.push(format!("- 영역 안 객체: {total}개"));
+    if total == 0 {
+        lines.push("- 영역 안에 객체가 없습니다 (치수를 새로 넣을 위치는 위 영역 좌표를 기준으로 계산하세요)".to_string());
+    } else {
+        let shown = total.min(MAX_ENTITIES);
+        lines.push(format!("- 객체 좌표 (빨간 펜 영역 {shown}개 — handle 로 move·copy·rotate·치수에 사용):"));
+        for h in handles.iter().take(MAX_ENTITIES) {
+            if let Some(e) = d.entity(*h) {
+                lines.push(format!("  - {}", entity_coord_line(e.as_ref())));
+            }
+        }
+        if total > MAX_ENTITIES {
+            lines.push(format!("  - … 외 {}개 생략 (영역을 더 좁혀 다시 표시하면 그 객체를 우선 보냅니다)", total - MAX_ENTITIES));
+        }
+    }
+    Some(lines.join("\n"))
+}
+
+/// Red pen input on the drawing canvas (called from `canvas::show` before the canvas handles its
+/// presses). While the pen is on in the open panel and in model space: a left-button drag adds a
+/// world-space freehand stroke and Esc leaves the pen mode. Returns `true` while the pen owns the
+/// pointer so the canvas does not pick, open a selection window or feed a running command — the
+/// drawing and its undo stack are never touched.
+pub(crate) fn red_pen_canvas(app: &mut CadApp, ui: &egui::Ui, xf: &crate::canvas::Xf, rect: Rect) -> bool {
+    let ctx = ui.ctx();
+    let Some(mut st) = temp::<State>(ctx, STATE_KEY) else { return false };
+    if !st.open || !st.red_pen_on || app.session.layout_space() != cadcraft_doc::Space::Model {
+        return false;
+    }
+    // Esc leaves the red pen mode and is not left for the command line.
+    if !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx) {
+        st.red_pen_on = false;
+        st.red_pen_current.clear();
+        st.red_pen_pad = 0.0;
+        set_temp(ctx, STATE_KEY, st);
+        app.canvas.esc_used = true;
+        return false;
+    }
+    let scale = xf.scale.max(1e-12);
+    let events = ctx.input(|i| i.events.clone());
+    let mut changed = false;
+    for ev in events {
+        match ev {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers, .. }
+                if modifiers.is_none() && rect.contains(pos) && ctx.layer_id_at(pos) == Some(ui.layer_id()) =>
+            {
+                st.red_pen_current.clear();
+                st.red_pen_current.push(xf.to_world(pos));
+                st.red_pen_pad = RED_PEN_PAD_PX / scale;
+                changed = true;
+            }
+            egui::Event::PointerMoved(pos) => {
+                if let Some(last) = st.red_pen_current.last().copied()
+                    && rect.contains(pos)
+                {
+                    let w = xf.to_world(pos);
+                    if (w - last).len() * scale >= RED_PEN_MIN_POINT_PX {
+                        st.red_pen_current.push(w);
+                        changed = true;
+                    }
+                }
+            }
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => {
+                if st.red_pen_current.is_empty() {
+                    continue;
+                }
+                if rect.contains(pos) {
+                    let w = xf.to_world(pos);
+                    if st.red_pen_current.last().is_some_and(|last| (w - *last).len() * scale >= RED_PEN_MIN_POINT_PX) {
+                        st.red_pen_current.push(w);
+                    }
+                }
+                let points = std::mem::take(&mut st.red_pen_current);
+                let b = stroke_bounds(&points);
+                let span_px = if b.is_empty() { 0.0 } else { b.width().hypot(b.height()) * scale };
+                // A press released without dragging is a stray click: it marks nothing.
+                if span_px >= RED_PEN_MIN_DRAG_PX {
+                    st.red_pen_strokes.push(RedPenStroke { points, pad: st.red_pen_pad });
+                    st.red_pen_updated();
+                }
+                st.red_pen_pad = 0.0;
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    // A button let go where we did not see it (outside the window) leaves no half stroke.
+    if !st.red_pen_current.is_empty() && !ctx.input(|i| i.pointer.primary_down()) {
+        st.red_pen_current.clear();
+        st.red_pen_pad = 0.0;
+        changed = true;
+    }
+    if changed {
+        set_temp(ctx, STATE_KEY, st);
+    }
+    true
+}
+
+/// Paint the red pen over the drawing (called from `paint_canvas`): each stroke as a translucent
+/// red polyline and its marked area as a thin see-through box. World points go through the view
+/// transform every frame, so the marking follows zoom, pan and twist. Screen overlay only.
+pub(crate) fn red_pen_paint(app: &CadApp, ctx: &egui::Context, painter: &egui::Painter, xf: &crate::canvas::Xf) {
+    if app.session.layout_space() != cadcraft_doc::Space::Model {
+        return;
+    }
+    let Some(st) = temp::<State>(ctx, STATE_KEY) else { return };
+    if !st.open || (st.red_pen_strokes.is_empty() && st.red_pen_current.is_empty()) {
+        return;
+    }
+    let line = Stroke::new(3.0, RED_PEN_LINE);
+    let box_stroke = Stroke::new(1.0, RED_PEN_BOX);
+    let current = RedPenStroke { points: st.red_pen_current.clone(), pad: st.red_pen_pad };
+    for stroke in st.red_pen_strokes.iter().chain(std::iter::once(&current)) {
+        let region = stroke.region();
+        if !region.is_empty() {
+            let corners = region.corners().map(|p| xf.to_screen(p));
+            painter.add(egui::Shape::convex_polygon(corners.to_vec(), RED_PEN_FILL, box_stroke));
+        }
+        if stroke.points.len() >= 2 {
+            let points: Vec<Pos2> = stroke.points.iter().map(|p| xf.to_screen(*p)).collect();
+            painter.add(egui::Shape::line(points, line));
+        }
+    }
+}
+
 fn begin_request(st: &mut State, prompt: String, request: Request) {
     st.history.push(ChatEntry::user(&prompt));
     st.proposal = None;
@@ -1148,7 +1443,7 @@ fn begin_request(st: &mut State, prompt: String, request: Request) {
 /// Send the prompt through the current connection mode. Validation errors land in `st.error`
 /// without touching the network or the drawing. `drawing_info` is the current-drawing summary
 /// (see [`drawing_summary`]); it goes in front of the request only while `include_context` is on.
-fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>, drawing_info: Option<&str>) {
+fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) -> Option<String>, drawing_info: Option<&str>, red_pen: Option<&str>) {
     st.error = None;
     st.status = None;
     if st.busy {
@@ -1159,7 +1454,7 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
         st.error = Some(crate::i18n::t("Enter a request first").to_string());
         return;
     }
-    let user = request_user_text(&prompt, drawing_info, st.include_context);
+    let user = request_user_text(&prompt, drawing_info, red_pen, st.include_context);
     match st.mode {
         ConnectionMode::Mcp => {
             st.status = Some(crate::i18n::t("MCP mode connects external tools; no request is sent from here").to_string());
@@ -1199,8 +1494,8 @@ fn submit_with_env(st: &mut State, language: &'static str, env: &dyn Fn(&str) ->
     }
 }
 
-fn submit(st: &mut State, language: &'static str, drawing_info: Option<&str>) {
-    submit_with_env(st, language, &env_lookup, drawing_info);
+fn submit(st: &mut State, language: &'static str, drawing_info: Option<&str>, red_pen: Option<&str>) {
+    submit_with_env(st, language, &env_lookup, drawing_info, red_pen);
 }
 
 /// A reply arrived: store it in the history and turn it into a proposal (never auto-run).
@@ -1307,21 +1602,46 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let uid = drawing_uid(app);
     let generation = AI_GEN.load(Ordering::Relaxed);
     let Some(mut st) = temp::<State>(&ctx, STATE_KEY).filter(|s| s.generation == generation && s.uid == uid && s.open) else {
-        // The drawing changed under an open panel: drop any reply meant for the old drawing.
-        if temp::<State>(&ctx, STATE_KEY).is_some_and(|s| s.generation != generation || s.uid != uid) {
+        // The drawing changed under an open panel: drop any reply meant for the old drawing, and
+        // its red-pen markings with it.
+        if let Some(mut stale) = temp::<State>(&ctx, STATE_KEY).filter(|s| s.generation != generation || s.uid != uid) {
             cancel_pending();
             cancel_models_pending();
+            if stale.open || stale.red_pen_touched() {
+                stale.open = false;
+                stale.busy = false;
+                stale.red_pen_clear();
+                set_temp(&ctx, STATE_KEY, stale);
+            }
         }
         return;
     };
     if app.session.doc().is_err() {
         st.open = false;
+        st.red_pen_clear();
         set_temp(&ctx, STATE_KEY, st);
         return;
     }
 
     poll_reply(&ctx, &mut st);
     poll_models(&ctx, &mut st);
+
+    // The badge under the Red Pen button: how many model-space objects the marked area catches,
+    // cached for one (drawing revision, stroke generation).
+    let red_pen_badge_text: Option<String> = if st.red_pen_has_area()
+        && let Ok(d) = app.session.doc()
+    {
+        let rev = app.session.state().map(|s| s.revision).unwrap_or(0);
+        let fresh = matches!(&st.red_pen_cache, Some((r, g, _)) if *r == rev && *g == st.red_pen_gen);
+        if !fresh {
+            let handles = red_pen_handles(d, &st.red_pen_strokes);
+            st.red_pen_cache = Some((rev, st.red_pen_gen, handles));
+        }
+        let count = st.red_pen_cache.as_ref().map_or(0, |c| c.2.len());
+        red_pen_badge(&st.red_pen_strokes, count)
+    } else {
+        None
+    };
 
     let t = Tokens::get();
     let mut close_clicked = false;
@@ -1336,6 +1656,8 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut preview_clicked = false;
     let mut clear_clicked = false;
     let mut copy_clicked = false;
+    let mut red_pen_clicked = false;
+    let mut red_pen_clear_clicked = false;
 
     egui::Panel::right("cc_ks_ai")
         .exact_size(PALETTE_WIDTH)
@@ -1494,6 +1816,41 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                                 if ui.button(copy_label).clicked() {
                                     copy_clicked = true;
                                 }
+                            }
+                        }
+
+                        // Red pen: circle an area on the drawing; only its objects go with the
+                        // request (a screen overlay — the drawing is never changed).
+                        if st.mode != ConnectionMode::Mcp {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let pen_text = RichText::new(crate::i18n::t("Red Pen")).color(if st.red_pen_on { Color32::WHITE } else { t.text });
+                                let pen = egui::Button::new(pen_text)
+                                    .fill(if st.red_pen_on { ACTIVE_BLUE } else { t.control })
+                                    .stroke(Stroke::NONE)
+                                    .min_size(vec2(0.0, 22.0));
+                                if ui
+                                    .add(pen)
+                                    .on_hover_text(crate::i18n::t(
+                                        "Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request",
+                                    ))
+                                    .clicked()
+                                {
+                                    red_pen_clicked = true;
+                                }
+                                if st.red_pen_has_area()
+                                    && ui.add(egui::Button::new(RichText::new(crate::i18n::t("Clear")).small())).clicked()
+                                {
+                                    red_pen_clear_clicked = true;
+                                }
+                            });
+                            if let Some(badge) = &red_pen_badge_text {
+                                ui.label(RichText::new(badge.as_str()).small().color(t.warn));
+                            }
+                            if st.red_pen_on && !st.red_pen_has_area() {
+                                ui.label(
+                                    RichText::new(crate::i18n::t("Drag on the drawing with the left button; Esc leaves the red pen")).small().weak(),
+                                );
                             }
                         }
 
@@ -1698,10 +2055,21 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         }
     }
+    if red_pen_clicked {
+        st.red_pen_on = !st.red_pen_on;
+        st.red_pen_current.clear();
+        st.red_pen_pad = 0.0;
+    }
+    if red_pen_clear_clicked {
+        st.red_pen_clear();
+    }
     if send_clicked {
         let selection = app.session.selection();
-        let info = app.session.doc().ok().map(|d| drawing_summary(d, &selection));
-        submit(&mut st, app.language(), info.as_deref());
+        let (info, red) = match app.session.doc() {
+            Ok(d) => (Some(drawing_summary(d, &selection)), red_pen_block(d, &st.red_pen_strokes)),
+            Err(_) => (None, None),
+        };
+        submit(&mut st, app.language(), info.as_deref(), red.as_deref());
     }
     if reject_clicked {
         st.proposal = None;
@@ -1716,6 +2084,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     if close_clicked {
         st.open = false;
         st.busy = false;
+        st.red_pen_clear();
         cancel_pending();
         cancel_models_pending();
     }
@@ -1886,23 +2255,23 @@ mod tests {
         let _g = lock();
         crate::i18n::with_language("ko", || {
             let mut st = State::new(1, None, &KsAiSettings::default());
-            submit_with_env(&mut st, "ko", &|_| None, None);
+            submit_with_env(&mut st, "ko", &|_| None, None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("요청"), "{:?}", st.error);
             assert!(!st.busy);
 
             st.prompt = "원 그려줘".into();
             st.base_url.clear();
-            submit_with_env(&mut st, "ko", &|_| None, None);
+            submit_with_env(&mut st, "ko", &|_| None, None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("Base URL"), "{:?}", st.error);
             assert!(!st.busy);
 
             st.base_url = "https://openrouter.ai/api/v1".into();
             st.model.clear();
-            submit_with_env(&mut st, "ko", &|_| None, None);
+            submit_with_env(&mut st, "ko", &|_| None, None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("모델"), "{:?}", st.error);
 
             st.model = "openai/gpt-oss-20b:free".into();
-            submit_with_env(&mut st, "ko", &|_| None, None);
+            submit_with_env(&mut st, "ko", &|_| None, None, None);
             assert!(st.error.as_deref().unwrap_or("").contains("OPENROUTER_API_KEY"), "{:?}", st.error);
             assert!(!st.busy, "no request is sent without a key");
             assert_eq!(st.prompt, "원 그려줘", "the prompt stays for editing");
@@ -2415,6 +2784,9 @@ mod tests {
             "copy{handles:",
             "rotate{handles:",
             "객체 좌표",
+            "도형 전체 외곽(extents) 바깥쪽",
+            "모든 수평·수직 외곽 변과 단차(계단) 변",
+            "[빨간 펜 표시 영역]",
         ] {
             assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
         }
@@ -2516,12 +2888,12 @@ mod tests {
     #[test]
     fn request_user_text_puts_the_summary_in_front_only_when_the_toggle_is_on() {
         let info = "[현재 도면 정보 — 참고]\n- 객체: 모델 공간 3개";
-        let on = request_user_text("원 그려줘", Some(info), true);
+        let on = request_user_text("원 그려줘", Some(info), None, true);
         assert!(on.starts_with(info), "{on}");
         assert!(on.ends_with("[요청]\n원 그려줘"), "{on}");
-        assert_eq!(request_user_text("원 그려줘", Some(info), false), "원 그려줘", "the toggle is off");
-        assert_eq!(request_user_text("원 그려줘", None, true), "원 그려줘", "no drawing to describe");
-        assert_eq!(request_user_text("원 그려줘", Some("   "), true), "원 그려줘", "a blank summary is ignored");
+        assert_eq!(request_user_text("원 그려줘", Some(info), None, false), "원 그려줘", "the toggle is off");
+        assert_eq!(request_user_text("원 그려줘", None, None, true), "원 그려줘", "no drawing to describe");
+        assert_eq!(request_user_text("원 그려줘", Some("   "), None, true), "원 그려줘", "a blank summary is ignored");
     }
 
     #[test]
@@ -2684,6 +3056,13 @@ mod tests {
             ("M10 bolt front view", "M10 볼트 정면"),
             ("Fill title block", "표제란 채우기"),
             ("Hole coordinate table (0,0)", "원 좌표표 (0,0)"),
+            ("Red Pen", "빨간 펜"),
+            (
+                "Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request",
+                "도면 위에서 왼쪽 버튼으로 동그라미를 그려 영역을 표시합니다 — 영역 안 객체만 요청에 함께 보냅니다",
+            ),
+            ("Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})", "빨간 펜 영역: 객체 {count}개 선택됨 · ({x1}, {y1})~({x2}, {y2})"),
+            ("Drag on the drawing with the left button; Esc leaves the red pen", "도면 위에서 왼쪽 버튼으로 드래그하세요 · Esc로 빨간 펜 끄기"),
             ("Include current drawing info", "현재 도면 정보 함께 보내기"),
             (
                 "Send a short summary of the open drawing with the request",
@@ -2727,6 +3106,13 @@ mod tests {
             ("M10 bolt front view", "M10 螺栓正视图"),
             ("Fill title block", "填写标题栏"),
             ("Hole coordinate table (0,0)", "圆坐标表 (0,0)"),
+            ("Red Pen", "红笔"),
+            (
+                "Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request",
+                "在图纸上用左键圈出区域 — 仅将该区域内的对象随请求发送",
+            ),
+            ("Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})", "红笔区域：已选 {count} 个对象 · ({x1}, {y1})~({x2}, {y2})"),
+            ("Drag on the drawing with the left button; Esc leaves the red pen", "在图纸上用左键拖动 · 按 Esc 退出红笔"),
             ("Include current drawing info", "随请求附带当前图形信息"),
             ("Send a short summary of the open drawing with the request", "随请求发送当前图形的摘要（对象数、图层、KS 图框、尺寸样式、范围）"),
             ("Loading...", "正在加载..."),
@@ -2739,5 +3125,354 @@ mod tests {
         for (en, zh_text) in zh {
             assert_eq!(crate::i18n::tr("zh", en), zh_text, "zh label {en}");
         }
+    }
+
+    #[test]
+    fn system_prompt_keeps_dimensions_outside_the_shape_and_scopes_the_red_pen_area() {
+        // Every horizontal / vertical outline and step edge gets a dimension, its line placed
+        // outside the whole shape's extents, and a red-pen area limits the work to its objects.
+        for needle in [
+            "도형 전체 외곽(extents) 바깥쪽",
+            "모든 수평·수직 외곽 변과 단차(계단) 변",
+            "겹치지 않게 수평 치수는 위/아래 바깥으로, 수직 치수는 좌/우 바깥으로 정렬",
+            "[빨간 펜 표시 영역] 블록이 있으면",
+            "그 영역 안 객체만 대상으로",
+            "영역 밖 객체는 건드리지 마세요",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
+        }
+        assert!(SYSTEM_PROMPT.contains("[현재 도면 정보] 또는 [빨간 펜 표시 영역] 블록이 있으면"), "both blocks are reference only");
+    }
+
+    #[test]
+    fn red_pen_strokes_catch_only_the_objects_inside_or_crossing_their_marked_area() {
+        let mut a = app();
+        a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+        a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        a.session.execute("circle", &json!({ "center": [300.0, 300.0], "radius": 5.0 })).unwrap();
+        a.session.execute("text", &json!({ "at": [20.0, 20.0], "text": "M10", "height": 3.5 })).unwrap();
+        let d = a.session.doc().unwrap();
+        let handles: Vec<cadcraft_doc::Handle> = d.model.iter().map(|e| e.handle).collect();
+        let (circle, line, far_circle, text) = (handles[0], handles[1], handles[2], handles[3]);
+
+        // A loop around the first circle (35,10)~(65,40) catches the circle alone: the line at
+        // y = 0, the text to its left and the far circle stay out.
+        let loop_around =
+            RedPenStroke { points: vec![Vec2::new(35.0, 10.0), Vec2::new(65.0, 10.0), Vec2::new(65.0, 40.0), Vec2::new(35.0, 40.0)], pad: 1.0 };
+        assert_eq!(red_pen_handles(d, std::slice::from_ref(&loop_around)), vec![circle], "only the circled object is caught");
+
+        // Crossing counts as inside: a box whose edge crosses the line catches the line, and
+        // nothing inside the box is still caught.
+        let crossing =
+            RedPenStroke { points: vec![Vec2::new(45.0, -1.0), Vec2::new(55.0, -1.0), Vec2::new(55.0, 5.0), Vec2::new(45.0, 5.0)], pad: 0.0 };
+        assert_eq!(red_pen_handles(d, &[crossing]), vec![line], "a box crossing a line catches it");
+
+        // The padding catches an object just outside the stroke's own points.
+        let dot = RedPenStroke { points: vec![Vec2::new(50.0, 14.0)], pad: 0.0 };
+        assert!(red_pen_handles(d, &[dot]).is_empty(), "a bare dot outside the circle catches nothing");
+        let dot_pad = RedPenStroke { points: vec![Vec2::new(50.0, 14.0)], pad: 2.0 };
+        assert_eq!(red_pen_handles(d, &[dot_pad]), vec![circle], "the stroke padding reaches the circle's edge");
+
+        // Text is caught by a loop around its own box; two strokes collect both areas.
+        let text_box = cadcraft_doc::entity_bounds(d, d.entity(text).unwrap().as_ref(), 0);
+        let text_loop = RedPenStroke { points: text_box.corners().to_vec(), pad: 0.5 };
+        assert_eq!(red_pen_handles(d, std::slice::from_ref(&text_loop)), vec![text], "a loop around the text catches it");
+        assert_eq!(red_pen_handles(d, &[loop_around, text_loop]), vec![circle, text], "two strokes collect both areas in model order");
+        let _ = far_circle;
+    }
+
+    #[test]
+    fn red_pen_block_lists_the_area_and_its_objects_with_handles_and_caps_at_max_entities() {
+        let _g = lock();
+        let mut a = app();
+        a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+        a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        a.session.execute("circle", &json!({ "center": [300.0, 300.0], "radius": 5.0 })).unwrap();
+        let d = a.session.doc().unwrap();
+        let handles: Vec<cadcraft_doc::Handle> = d.model.iter().map(|e| e.handle).collect();
+        let stroke =
+            RedPenStroke { points: vec![Vec2::new(35.0, 10.0), Vec2::new(65.0, 10.0), Vec2::new(65.0, 40.0), Vec2::new(35.0, 40.0)], pad: 1.0 };
+        let block = red_pen_block(d, std::slice::from_ref(&stroke)).expect("a marked area makes a block");
+        assert!(block.starts_with("[빨간 펜 표시 영역"), "{block}");
+        assert!(block.contains("- 표시 영역: (35, 10)~(65, 40)"), "{block}");
+        assert!(block.contains("- 영역 안 객체: 1개"), "{block}");
+        assert!(block.contains(&format!("Circle handle {} · 중심 (50, 25) · Ø20", handles[0].hex())), "{block}");
+        assert!(!block.contains(&handles[1].hex()) && !block.contains(&handles[2].hex()), "objects outside the area are not listed: {block}");
+        assert!(!block.contains('/') && !block.contains('\\'), "the drawing only — no path: {block}");
+
+        // A marked area with no object still describes the area.
+        let empty = RedPenStroke { points: vec![Vec2::new(200.0, 200.0), Vec2::new(220.0, 200.0), Vec2::new(220.0, 220.0)], pad: 0.0 };
+        let block = red_pen_block(d, &[empty]).unwrap();
+        assert!(block.contains("- 영역 안 객체: 0개"), "{block}");
+        assert!(block.contains("영역 안에 객체가 없습니다"), "{block}");
+        assert!(red_pen_handles(d, &[]).is_empty() && red_pen_block(d, &[]).is_none());
+
+        // The badge line quotes the box and the count.
+        crate::i18n::with_language("ko", || {
+            let badge = red_pen_badge(&[stroke], 1).unwrap();
+            assert_eq!(badge, "빨간 펜 영역: 객체 1개 선택됨 · (35, 10)~(65, 40)");
+        });
+
+        // Over MAX_ENTITIES objects: 40 listed and the rest counted as omitted.
+        let mut b = app();
+        for i in 0..(MAX_ENTITIES + 5) {
+            b.session.execute("circle", &json!({ "center": [i as f64, 0.0], "radius": 0.2 })).unwrap();
+        }
+        let bd = b.session.doc().unwrap();
+        let big = RedPenStroke { points: vec![Vec2::new(-1.0, -1.0), Vec2::new(60.0, -1.0), Vec2::new(60.0, 1.0), Vec2::new(-1.0, 1.0)], pad: 0.0 };
+        assert_eq!(red_pen_handles(bd, std::slice::from_ref(&big)).len(), MAX_ENTITIES + 5);
+        let block = red_pen_block(bd, &[big]).unwrap();
+        assert_eq!(block.matches("Circle handle ").count(), MAX_ENTITIES, "{block}");
+        assert!(block.contains("- 영역 안 객체: 45개"), "{block}");
+        assert!(block.contains("- 객체 좌표 (빨간 펜 영역 40개"), "{block}");
+        assert!(block.contains("- … 외 5개 생략"), "{block}");
+    }
+
+    #[test]
+    fn request_user_text_prefers_the_red_pen_area_over_the_drawing_summary() {
+        let info = "[현재 도면 정보 — 참고]\n- 객체: 모델 공간 3개";
+        let red = "[빨간 펜 표시 영역 — 사용자가 표시한 영역]\n- 표시 영역: (35, 10)~(65, 40)";
+        let on = request_user_text("여기 치수 넣어줘", Some(info), Some(red), true);
+        assert!(on.starts_with(red), "{on}");
+        assert!(on.ends_with("[요청]\n여기 치수 넣어줘"), "{on}");
+        assert!(!on.contains("[현재 도면 정보]"), "the marked area replaces the summary: {on}");
+        // The marked area is the user's own marking: it goes even with the summary toggle off.
+        let off = request_user_text("여기 치수 넣어줘", Some(info), Some(red), false);
+        assert!(off.starts_with(red) && !off.contains("[현재 도면 정보]"), "{off}");
+        // A blank red-pen block falls back to the summary rule.
+        let blank = request_user_text("원 그려줘", Some(info), Some("  "), true);
+        assert!(blank.starts_with(info), "{blank}");
+        assert_eq!(request_user_text("원 그려줘", Some(info), None, false), "원 그려줘");
+        assert_eq!(request_user_text("원 그려줘", None, None, true), "원 그려줘");
+    }
+
+    #[test]
+    fn red_pen_button_toggles_the_marking_mode_and_clear_resets_the_area() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        crate::i18n::with_language("ko", || {
+            let mut a = app();
+            a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 900.0))
+                .with_accessibility_check(false)
+                .allow_missing_glyphs()
+                .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), a);
+            h.run_steps(2);
+            OPEN_REQUEST.store(true, Ordering::Relaxed);
+            h.run_steps(2);
+            assert!(is_open(&h.ctx));
+            assert!(!temp::<State>(&h.ctx, STATE_KEY).unwrap().red_pen_on, "the red pen starts off");
+            let hint = "도면 위에서 왼쪽 버튼으로 드래그하세요 · Esc로 빨간 펜 끄기";
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, hint).is_none(), "no hint while the pen is off");
+
+            // The Red Pen button turns the marking mode on and off again.
+            h.get_by_label("빨간 펜").click();
+            h.run_steps(2);
+            assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().red_pen_on);
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, hint).is_some(), "the on hint shows");
+            h.get_by_label("빨간 펜").click();
+            h.run_steps(2);
+            assert!(!temp::<State>(&h.ctx, STATE_KEY).unwrap().red_pen_on);
+
+            // A finished stroke fills the badge with the object count and the area box.
+            h.get_by_label("빨간 펜").click();
+            h.run_steps(2);
+            {
+                let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                st.red_pen_strokes.push(RedPenStroke {
+                    points: vec![Vec2::new(35.0, 10.0), Vec2::new(65.0, 10.0), Vec2::new(65.0, 40.0), Vec2::new(35.0, 40.0)],
+                    pad: 1.0,
+                });
+                st.red_pen_updated();
+                set_temp(&h.ctx, STATE_KEY, st);
+            }
+            h.run_steps(2);
+            let badge = "빨간 펜 영역: 객체 1개 선택됨 · (35, 10)~(65, 40)";
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, badge).is_some(), "the badge shows the count and the box");
+            assert!(h.query_by_label("지우기").is_some(), "the Clear button appears with a marked area");
+
+            // Clear forgets the strokes and leaves the pen mode.
+            h.get_by_label("지우기").click();
+            h.run_steps(2);
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(!st.red_pen_on && st.red_pen_strokes.is_empty() && st.red_pen_current.is_empty());
+            }
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::Label, badge).is_none(), "the badge is gone after Clear");
+            assert!(h.query_by_label("지우기").is_none(), "the Clear button is gone too");
+        });
+    }
+
+    #[test]
+    fn closing_the_panel_or_switching_the_drawing_drops_the_red_pen_area() {
+        let _g = lock();
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        crate::i18n::with_language("ko", || {
+            let mut a = app();
+            a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(1280.0, 900.0))
+                .with_accessibility_check(false)
+                .allow_missing_glyphs()
+                .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), a);
+            h.run_steps(2);
+            let stroke = RedPenStroke { points: vec![Vec2::new(35.0, 10.0), Vec2::new(65.0, 40.0)], pad: 1.0 };
+            let mark = |h: &mut Harness<'_, CadApp>| {
+                let mut st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                st.red_pen_on = true;
+                st.red_pen_strokes.push(stroke.clone());
+                st.red_pen_updated();
+                set_temp(&h.ctx, STATE_KEY, st);
+            };
+            OPEN_REQUEST.store(true, Ordering::Relaxed);
+            h.run_steps(2);
+            assert!(is_open(&h.ctx));
+            mark(&mut h);
+            h.run_steps(2);
+            assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().red_pen_has_area());
+
+            // Closing the panel with its × forgets the strokes and the mode…
+            h.get_by_label(crate::i18n::t("Close")).click();
+            h.run_steps(2);
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(!st.open && !st.red_pen_on && st.red_pen_strokes.is_empty() && st.red_pen_current.is_empty());
+            }
+            assert!(!is_open(&h.ctx));
+
+            // …reopening starts with no markings…
+            OPEN_REQUEST.store(true, Ordering::Relaxed);
+            h.run_steps(2);
+            assert!(is_open(&h.ctx));
+            {
+                let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+                assert!(st.red_pen_strokes.is_empty() && !st.red_pen_on);
+            }
+
+            // …and switching the drawing (a new document) drops the old drawing's markings.
+            mark(&mut h);
+            h.run_steps(2);
+            assert!(temp::<State>(&h.ctx, STATE_KEY).unwrap().red_pen_has_area());
+            h.state_mut().run("new", json!({})).unwrap();
+            h.run_steps(2);
+            let st = temp::<State>(&h.ctx, STATE_KEY).unwrap();
+            assert!(!st.open && !st.red_pen_on && st.red_pen_strokes.is_empty(), "the old drawing's markings are gone");
+            assert!(!is_open(&h.ctx), "the panel is closed on the new drawing");
+        });
+    }
+
+    /// The point lists of the red-pen stroke paths among a frame's painted shapes.
+    fn painted_red_pen_paths(shapes: &[egui::epaint::ClippedShape]) -> Vec<Vec<Pos2>> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<Vec<Pos2>>) {
+            match shape {
+                egui::Shape::Path(p) => {
+                    if matches!(p.stroke.color, egui::epaint::ColorMode::Solid(c) if c == RED_PEN_LINE) {
+                        out.push(p.points.clone());
+                    }
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in shapes {
+            collect(&c.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn red_pen_drag_on_the_canvas_records_a_world_stroke_and_paints_it_without_touching_the_drawing() {
+        let _g = lock();
+        let mut a = app();
+        a.session.execute("circle", &json!({ "center": [50.0, 25.0], "radius": 10.0 })).unwrap();
+        a.session.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        let circle = a.session.doc().unwrap().model.iter().next().unwrap().handle;
+        let line = a.session.doc().unwrap().model.iter().nth(1).unwrap().handle;
+        let (before, undo_before) = (entity_count(&a), a.session.state().unwrap().undo.len());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0));
+        let frame = |a: &mut CadApp, events: Vec<egui::Event>| -> Vec<Vec<Pos2>> {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                a.logic(ui.ctx());
+                a.ui(ui);
+            });
+            out.textures_delta.clear();
+            painted_red_pen_paths(&out.shapes)
+        };
+        frame(&mut a, vec![]);
+        a.run("aichat", Value::Null).unwrap();
+        frame(&mut a, vec![]);
+        frame(&mut a, vec![]);
+        assert!(is_open(&ctx), "the AI panel is open for the red pen");
+        a.run("zoom.extents", json!({})).unwrap();
+        frame(&mut a, vec![]);
+
+        // Turn the pen on as the panel's Red Pen button does, then drag a box around the circle.
+        {
+            let mut st = temp::<State>(&ctx, STATE_KEY).unwrap();
+            st.red_pen_on = true;
+            set_temp(&ctx, STATE_KEY, st);
+        }
+        frame(&mut a, vec![]);
+        let xf = a.canvas.xf.expect("the canvas has a view transform");
+        let p1 = xf.to_screen(Vec2::new(35.0, 10.0));
+        let p2 = xf.to_screen(Vec2::new(65.0, 40.0));
+        let mid = egui::pos2((p1.x + p2.x) * 0.5, (p1.y + p2.y) * 0.5);
+        assert!(screen.contains(p1) && screen.contains(p2), "the test points are on screen: {p1:?} {p2:?}");
+        let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Frame by frame, as real input arrives (the runtime holds a frame's events after a press
+        // back for the next pass).
+        frame(&mut a, vec![egui::Event::PointerMoved(p1)]);
+        frame(&mut a, vec![button(p1, true)]);
+        frame(&mut a, vec![egui::Event::PointerMoved(mid)]);
+        frame(&mut a, vec![egui::Event::PointerMoved(p2)]);
+        let shapes = frame(&mut a, vec![button(p2, false)]);
+        // The stroke is painted in the frame it ends, at its world position.
+        assert_eq!(shapes.len(), 1, "one red stroke path is painted");
+        assert!(shapes[0][0].distance(p1) < 0.5, "{:?} vs {p1:?}", shapes[0][0]);
+        {
+            let st = temp::<State>(&ctx, STATE_KEY).unwrap();
+            assert_eq!(st.red_pen_strokes.len(), 1, "the drag made one stroke");
+            let stroke = &st.red_pen_strokes[0];
+            assert!(stroke.points.len() >= 2, "{:?}", stroke.points);
+            assert!((stroke.points[0] - Vec2::new(35.0, 10.0)).len() < 1.0, "{:?}", stroke.points);
+            assert!((stroke.points[stroke.points.len() - 1] - Vec2::new(65.0, 40.0)).len() < 1.0, "{:?}", stroke.points);
+            assert!(stroke.pad > 0.0, "the stroke keeps a world padding from the zoom it was drawn at");
+            let caught = red_pen_handles(a.session.doc().unwrap(), &st.red_pen_strokes);
+            assert!(caught.contains(&circle) && !caught.contains(&line), "{caught:?}");
+        }
+        // The drawing, its selection and the undo stack are untouched by the pen.
+        assert_eq!(entity_count(&a), before);
+        assert_eq!(a.session.state().unwrap().undo.len(), undo_before);
+        assert!(a.session.selection().is_empty(), "the pen press did not pick anything");
+        assert!(a.session.pending_window.is_none(), "the pen drag opened no selection window");
+
+        // The stroke follows the view: after a zoom the same world point paints elsewhere.
+        a.session.zoom_about(2.0, Vec2::new(0.0, 0.0)).unwrap();
+        frame(&mut a, vec![]);
+        let xf = a.canvas.xf.expect("the canvas has a view transform");
+        let painted = frame(&mut a, vec![]);
+        assert_eq!(painted.len(), 1, "the stroke stays painted after the zoom");
+        let expect = xf.to_screen(Vec2::new(35.0, 10.0));
+        assert!(painted[0][0].distance(expect) < 0.5, "the painted stroke moved with the view: {:?} vs {expect:?}", painted[0][0]);
+
+        // Esc leaves the red pen mode: the next left drag is the canvas's again.
+        a.run("zoom.extents", json!({})).unwrap();
+        frame(&mut a, vec![]);
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        frame(&mut a, vec![esc]);
+        assert!(!temp::<State>(&ctx, STATE_KEY).unwrap().red_pen_on, "Esc turns the red pen off");
+        assert_eq!(temp::<State>(&ctx, STATE_KEY).unwrap().red_pen_strokes.len(), 1, "the marked area stays until Clear");
     }
 }

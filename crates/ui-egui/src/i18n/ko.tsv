@@ -1945,3 +1945,7 @@ menu	Util	유틸
 	No models in the API reply	API 응답에 모델 목록이 없습니다
 	Hole Coordinate Table	원 좌표표
 	Hole coordinate table (0,0)	원 좌표표 (0,0)
+	Red Pen	빨간 펜
+	Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request	도면 위에서 왼쪽 버튼으로 동그라미를 그려 영역을 표시합니다 — 영역 안 객체만 요청에 함께 보냅니다
+	Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})	빨간 펜 영역: 객체 {count}개 선택됨 · ({x1}, {y1})~({x2}, {y2})
+	Drag on the drawing with the left button; Esc leaves the red pen	도면 위에서 왼쪽 버튼으로 드래그하세요 · Esc로 빨간 펜 끄기
