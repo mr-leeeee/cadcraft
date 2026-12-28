@@ -5,10 +5,10 @@
 //! device, preview a sheet in a large window, and save either one PDF per checked sheet or the
 //! checked sheets as one merged multi-page PDF (layouts on their saved page setups, or model
 //! sheets as pages of their frames). Print sends the checked sheets to a system printer, but
-//! only after a confirmation that freezes the printer, copies and each sheet's plot settings
-//! when Print is pressed and is refused when the drawing, the dialog or the sheets change in
-//! between. Every plot goes through the engine's `plot` command, so the dialog only reads the
-//! drawing and changes it through the same commands.
+//! only after a confirmation that freezes the printer, copies, print paper and each sheet's plot
+//! settings when Print is pressed and is refused when the drawing, the dialog, the print paper or
+//! the sheets change in between. Every plot goes through the engine's `plot` command, so the
+//! dialog only reads the drawing and changes it through the same commands.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -84,6 +84,9 @@ struct MultiPlotState {
     print_printer: String,
     /// Copies of each sheet a print sends (1..=[`MAX_COPIES`]).
     print_copies: u32,
+    /// Paper a print forces on every checked sheet (fitted to it), or `None` for "Sheet size"
+    /// (each sheet's own paper, matched to the printer's paper of the same size).
+    print_paper: Option<String>,
     /// A print waiting for its confirmation: Print froze it, Confirm Print or Cancel ends it.
     pending_print: Option<PendingPrint>,
 }
@@ -112,8 +115,8 @@ struct PrintPlanSheet {
 }
 
 /// A print frozen when Print was pressed: the dialog, drawing and checked sheets it was made
-/// from, the printer and copies chosen, and one fixed plot call per checked sheet. Confirm Print
-/// prints it only while all of these still match; Cancel drops it.
+/// from, the printer, copies and print paper chosen, and one fixed plot call per checked sheet.
+/// Confirm Print prints it only while all of these still match; Cancel drops it.
 #[derive(Clone, Debug, PartialEq)]
 struct PendingPrint {
     generation: u32,
@@ -121,6 +124,8 @@ struct PendingPrint {
     revision: u64,
     printer: String,
     copies: u32,
+    /// `None` for "Sheet size", else the printer paper every sheet was fitted to.
+    print_paper: Option<String>,
     plan: Vec<PrintPlanSheet>,
 }
 
@@ -219,6 +224,7 @@ fn default_state(generation: u32, uid: Option<u64>) -> MultiPlotState {
         preview_modal_sheet: None,
         print_printer: String::new(),
         print_copies: 1,
+        print_paper: None,
         pending_print: None,
     }
 }
@@ -741,6 +747,27 @@ fn clamp_copies(copies: u32) -> u32 {
     copies.clamp(1, u32::try_from(MAX_COPIES).unwrap_or(u32::MAX))
 }
 
+/// The papers the Print paper combo offers for a system printer: A4 then A3 when the printer
+/// lists them, so the common sheet sizes are picked without scrolling, then the rest in the
+/// printer's own order.
+fn print_paper_names(dev: &PlotterConfig) -> Vec<String> {
+    let standard_alias = |name: &str| cadcraft_render::paper_size(name).and_then(|p| p.aliases.first().copied());
+    let mut names: Vec<String> = Vec::new();
+    for common in ["A4", "A3"] {
+        if let Some(p) = dev.papers.iter().find(|p| standard_alias(&p.name) == Some(common))
+            && !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name))
+        {
+            names.push(p.name.clone());
+        }
+    }
+    for p in &dev.papers {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&p.name)) {
+            names.push(p.name.clone());
+        }
+    }
+    names
+}
+
 /// The drawing's revision, which changes with every edit recorded in it.
 fn drawing_revision(app: &CadApp) -> u64 {
     app.session.state().map(|s| s.revision).unwrap_or(0)
@@ -773,22 +800,38 @@ fn sheet_paper_summary(page: &PageSetup) -> String {
 }
 
 /// One sheet's fixed `plot` call for printing on `printer`: the sheet's page setup on that
-/// system printer with `copies`. A model-space sheet's page has no plot style table or
-/// lineweights of its own here, so its default values are left out instead of overwriting the
-/// Model page setup the drawing remembers.
-fn print_plan_sheet(sheet: &MultiPlotSheet, printer: &PlotterConfig, copies: u32) -> Option<PrintPlanSheet> {
+/// system printer with `copies`. With `print_paper`, every sheet is printed on that printer paper
+/// fitted to it in the sheet's own orientation; `None` keeps "Sheet size": the sheet's own size
+/// matched to the printer's paper (a PPD may call A4 "A4"). A model-space sheet's page has no
+/// plot style table or lineweights of its own here, so its default values are left out instead
+/// of overwriting the Model page setup the drawing remembers.
+fn print_plan_sheet(sheet: &MultiPlotSheet, printer: &PlotterConfig, copies: u32, print_paper: Option<&str>) -> Option<PrintPlanSheet> {
     let page = &sheet.page;
     let mut params = multiplot_sheet_params(sheet)?;
     let o = params.as_object_mut()?;
     o.remove("path");
     o.insert("device".into(), json!(printer.name));
     o.insert("copies".into(), json!(clamp_copies(copies)));
-    // A printer prints on its own paper of the sheet's size (a PPD may call A4 "A4").
-    if !super::custom_sheet(page)
-        && let Some(name) = printer_paper_name(printer, page)
-    {
-        o.insert("paper".into(), json!(name));
-    }
+    let paper_summary = if let Some(selected) = print_paper {
+        // A chosen Print paper replaces every sheet's own paper (including a custom sheet's
+        // width/height/margins) and fits the drawing to it without turning the sheet.
+        let paper = printer.paper(selected)?;
+        o.remove("width");
+        o.remove("height");
+        o.remove("margins");
+        o.remove("scale");
+        o.insert("paper".into(), json!(paper.name));
+        o.insert("fit".into(), json!(true));
+        crate::tf!("{paper} (fit)", paper = paper.name)
+    } else {
+        // A printer prints on its own paper of the sheet's size (a PPD may call A4 "A4").
+        if !super::custom_sheet(page)
+            && let Some(name) = printer_paper_name(printer, page)
+        {
+            o.insert("paper".into(), json!(name));
+        }
+        sheet_paper_summary(page)
+    };
     if matches!(sheet.source, SheetSource::ModelWindow(_) | SheetSource::ModelFrame(_)) {
         if style_label(page) == "None" {
             o.remove("plotStyleTable");
@@ -797,40 +840,46 @@ fn print_plan_sheet(sheet: &MultiPlotSheet, printer: &PlotterConfig, copies: u32
             o.remove("lineweights");
         }
     }
-    Some(PrintPlanSheet { name: sheet_source_label(&sheet.source), paper: sheet_paper_summary(page), landscape: page.landscape, params })
+    Some(PrintPlanSheet { name: sheet_source_label(&sheet.source), paper: paper_summary, landscape: page.landscape, params })
 }
 
-/// Freeze the print of the checked sheets: the printer and copies, and each checked sheet's
-/// fixed `plot` call. Refused when the printer is not a system printer in `choices` or when no
-/// sheet is checked.
-fn freeze_pending_print(
-    generation: u32,
-    uid: Option<u64>,
-    revision: u64,
-    printer: &str,
-    copies: u32,
-    sheets: &[MultiPlotSheet],
-    choices: &PageChoices,
-) -> Result<PendingPrint, String> {
+/// Freeze the print of the checked sheets from `st`: the printer, copies and print paper, and
+/// each checked sheet's fixed `plot` call. Refused when the printer is not a system printer in
+/// `choices`, when a chosen print paper is not one of its papers, or when no sheet is checked.
+fn freeze_pending_print(st: &MultiPlotState, uid: Option<u64>, revision: u64, printer: &str, choices: &PageChoices) -> Result<PendingPrint, String> {
+    let generation = st.generation;
     let printer_name = printer.trim();
     let dev = find_system_printer(choices, printer_name).ok_or_else(|| {
         crate::tf!("Printer {printer} is not available: choose a system printer or save PDFs instead.", printer = printer_name).to_string()
     })?;
-    let copies = clamp_copies(copies);
+    let copies = clamp_copies(st.print_copies);
+    let print_paper = st.print_paper.as_deref().map(str::trim).filter(|p| !p.is_empty());
+    if let Some(paper) = print_paper
+        && dev.paper(paper).is_none()
+    {
+        return Err(crate::tf!(
+            "Printer {printer} has no paper {paper}: choose another print paper or Sheet size.",
+            printer = dev.name,
+            paper = paper
+        )
+        .to_string());
+    }
     let mut plan = Vec::new();
-    for sheet in sheets.iter().filter(|s| s.enabled) {
-        let entry = print_plan_sheet(sheet, dev, copies).ok_or_else(|| crate::tl!("Cannot build the print settings for a sheet.").to_string())?;
+    for sheet in st.sheets.iter().filter(|s| s.enabled) {
+        let entry = print_plan_sheet(sheet, dev, copies, print_paper)
+            .ok_or_else(|| crate::tl!("Cannot build the print settings for a sheet.").to_string())?;
         plan.push(entry);
     }
     if plan.is_empty() {
         return Err(crate::tl!("No sheets to plot (none checked)").to_string());
     }
-    Ok(PendingPrint { generation, uid, revision, printer: dev.name.clone(), copies, plan })
+    Ok(PendingPrint { generation, uid, revision, printer: dev.name.clone(), copies, print_paper: print_paper.map(str::to_string), plan })
 }
 
 /// Check a frozen print against what is true now: the same dialog generation, drawing (`uid`)
-/// and revision, a printer still listed as a system printer, and the same checked sheets with
-/// the same fixed parameters. Returns the print to send, or why nothing may be printed.
+/// and revision, print paper, a printer still listed as a system printer, and the same checked
+/// sheets with the same fixed parameters. Returns the print to send, or why nothing may be
+/// printed.
 fn validate_pending_print(app: &CadApp, st: &MultiPlotState, choices: &PageChoices) -> Result<PendingPrint, String> {
     let pending = st.pending_print.clone().ok_or_else(|| crate::tl!("No print is waiting for confirmation.").to_string())?;
     let changed =
@@ -842,6 +891,9 @@ fn validate_pending_print(app: &CadApp, st: &MultiPlotState, choices: &PageChoic
     if pending.uid != drawing_uid(app) || pending.revision != drawing_revision(app) {
         return Err(changed);
     }
+    if pending.print_paper.as_deref() != st.print_paper.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+        return Err(changed);
+    }
     let Some(dev) = find_system_printer(choices, &pending.printer) else {
         return Err(crate::tf!(
             "Nothing was printed: the printer {printer} is no longer available. Press Print again to choose a printer.",
@@ -850,7 +902,7 @@ fn validate_pending_print(app: &CadApp, st: &MultiPlotState, choices: &PageChoic
     };
     let mut current = Vec::new();
     for sheet in st.sheets.iter().filter(|s| s.enabled) {
-        match print_plan_sheet(sheet, dev, pending.copies) {
+        match print_plan_sheet(sheet, dev, pending.copies, pending.print_paper.as_deref()) {
             Some(entry) => current.push(entry),
             None => return Err(changed),
         }
@@ -901,8 +953,8 @@ fn selected_print_printer(st: &mut MultiPlotState, choices: &PageChoices) -> Opt
     Some(st.print_printer.clone())
 }
 
-/// Pressing Print: freeze the checked sheets, printer and copies and open the confirmation
-/// instead of sending anything to the printer yet.
+/// Pressing Print: freeze the checked sheets, printer, copies and print paper and open the
+/// confirmation instead of sending anything to the printer yet.
 fn start_pending_print(app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlotState, choices: &PageChoices) {
     let Some(printer) = selected_print_printer(st, choices) else {
         app.session.echo(crate::tl!("No system printer found. Install or connect a printer, or save PDFs instead."));
@@ -910,7 +962,7 @@ fn start_pending_print(app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlot
     };
     let uid = drawing_uid(app);
     let revision = drawing_revision(app);
-    match freeze_pending_print(st.generation, uid, revision, &printer, st.print_copies, &st.sheets, choices) {
+    match freeze_pending_print(st, uid, revision, &printer, choices) {
         Ok(pending) => {
             st.pending_print = Some(pending);
             ctx.request_repaint();
@@ -973,8 +1025,9 @@ fn draw_pending_print_modal(app: &mut CadApp, ctx: &egui::Context, st: &mut Mult
     }
 }
 
-/// The Print row: the system printer to print on and how many copies of each sheet. With no
-/// system printer it says why Print is off.
+/// The Print row: the system printer, the paper every checked sheet is printed on ("Sheet size"
+/// keeps each sheet's own paper) and how many copies of each sheet. With no system printer it
+/// says why Print is off.
 fn draw_print_row(ui: &mut egui::Ui, st: &mut MultiPlotState, choices: &PageChoices) {
     let printers = system_printer_names(choices);
     ui.horizontal_wrapped(|ui| {
@@ -996,6 +1049,32 @@ fn draw_print_row(ui: &mut egui::Ui, st: &mut MultiPlotState, choices: &PageChoi
             })
             .response
             .on_hover_text(crate::tl!("The checked sheets are printed on this system printer after you confirm"));
+        let papers = find_system_printer(choices, &st.print_printer).map(print_paper_names).unwrap_or_default();
+        // A paper the newly chosen printer does not list goes back to "Sheet size".
+        if let Some(chosen) = st.print_paper.as_deref()
+            && !papers.iter().any(|name| name == chosen)
+        {
+            st.print_paper = None;
+        }
+        ui.label(crate::tl!("Print paper:"));
+        let sheet_size = crate::tl!("Sheet size");
+        let shown = st.print_paper.as_deref().unwrap_or(sheet_size);
+        egui::ComboBox::from_id_salt("mp_print_paper")
+            .selected_text(shown)
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut st.print_paper, None, sheet_size);
+                if !papers.is_empty() {
+                    ui.separator();
+                }
+                for name in &papers {
+                    ui.selectable_value(&mut st.print_paper, Some(name.clone()), name);
+                }
+            })
+            .response
+            .on_hover_text(crate::tl!(
+                "Sheet size prints each sheet on its own paper; a chosen paper fits every checked sheet to it in the sheet's own orientation"
+            ));
         ui.label(crate::tl!("Copies:"));
         ui.add(egui::DragValue::new(&mut st.print_copies).speed(1.0).range(1..=clamp_copies(u32::MAX)))
             .on_hover_text(crate::tl!("Number of copies of each sheet (1 to 999)"));
@@ -1430,23 +1509,34 @@ mod tests {
             sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 100.0, 100.0))),
             sheet(true, SheetSource::ModelFrame(bounds(300.0, 0.0, 510.0, 297.0))),
         ];
-        assert_eq!(
-            multiplot_individual_paths("/tmp/out/Plan.pdf", &sheets),
-            vec!["/tmp/out/Plan_Sheet A.pdf", "/tmp/out/Plan_Model_1.pdf", "/tmp/out/Plan_Model_2.pdf", "/tmp/out/Plan_Model_3.pdf"]
-        );
+        // Build the expected paths with Path::join so the test passes with either separator.
+        let dir = std::path::Path::new("out");
+        let base = dir.join("Plan.pdf");
+        let expected: Vec<String> = ["Plan_Sheet A.pdf", "Plan_Model_1.pdf", "Plan_Model_2.pdf", "Plan_Model_3.pdf"]
+            .iter()
+            .map(|name| dir.join(name).to_string_lossy().to_string())
+            .collect();
+        assert_eq!(multiplot_individual_paths(&base.to_string_lossy(), &sheets), expected);
         // Disabled sheets get no file, and no number.
         let sheets = vec![
             sheet(false, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))),
             sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0))),
         ];
-        assert_eq!(multiplot_individual_paths("C:\\work\\Plan.pdf", &sheets), vec!["C:\\work\\Plan_Model_1.pdf"]);
+        let dir = std::path::Path::new("work");
+        let base = dir.join("Plan.pdf");
+        assert_eq!(multiplot_individual_paths(&base.to_string_lossy(), &sheets), vec![dir.join("Plan_Model_1.pdf").to_string_lossy().to_string()]);
     }
 
     #[test]
     fn individual_pdfs_sanitize_layout_names_and_use_a_default_stem() {
         let sheets = vec![sheet(true, SheetSource::Layout("A:B/C*D?\"E<F>G|H".into()))];
         assert_eq!(multiplot_individual_paths("Plan.pdf", &sheets), vec!["Plan_A_B_C_D__E_F_G_H.pdf"]);
-        assert_eq!(multiplot_individual_paths("/out/Plan.pdf", &[sheet(true, SheetSource::Layout("L1".into()))]), vec!["/out/Plan_L1.pdf"]);
+        let dir = std::path::Path::new("out");
+        let base = dir.join("Plan.pdf");
+        assert_eq!(
+            multiplot_individual_paths(&base.to_string_lossy(), &[sheet(true, SheetSource::Layout("L1".into()))]),
+            vec![dir.join("Plan_L1.pdf").to_string_lossy().to_string()]
+        );
     }
 
     #[test]
@@ -1972,7 +2062,7 @@ mod tests {
         let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
         st.sheets = vec![sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))];
         // Freezing without a system printer is refused: nothing is frozen or sent.
-        assert!(freeze_pending_print(st.generation, drawing_uid(&app), 1, "Test LaserJet", 1, &st.sheets, &choices).is_err());
+        assert!(freeze_pending_print(&st, drawing_uid(&app), 1, "Test LaserJet", &choices).is_err());
         assert!(selected_print_printer(&mut st, &choices).is_none());
         start_pending_print(&mut app, &ctx, &mut st, &choices);
         assert!(st.pending_print.is_none());
@@ -2038,6 +2128,24 @@ mod tests {
         ]
     }
 
+    /// A model-space frame whose size matches no standard paper: its sheet keeps its own size
+    /// in millimetres and its landscape orientation comes from the frame's width and height.
+    fn custom_frame_sheet(width_mm: f64, height_mm: f64) -> MultiPlotSheet {
+        let (short, long) = (width_mm.min(height_mm), width_mm.max(height_mm));
+        let page = PageSetup {
+            paper: format!("User ({short:.2} x {long:.2} MM)"),
+            width_mm: short,
+            height_mm: long,
+            margins_mm: [5.0; 4],
+            landscape: width_mm > height_mm,
+            plot_area: "window".into(),
+            scale_to_fit: true,
+            center: true,
+            ..PageSetup::default()
+        };
+        MultiPlotSheet { enabled: true, source: SheetSource::ModelFrame(bounds(0.0, 0.0, width_mm, height_mm)), page, preview_texture: None }
+    }
+
     /// The layout prints by its layout name, on the printer's own name for A3.
     fn assert_layout_print_plan(sheet: &PrintPlanSheet) {
         assert_eq!(sheet.name, "📄 Layout1");
@@ -2080,7 +2188,7 @@ mod tests {
         let mut own = sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 100.0, 100.0)));
         own.page.plot_style_table = "acad.ctb".into();
         own.page.lineweights = false;
-        let one = print_plan_sheet(&own, &test_printer(), 1).unwrap();
+        let one = print_plan_sheet(&own, &test_printer(), 1, None).unwrap();
         assert_eq!(one.params["plotStyleTable"], "acad.ctb");
         assert_eq!(one.params["lineweights"], json!(false));
     }
@@ -2094,14 +2202,17 @@ mod tests {
         named_sheet.page.width_mm = 210.0;
         named_sheet.page.height_mm = 297.0;
         named_sheet.page.landscape = false;
-        assert_eq!(print_plan_sheet(&named_sheet, &named, 1).unwrap().params["paper"], a4);
+        assert_eq!(print_plan_sheet(&named_sheet, &named, 1, None).unwrap().params["paper"], a4);
     }
 
     #[test]
     fn a_print_plan_carries_the_printer_copies_and_each_sheets_page_settings() {
         let choices = choices_with(vec![test_printer()]);
         let sheets = print_plan_fixture_sheets();
-        let pending = freeze_pending_print(4, Some(9), 12, "test laserjet", 3, &sheets, &choices).unwrap();
+        let mut st = default_state(4, Some(9));
+        st.sheets = sheets;
+        st.print_copies = 3;
+        let pending = freeze_pending_print(&st, Some(9), 12, "test laserjet", &choices).unwrap();
         assert_eq!(pending.printer, "Test LaserJet", "the printer keeps the device's own name");
         assert_eq!(pending.copies, 3);
         assert_eq!((pending.generation, pending.uid, pending.revision), (4, Some(9), 12));
@@ -2113,6 +2224,124 @@ mod tests {
     }
 
     #[test]
+    fn print_paper_choices_put_a4_and_a3_first_for_windows_style_names() {
+        let dev = printer_device(
+            "Windows",
+            vec![
+                paper("Printer default (128 x 182 mm)", 128.0, 182.0, [0.0; 4]),
+                paper("ANSI A (8.50 x 11.00 Inches)", 215.9, 279.4, [6.35; 4]),
+                paper("ISO A3 (297.00 x 420.00 MM)", 297.0, 420.0, [5.0; 4]),
+                paper("ISO A4 (210.00 x 297.00 MM)", 210.0, 297.0, [5.0; 4]),
+                paper("ISO A5 (148.00 x 210.00 MM)", 148.0, 210.0, [5.0; 4]),
+            ],
+            true,
+        );
+        assert_eq!(
+            print_paper_names(&dev),
+            vec![
+                "ISO A4 (210.00 x 297.00 MM)",
+                "ISO A3 (297.00 x 420.00 MM)",
+                "Printer default (128 x 182 mm)",
+                "ANSI A (8.50 x 11.00 Inches)",
+                "ISO A5 (148.00 x 210.00 MM)",
+            ]
+        );
+    }
+
+    #[test]
+    fn print_paper_a4_fits_every_nonstandard_frame_in_its_own_orientation() {
+        let choices = choices_with(vec![test_printer()]);
+        let sheets = vec![custom_frame_sheet(5.04 * 25.4, 7.17 * 25.4), custom_frame_sheet(19.69 * 25.4, 13.90 * 25.4)];
+        assert_eq!((sheets[0].page.landscape, sheets[1].page.landscape), (false, true), "frame orientation comes from its dimensions");
+        let mut st = default_state(2, Some(7));
+        st.sheets = sheets;
+        st.print_paper = Some("A4".into());
+        let pending = freeze_pending_print(&st, Some(7), 3, "Test LaserJet", &choices).unwrap();
+        assert_eq!(pending.print_paper.as_deref(), Some("A4"));
+        assert_eq!(pending.plan.len(), 2);
+        for (entry, original) in pending.plan.iter().zip(&st.sheets) {
+            assert_eq!(entry.paper, "A4 (fit)", "the confirmation shows the fitted printer paper");
+            assert_eq!(entry.landscape, original.page.landscape, "the sheet keeps its own orientation");
+            let p = &entry.params;
+            assert_eq!(p["device"], "Test LaserJet");
+            assert_eq!(p["paper"], "A4", "the chosen printer paper overrides the custom sheet size");
+            assert_eq!(p["fit"], json!(true), "every checked sheet is fitted to the chosen paper");
+            assert_eq!(p["landscape"], json!(original.page.landscape));
+            assert!(
+                p.get("width").is_none() && p.get("height").is_none() && p.get("margins").is_none(),
+                "the custom width/height/margins do not override the chosen paper: {p}"
+            );
+            assert!(p.get("scale").is_none(), "fitting replaces a fixed scale");
+        }
+        assert_eq!(pending.plan[0].params["landscape"], json!(false));
+        assert_eq!(pending.plan[1].params["landscape"], json!(true));
+    }
+
+    #[test]
+    fn sheet_size_is_the_default_and_keeps_the_v510_print_plan() {
+        let choices = choices_with(vec![test_printer()]);
+        let mut st = default_state(1, None);
+        assert_eq!(st.print_paper, None, "Print paper starts on Sheet size");
+        st.sheets = print_plan_fixture_sheets();
+        st.print_copies = 3;
+        let pending = freeze_pending_print(&st, None, 1, "Test LaserJet", &choices).unwrap();
+        assert_eq!(pending.print_paper, None);
+        assert_layout_print_plan(&pending.plan[0]);
+        assert_model_frame_print_plan(&pending.plan[1]);
+        // In Sheet size mode a non-standard frame keeps its own size and is not forced onto a
+        // standard printer paper, just as v5.10 printed it.
+        st.sheets = vec![custom_frame_sheet(5.04 * 25.4, 7.17 * 25.4)];
+        st.print_copies = 1;
+        let pending = freeze_pending_print(&st, None, 1, "Test LaserJet", &choices).unwrap();
+        assert_eq!(pending.plan[0].paper, "128.0 × 182.1 mm");
+        let p = &pending.plan[0].params;
+        assert!(p.get("paper").is_none(), "Sheet size does not force a printer paper on a custom sheet");
+        let w = p["width"].as_f64().unwrap();
+        let h = p["height"].as_f64().unwrap();
+        assert!((w - 5.04 * 25.4).abs() < 1e-6 && (h - 7.17 * 25.4).abs() < 1e-6, "{p}");
+        assert_eq!(p["margins"], json!([5.0, 5.0, 5.0, 5.0]));
+        assert_eq!(p["fit"], json!(true), "the frame's own fit stays");
+        assert_eq!(p["landscape"], json!(false));
+    }
+
+    #[test]
+    fn a_frozen_print_is_refused_when_the_print_paper_changes() {
+        let _guard = super::test_lock();
+        let choices = choices_with(vec![test_printer()]);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        let generation = MULTIPLOT_GEN.load(Ordering::Relaxed);
+        let mut st = default_state(generation, drawing_uid(&app));
+        st.sheets = vec![custom_frame_sheet(5.04 * 25.4, 7.17 * 25.4)];
+        st.print_paper = Some("A4".into());
+        let freeze = |st: &mut MultiPlotState, app: &CadApp| {
+            let p = freeze_pending_print(st, drawing_uid(app), drawing_revision(app), "Test LaserJet", &choices).unwrap();
+            st.pending_print = Some(p);
+        };
+        freeze(&mut st, &app);
+        assert_eq!(st.pending_print.as_ref().unwrap().plan[0].params["paper"], "A4");
+        assert_eq!(st.pending_print.as_ref().unwrap().plan[0].params["fit"], json!(true));
+        assert!(validate_pending_print(&app, &st, &choices).is_ok(), "an unchanged dialog still matches");
+        // Print paper changed to A3 after Print: Confirm Print refuses and runs no plot command.
+        st.print_paper = Some("A3".into());
+        let err = validate_pending_print(&app, &st, &choices).unwrap_err();
+        assert!(err.contains("Nothing was printed"), "{err}");
+        let mark = app.session.log_mark();
+        confirm_pending_print(&mut app, &mut st, &choices);
+        let log = app.session.log_since(mark);
+        assert!(log.iter().any(|l| l.contains("Nothing was printed")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("Failed to print") || l.contains("Sent to printer")), "no plot command ran: {log:?}");
+        assert!(st.pending_print.is_none(), "a refused confirmation closes");
+        // Switching back to Sheet size after Print is refused just the same.
+        st.print_paper = Some("A4".into());
+        freeze(&mut st, &app);
+        st.print_paper = None;
+        let err = validate_pending_print(&app, &st, &choices).unwrap_err();
+        assert!(err.contains("Nothing was printed"), "{err}");
+    }
+
+    #[test]
     fn copies_are_clamped_to_the_engine_range() {
         assert_eq!(clamp_copies(0), 1);
         assert_eq!(clamp_copies(1), 1);
@@ -2120,21 +2349,26 @@ mod tests {
         assert_eq!(clamp_copies(MAX_COPIES as u32), MAX_COPIES as u32);
         assert_eq!(clamp_copies(u32::MAX), MAX_COPIES as u32);
         let choices = choices_with(vec![test_printer()]);
-        let sheets = vec![sheet(true, SheetSource::Layout("Layout1".into()))];
-        let low = freeze_pending_print(1, None, 1, "Test LaserJet", 0, &sheets, &choices).unwrap();
+        let mut st = default_state(1, None);
+        st.sheets = vec![sheet(true, SheetSource::Layout("Layout1".into()))];
+        st.print_copies = 0;
+        let low = freeze_pending_print(&st, None, 1, "Test LaserJet", &choices).unwrap();
         assert_eq!((low.copies, low.plan[0].params["copies"].clone()), (1, json!(1)));
-        let high = freeze_pending_print(1, None, 1, "Test LaserJet", u32::MAX, &sheets, &choices).unwrap();
+        st.print_copies = u32::MAX;
+        let high = freeze_pending_print(&st, None, 1, "Test LaserJet", &choices).unwrap();
         assert_eq!((high.copies, high.plan[0].params["copies"].clone()), (MAX_COPIES as u32, json!(MAX_COPIES)));
         // No checked sheet: nothing to freeze.
-        let none_checked = vec![sheet(false, SheetSource::Layout("Layout1".into()))];
-        let err = freeze_pending_print(1, None, 1, "Test LaserJet", 1, &none_checked, &choices).unwrap_err();
+        st.print_copies = 1;
+        st.sheets = vec![sheet(false, SheetSource::Layout("Layout1".into()))];
+        let err = freeze_pending_print(&st, None, 1, "Test LaserJet", &choices).unwrap_err();
         assert!(err.contains("No sheets to plot"), "{err}");
         // An unknown device name is not a printer to print on.
-        let err = freeze_pending_print(1, None, 1, "No Such Printer", 1, &sheets, &choices).unwrap_err();
+        st.sheets = vec![sheet(true, SheetSource::Layout("Layout1".into()))];
+        let err = freeze_pending_print(&st, None, 1, "No Such Printer", &choices).unwrap_err();
         assert!(err.contains("not available"), "{err}");
         // A file device is not a system printer either.
         let file_only = choices_with(vec![printer_device("CADCraft PDF", vec![paper("A4", 210.0, 297.0, [5.0; 4])], false)]);
-        assert!(freeze_pending_print(1, None, 1, "CADCraft PDF", 1, &sheets, &file_only).is_err());
+        assert!(freeze_pending_print(&st, None, 1, "CADCraft PDF", &file_only).is_err());
     }
 
     #[test]
@@ -2149,10 +2383,11 @@ mod tests {
         handle_find_frames(&mut app, &mut st);
         let layout = sheet(true, SheetSource::Layout("Layout1".into()));
         st.sheets.push(layout);
+        st.print_copies = 2;
         assert_eq!(st.sheets.iter().filter(|s| s.enabled).count(), 2);
         // Freeze, exactly as pressing Print does.
         let freeze = |st: &mut MultiPlotState, app: &CadApp| {
-            let p = freeze_pending_print(st.generation, drawing_uid(app), drawing_revision(app), "Test LaserJet", 2, &st.sheets, &choices).unwrap();
+            let p = freeze_pending_print(st, drawing_uid(app), drawing_revision(app), "Test LaserJet", &choices).unwrap();
             st.pending_print = Some(p);
         };
         freeze(&mut st, &app);
@@ -2205,7 +2440,7 @@ mod tests {
         app2.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
         let mut st2 = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app2));
         handle_find_frames(&mut app2, &mut st2);
-        let p = freeze_pending_print(st2.generation, drawing_uid(&app2), drawing_revision(&app2), "Test LaserJet", 1, &st2.sheets, &choices).unwrap();
+        let p = freeze_pending_print(&st2, drawing_uid(&app2), drawing_revision(&app2), "Test LaserJet", &choices).unwrap();
         st2.pending_print = Some(p);
         let without = choices_with(vec![]);
         let err = validate_pending_print(&app2, &st2, &without).unwrap_err();
@@ -2245,6 +2480,8 @@ mod tests {
         st.print_copies = 2;
         set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
         let out = draw(&mut app, &mut open, Vec::new());
+        assert!(find_text_rect_exact(&out, crate::tl!("Print paper:")).is_some(), "the Print row has a Print paper combo");
+        assert!(find_text_rect_exact(&out, crate::tl!("Sheet size")).is_some(), "Print paper starts on Sheet size");
         // Press Print: nothing is sent; the confirmation freezes the printer, copies and sheet.
         let at = find_text_rect_exact(&out, crate::tl!("Print")).expect("the action bar has a Print button").center();
         draw(&mut app, &mut open, vec![egui::Event::PointerMoved(at)]);
@@ -2255,6 +2492,7 @@ mod tests {
         let pending = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().pending_print.clone().expect("Print opens a confirmation");
         assert_eq!(pending.printer, "Test LaserJet");
         assert_eq!(pending.copies, 2);
+        assert_eq!(pending.print_paper, None, "Sheet size was frozen as the print paper");
         assert_eq!(pending.plan.len(), 1);
         assert_eq!(pending.plan[0].params["device"], "Test LaserJet");
         assert_eq!(pending.plan[0].params["copies"], 2);
@@ -2299,8 +2537,7 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
         let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
         handle_find_frames(&mut app, &mut st);
-        st.pending_print =
-            Some(freeze_pending_print(st.generation, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", 1, &st.sheets, &choices).unwrap());
+        st.pending_print = Some(freeze_pending_print(&st, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", &choices).unwrap());
         set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
         // Closing the dialog (its window's X or Close) clears a pending confirmation.
         let mut open = false;
@@ -2315,8 +2552,7 @@ mod tests {
         assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
         let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
         handle_find_frames(&mut app, &mut st);
-        st.pending_print =
-            Some(freeze_pending_print(st.generation, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", 1, &st.sheets, &choices).unwrap());
+        st.pending_print = Some(freeze_pending_print(&st, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", &choices).unwrap());
         set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
         app.session.execute("new", &json!({})).unwrap();
         let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };

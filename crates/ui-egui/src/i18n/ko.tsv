@@ -1968,3 +1968,9 @@ menu	Util	유틸
 	Cannot build the print settings for a sheet.	시트의 인쇄 설정을 만들 수 없습니다.
 	Sent to printer {printer}: {succeeded} succeeded, {failed} failed	프린터 {printer}(으)로 보냄: {succeeded}개 성공, {failed}개 실패
 	Failed to print {name}: {error}	{name} 인쇄 실패: {error}
+# KS v5.12 Multi-Plot print paper (Fit to paper)
+	Print paper:	인쇄 용지:
+	Sheet size	시트 원래 용지
+	Sheet size prints each sheet on its own paper; a chosen paper fits every checked sheet to it in the sheet's own orientation	시트 원래 용지는 각 시트의 원래 용지로 인쇄하고, 용지를 고르면 체크한 모든 시트를 그 용지에 시트 방향 그대로 맞춰 인쇄합니다
+	Printer {printer} has no paper {paper}: choose another print paper or Sheet size.	프린터 {printer}에 {paper} 용지가 없습니다. 다른 인쇄 용지를 고르거나 시트 원래 용지를 선택하세요.
+	{paper} (fit)	{paper} (맞춤)

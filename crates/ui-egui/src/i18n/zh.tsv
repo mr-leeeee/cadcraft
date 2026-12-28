@@ -1999,3 +1999,9 @@ menu	Util	实用工具
 	Cannot build the print settings for a sheet.	无法生成该图纸的打印设置。
 	Sent to printer {printer}: {succeeded} succeeded, {failed} failed	已发送到打印机 {printer}：成功 {succeeded} 个，失败 {failed} 个
 	Failed to print {name}: {error}	{name} 打印失败：{error}
+# KS v5.12 Multi-Plot print paper (Fit to paper)
+	Print paper:	打印纸张：
+	Sheet size	图纸原纸张
+	Sheet size prints each sheet on its own paper; a chosen paper fits every checked sheet to it in the sheet's own orientation	“图纸原纸张”按每张图纸原本的纸张打印；选择纸张后，所有勾选的图纸都会以各自方向适配到该纸张
+	Printer {printer} has no paper {paper}: choose another print paper or Sheet size.	打印机 {printer} 没有 {paper} 纸张：请选择其他打印纸张或“图纸原纸张”。
+	{paper} (fit)	{paper}（适合）
