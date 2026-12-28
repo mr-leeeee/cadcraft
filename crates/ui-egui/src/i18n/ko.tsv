@@ -1974,3 +1974,66 @@ menu	Util	유틸
 	Sheet size prints each sheet on its own paper; a chosen paper fits every checked sheet to it in the sheet's own orientation	시트 원래 용지는 각 시트의 원래 용지로 인쇄하고, 용지를 고르면 체크한 모든 시트를 그 용지에 시트 방향 그대로 맞춰 인쇄합니다
 	Printer {printer} has no paper {paper}: choose another print paper or Sheet size.	프린터 {printer}에 {paper} 용지가 없습니다. 다른 인쇄 용지를 고르거나 시트 원래 용지를 선택하세요.
 	{paper} (fit)	{paper} (맞춤)
+# KS v5.13 Design Calculator ? Help (plain-language guide per tab)
+	Show or hide the plain-language guide for this tab	선택한 탭을 쉬운 말로 풀어 쓴 도움말을 접거나 펼칩니다
+	When do you use this? (easy words)	이 계산은 언제 쓰나요? (쉬운 말로)
+	What the input boxes mean	입력칸 뜻
+	How to read the result	결과 읽는 법
+	A bolt is like a very stiff spring: when you tighten it, it pulls the parts together. This tab tells you how hard the bolt is pulled and whether it breaks.	볼트는 아주 뻣뻣한 용수철이라고 생각하면 됩니다. 조이면 두 부품을 꽉 잡아당기지요. 이 탭은 볼트가 얼마나 세게 당겨지는지, 부러지지는 않는지 알려 줍니다.
+	Bolt size (M3~M36)	볼트 호칭 (M3~M36)
+	M12 means the thread is 12 mm across, like a ruler.	M12는 나사산의 굵기가 자로 잰 것처럼 12 mm라는 뜻입니다.
+	Property class (4.8~12.9)	강도등급 (4.8~12.9)
+	How strong the bolt steel is. 8.8 stretches for good at 640 MPa, 12.9 at 1080 MPa. A bigger number is a stronger bolt.	볼트 재질이 얼마나 강한지 나타냅니다. 8.8은 640 MPa, 12.9는 1080 MPa에서 영구히 늘어납니다. 숫자가 클수록 강한 볼트입니다.
+	How slippery the thread and the contact face are. About 0.20 dry, 0.12 with oil.	나사산과 맞닿는 면이 얼마나 미끄러운지 나타냅니다. 마른 상태는 0.20, 기름을 바르면 0.12쯤 됩니다.
+	Tightening torque T / Preload F	체결 토크 T / 체결력 F
+	T is the turning force on the wrench (N·m). F is the pulling force the bolt makes (kN). Type one of them.	T는 렌치로 돌리는 힘(N·m)이고, F는 그 결과 볼트가 잡아당기는 힘(kN)입니다. 둘 중 하나만 넣으세요.
+	Shear load V / Shear planes	전단하중 V / 전단면 수
+	V is a sideways push that tries to cut the bolt (kN). Planes is how many cut faces share that push; a normal joint has 1.	V는 볼트를 옆으로 잘라내려는 힘(kN)이고, 전단면 수는 그 힘을 나눠 받는 자르는 면의 수입니다. 보통 조인트는 1입니다.
+	Green OK: the bolt has at least 1.2 times the strength it needs. Amber: it is close to the limit. Red NG: the bolt stretches or shears, so pick a bigger size or a higher class (8.8 to 10.9).	초록 OK면 필요한 힘의 1.2배 이상 여유가 있다는 뜻입니다. 노란 주의는 한계에 가깝다는 뜻이고, 빨간 NG는 볼트가 늘어나거나 잘린다는 뜻이니 더 굵은 호칭이나 한 단계 높은 강도등급(8.8 → 10.9)으로 바꾸세요.
+	A shaft is the turning rod that carries power from a motor to a machine. This tab works out how thick the shaft must be so it does not twist or bend.	축은 모터의 힘을 기계로 전달하는 회전하는 막대입니다. 이 탭은 축이 비틀리거나 휘지 않도록 얼마나 굵어야 하는지 계산합니다.
+	Power P / Speed N	동력 P / 회전수 N
+	P is how much power the shaft carries (kW). N is how fast it turns, in turns per minute (rpm).	P는 축이 전달하는 동력의 크기(kW)이고, N은 1분에 몇 바퀴 도는지(rpm)입니다.
+	How hard a sideways load tries to bend the shaft (N·m). Leave 0 when the shaft only turns.	옆에서 누르는 힘이 축을 얼마나 세게 휘게 하는지(N·m)입니다. 회전만 하면 0으로 두세요.
+	Shaft material / τa	축 재질 / 허용 전단응력 τa
+	The steel the shaft is made of. τa is the stress it may take (MPa); choosing the material fills it in.	축을 만드는 강재입니다. τa는 축이 받아도 되는 응력(MPa)이고, 재질을 고르면 자동으로 채워집니다.
+	The thickness you want to use (mm). Tick the box to compare it with the smallest size the shaft needs.	실제로 쓰려는 축의 굵기(mm)입니다. 상자를 체크하면 축에 필요한 최소 지름과 비교해 줍니다.
+	Green: your chosen d stays under the allowed stress with a 1.2 safety margin. Red: the stress τ is over τa, so use at least the minimum diameter d_min shown.	초록이면 선정한 지름 d가 허용응력 안에서 1.2배 여유가 있다는 뜻입니다. 빨강이면 응력 τ가 허용값 τa를 넘었다는 뜻이니, 표시된 최소 지름 d_min 이상으로 굵게 잡으세요.
+	A parallel key is a small steel block put into a groove between the shaft and the wheel on it, so both turn together. This tab checks whether the key is long and thick enough for the torque.	평행 키는 축과 그 위의 바퀴(기어·풀리) 사이 홈에 끼우는 작은 쇠조각입니다. 둘이 함께 돌도록 막아 주지요. 이 탭은 키가 토크를 견딜 만큼 길고 두꺼운지 봅니다.
+	Torque T / Shaft diameter d	전달 토크 T / 축 지름 d
+	T is the turning force the shaft carries (N·m). d is the shaft thickness (mm); the key size is picked from a table by d.	T는 축이 전달하는 회전 힘(N·m)이고, d는 축의 굵기(mm)입니다. 키 규격은 d에 맞춰 표에서 자동으로 고릅니다.
+	Key size (b×h)	키 규격 (b×h)
+	The width b and height h of the key in mm.	키의 가로 폭 b와 세로 높이 h(mm)입니다.
+	How far the key runs along the shaft (mm). It has to reach the calculated minimum L_min.	축 방향으로 키가 뻗은 길이(mm)입니다. 계산된 최소 길이 L_min 이상이어야 합니다.
+	Allowable stresses τa, σa	허용응력 τa, σa
+	τa is how much cutting the key may take and σa how much squeezing (MPa). Press a material button or type your own.	τa는 키가 잘리지 않고 버티는 힘, σa는 옆에서 눌려도 버티는 힘(MPa)입니다. 재질 버튼을 누르거나 직접 넣으세요.
+	Three green lines mean the key passes cutting, squeezing and length. If one is red, make the key longer L first; if it still fails, use the next larger key section for d.	세 줄 모두 초록이면 전단·지압·길이를 모두 통과한 것입니다. 빨간 줄이 있으면 먼저 키 길이 L을 늘려 보고, 그래도 안 되면 d에 맞는 다음으로 굵은 키 규격으로 바꾸세요.
+	A ball bearing lets a shaft spin inside a ring of steel balls. This tab predicts how many hours it can turn before 1 bearing in 10 starts to fail (that is L10h).	볼 베어링은 축이 쇠구슬 링 안에서 잘 도는 부품입니다. 이 탭은 베어링 10개 중 1개가 망가지기 시작할 때까지 몇 시간이나 돌 수 있는지(L10h)를 예측합니다.
+	Bearing designation (6000~6310)	베어링 번호 (6000~6310)
+	The number written on the bearing, such as 6204.	베어링에 적힌 번호입니다(예: 6204).
+	Basic dynamic rating C / static rating C0	기본 동정격하중 C / 정정격하중 C0
+	How much load the bearing can carry while turning (C) and while standing still (C0), in kN. Choosing the number fills them from the table.	베어링이 돌면서 버티는 하중(C)과 멈춘 채 버티는 하중(C0)의 크기(kN)입니다. 번호를 고르면 표에서 자동으로 채워집니다.
+	Radial load Fr / Axial load Fa	방사하중 Fr / 축하중 Fa
+	Fr pushes the bearing from the side, Fa pushes along the shaft (kN).	Fr은 베어링을 옆에서 미는 힘, Fa는 축 방향으로 미는 힘(kN)입니다.
+	An extra number for bumps and shaking: about 1.0 for quiet running, 1.2 to 1.5 for normal machines.	충격과 진동을 감안해 곱하는 추가 배수입니다. 조용한 곳은 1.0, 보통 기계는 1.2~1.5쯤 씁니다.
+	Speed N / Target life	회전수 N / 목표 수명
+	N is how fast the shaft turns (rpm). Target life is the hours you want the bearing to last.	N은 축이 도는 속도(rpm)이고, 목표 수명은 베어링이 버텼으면 하는 시간(h)입니다.
+	Green: L10h is longer than your target life. Amber: it reaches 80% to 100% of the target. Red: it is shorter, so pick a bearing with a bigger C, lighten the load or turn slower.	초록이면 수명 L10h가 목표 시간 이상이라는 뜻입니다. 노랑이면 목표의 80~100%이고, 빨강이면 그보다 짧다는 뜻입니다. C가 더 큰 베어링을 고르거나 하중을 줄이거나 천천히 돌리세요.
+	Two gears that touch pass turning force from one shaft to the next. The small one is the pinion (z1) and the big one is the gear (z2). This tab works out their sizes and checks whether the teeth break.	기어 두 개가 맞물려 한 축의 회전을 다른 축으로 넘깁니다. 작은 쪽이 피니언(z1), 큰 쪽이 기어(z2)입니다. 이 탭은 기어의 크기를 계산하고 이빨이 부러지지 않는지 봅니다.
+	The size of one tooth. A gear with z teeth has a pitch circle of m × z mm. 2 is a common module.	기어 이빨 하나의 크기입니다. 이빨이 z개면 피치원(이빨이 물리는 원) 지름이 m × z mm가 됩니다. 보통 2를 많이 씁니다.
+	Pinion teeth z1 / Gear teeth z2	잇수 z1 / z2
+	How many teeth each gear has. z2 ÷ z1 is the gear ratio: how much slower and stronger the second shaft turns.	각 기어의 이빨 개수입니다. z2 ÷ z1이 기어비로, 두 번째 축이 얼마나 느리게 그리고 얼마나 센 힘으로 도는지 나타냅니다.
+	How the tooth face leans. Standard gears use 20 degrees.	이빨 면이 기울어진 각도입니다. 표준 기어는 20도를 씁니다.
+	Face width b / Torque T1	이폭 b / 전달 토크 T1
+	b is how wide the gear is (mm). T1 is the torque the pinion carries (N·m). Tick the box to check tooth strength.	b는 기어의 옆으로 넓은 폭(mm)입니다. T1은 피니언이 받는 토크(N·m)입니다. 상자를 체크하면 이빨 강도를 계산합니다.
+	Gear material / σa	기어 재질 / 허용 굽힘응력 σa
+	The gear steel and the bending stress its teeth may take (MPa).	기어를 만드는 강재와 이빨이 받아도 되는 굽힘응력(MPa)입니다.
+	Green: the teeth are 1.2 times stronger than the load needs. Red: the tooth stress σ is over the allowed σa, so make the gear wider (bigger b), use a larger module m or a stronger steel.	초록이면 이빨이 받는 힘의 1.2배 이상 버틴다는 뜻입니다. 빨강이면 굽힘응력 σ가 허용값 σa를 넘었다는 뜻이니, 기어 폭 b를 넓히거나 모듈 m을 키우거나 더 강한 재질을 고르세요.
+	A V-belt is the rubber belt that carries power from a small pulley on the motor to a big pulley on the machine, like a bicycle chain. This tab works out the belt length and the distance between the pulleys.	V벨트는 모터의 작은 풀리에서 기계의 큰 풀리로 힘을 넘기는 고무 벨트입니다. 자전거 체인처럼 힘을 전달하지요. 이 탭은 벨트 길이와 두 풀리 사이의 거리를 계산합니다.
+	Belt section (M/A/B/C)	벨트 형 (M/A/B/C)
+	The thickness class of the belt: M is the smallest, then A, B and C. The class sets the smallest pulley you may use.	벨트의 굵기 등급입니다. M이 가장 작고 A, B, C 순으로 커집니다. 형을 고르면 쓸 수 있는 가장 작은 풀리 지름이 정해집니다.
+	Pulley 1 / 2 pitch diameter D1 / D2	풀리 1 / 2 피치 지름 D1 / D2
+	The diameter of the small driving pulley (D1) and the big driven pulley (D2), in mm.	작은 구동 풀리(D1)와 큰 종동 풀리(D2)의 지름(mm)입니다.
+	Center distance C / Belt length L	축간 거리 C / 벨트 길이 L
+	The gap between the two pulley centers (C), or the length of the belt you have (L). Type one of them.	두 풀리 중심 사이의 거리(C) 또는 가진 벨트의 길이(L)입니다. 둘 중 하나만 넣으세요.
+	How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it.	구동 풀리가 도는 속도(rpm)입니다. 여기서 벨트 속도 v와 풀리 2의 회전수가 나옵니다.
+	Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.	초록이면 벨트가 작은 풀리를 120도 이상 감고 있고 속도도 25 m/s 이하라는 뜻입니다. 노랑이면 감기는 각도가 작거나 속도가 빠르거나 풀리가 작다는 뜻이니, 축간 거리를 늘리거나 회전수를 줄이세요. 빨강이면 벨트가 미끄러지거나 30 m/s를 넘어 사용할 수 없습니다.

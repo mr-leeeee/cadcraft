@@ -107,6 +107,8 @@ struct State {
     error: Option<String>,
     picking: bool,
     active_params: Option<Value>,
+    /// The plain-language help card under the tabs is unfolded (starts closed).
+    help_open: bool,
 }
 
 impl State {
@@ -168,6 +170,7 @@ impl State {
             error: None,
             picking: false,
             active_params: None,
+            help_open: false,
         }
     }
 
@@ -815,11 +818,12 @@ fn shaft_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
         (None, Some(dm)) => format!("d = {} mm (min)", fnum(dm, 2)),
         _ => "d = — mm".to_string(),
     };
-    dg.dim_v(54.0, 90.0, 256.0, &d_text, [256.0, 48.0], egui::Align2::CENTER_BOTTOM);
+    // Placed below the shaft so it stays clear of the right-aligned P and N lines above it.
+    dg.dim_v(54.0, 90.0, 256.0, &d_text, [256.0, 95.0], egui::Align2::CENTER_TOP);
     dg.label([6.0, 14.0], egui::Align2::LEFT_CENTER, format!("T = {} N·m", fnum(t_nm, 1)), true);
     dg.label([150.0, 14.0], egui::Align2::CENTER_CENTER, format!("M = {} N·m", fnum(m_nm, 1)), true);
-    dg.label([294.0, 10.0], egui::Align2::RIGHT_CENTER, format!("P = {} kW", fnum(st.shaft_p, 2)), true);
-    dg.label([294.0, 24.0], egui::Align2::RIGHT_CENTER, format!("N = {} rpm", fnum(st.shaft_n, 0)), true);
+    dg.label([294.0, 11.0], egui::Align2::RIGHT_CENTER, format!("P = {} kW", fnum(st.shaft_p, 2)), true);
+    dg.label([294.0, 33.0], egui::Align2::RIGHT_CENTER, format!("N = {} rpm", fnum(st.shaft_n, 0)), true);
     if let Some(dm) = d_min {
         dg.label([6.0, 112.0], egui::Align2::LEFT_CENTER, format!("d_min = {} mm", fnum(dm, 2)), false);
     }
@@ -906,13 +910,14 @@ fn bearing_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram
     let fr = cv(computed, "Fr").unwrap_or(st.bearing_fr);
     let fa = cv(computed, "Fa").unwrap_or(st.bearing_fa);
     let x = 126.0;
+    // 21-unit column pitch: room for taller Windows line metrics without nudging into a neighbour.
     dg.label([x, 10.0], egui::Align2::LEFT_CENTER, name, true);
-    dg.label([x, 28.0], egui::Align2::LEFT_CENTER, format!("C = {} kN", fnum(c_dyn, 2)), true);
-    dg.label([x, 44.0], egui::Align2::LEFT_CENTER, format!("C0 = {} kN", fnum(c0, 2)), true);
-    dg.label([x, 64.0], egui::Align2::LEFT_CENTER, format!("Fr = {} kN", fnum(fr, 2)), true);
-    dg.label([x, 80.0], egui::Align2::LEFT_CENTER, format!("Fa = {} kN", fnum(fa, 2)), true);
+    dg.label([x, 31.0], egui::Align2::LEFT_CENTER, format!("C = {} kN", fnum(c_dyn, 2)), true);
+    dg.label([x, 52.0], egui::Align2::LEFT_CENTER, format!("C0 = {} kN", fnum(c0, 2)), true);
+    dg.label([x, 73.0], egui::Align2::LEFT_CENTER, format!("Fr = {} kN", fnum(fr, 2)), true);
+    dg.label([x, 94.0], egui::Align2::LEFT_CENTER, format!("Fa = {} kN", fnum(fa, 2)), true);
     if let Some(l) = cv(computed, "L10h") {
-        dg.label([x, 100.0], egui::Align2::LEFT_CENTER, format!("L10h = {} h", fnum(l, 0)), true);
+        dg.label([x, 115.0], egui::Align2::LEFT_CENTER, format!("L10h = {} h", fnum(l, 0)), true);
     }
     dg
 }
@@ -950,12 +955,13 @@ fn gear_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
     let a = cv(computed, "centerDistance").unwrap_or(m * (z1 + z2) / 2.0);
     dg.dim_h(cx1, cx2, 125.0, &format!("a = {} mm", fnum(a, 2)), -3.0);
     let x = 190.0;
-    dg.label([x, 12.0], egui::Align2::LEFT_CENTER, format!("m = {}", fnum(m, 2)), true);
-    dg.label([x, 28.0], egui::Align2::LEFT_CENTER, format!("z1 = {}", fnum(z1, 0)), true);
-    dg.label([x, 44.0], egui::Align2::LEFT_CENTER, format!("z2 = {}", fnum(z2, 0)), true);
-    dg.label([x, 62.0], egui::Align2::LEFT_CENTER, format!("d1 = {} mm", fnum(d1, 1)), true);
-    dg.label([x, 78.0], egui::Align2::LEFT_CENTER, format!("d2 = {} mm", fnum(d2, 1)), true);
-    dg.label([x, 96.0], egui::Align2::LEFT_CENTER, format!("b = {} mm", fnum(st.gear_b, 1)), true);
+    // 21-unit column pitch (the former 16~18 units let taller Windows fonts nudge `d1` onto `d2`).
+    dg.label([x, 10.0], egui::Align2::LEFT_CENTER, format!("m = {}", fnum(m, 2)), true);
+    dg.label([x, 31.0], egui::Align2::LEFT_CENTER, format!("z1 = {}", fnum(z1, 0)), true);
+    dg.label([x, 52.0], egui::Align2::LEFT_CENTER, format!("z2 = {}", fnum(z2, 0)), true);
+    dg.label([x, 73.0], egui::Align2::LEFT_CENTER, format!("d1 = {} mm", fnum(d1, 1)), true);
+    dg.label([x, 94.0], egui::Align2::LEFT_CENTER, format!("d2 = {} mm", fnum(d2, 1)), true);
+    dg.label([x, 115.0], egui::Align2::LEFT_CENTER, format!("b = {} mm", fnum(st.gear_b, 1)), true);
     dg
 }
 
@@ -1179,6 +1185,133 @@ fn draw_result(ui: &mut egui::Ui, computed: &Result<CalcResult, String>) {
     }
 }
 
+/// Plain-language guide of one tab (middle-school level): when to use it, what the input boxes mean
+/// and how to read the coloured verdict. Every string is an i18n source key.
+struct TabHelp {
+    uses: &'static str,
+    inputs: &'static [(&'static str, &'static str)],
+    result: &'static str,
+}
+
+fn tab_help(tab: CalcTab) -> TabHelp {
+    match tab {
+        CalcTab::Bolt => TabHelp {
+            uses: "A bolt is like a very stiff spring: when you tighten it, it pulls the parts together. This tab tells you how hard the bolt is pulled and whether it breaks.",
+            inputs: &[
+                ("Bolt size (M3~M36)", "M12 means the thread is 12 mm across, like a ruler."),
+                (
+                    "Property class (4.8~12.9)",
+                    "How strong the bolt steel is. 8.8 stretches for good at 640 MPa, 12.9 at 1080 MPa. A bigger number is a stronger bolt.",
+                ),
+                ("Friction coefficient K", "How slippery the thread and the contact face are. About 0.20 dry, 0.12 with oil."),
+                (
+                    "Tightening torque T / Preload F",
+                    "T is the turning force on the wrench (N·m). F is the pulling force the bolt makes (kN). Type one of them.",
+                ),
+                (
+                    "Shear load V / Shear planes",
+                    "V is a sideways push that tries to cut the bolt (kN). Planes is how many cut faces share that push; a normal joint has 1.",
+                ),
+            ],
+            result: "Green OK: the bolt has at least 1.2 times the strength it needs. Amber: it is close to the limit. Red NG: the bolt stretches or shears, so pick a bigger size or a higher class (8.8 to 10.9).",
+        },
+        CalcTab::Shaft => TabHelp {
+            uses: "A shaft is the turning rod that carries power from a motor to a machine. This tab works out how thick the shaft must be so it does not twist or bend.",
+            inputs: &[
+                ("Power P / Speed N", "P is how much power the shaft carries (kW). N is how fast it turns, in turns per minute (rpm)."),
+                ("Bending moment M", "How hard a sideways load tries to bend the shaft (N·m). Leave 0 when the shaft only turns."),
+                ("Shaft material / τa", "The steel the shaft is made of. τa is the stress it may take (MPa); choosing the material fills it in."),
+                ("Chosen shaft diameter d", "The thickness you want to use (mm). Tick the box to compare it with the smallest size the shaft needs."),
+            ],
+            result: "Green: your chosen d stays under the allowed stress with a 1.2 safety margin. Red: the stress τ is over τa, so use at least the minimum diameter d_min shown.",
+        },
+        CalcTab::Key => TabHelp {
+            uses: "A parallel key is a small steel block put into a groove between the shaft and the wheel on it, so both turn together. This tab checks whether the key is long and thick enough for the torque.",
+            inputs: &[
+                (
+                    "Torque T / Shaft diameter d",
+                    "T is the turning force the shaft carries (N·m). d is the shaft thickness (mm); the key size is picked from a table by d.",
+                ),
+                ("Key size (b×h)", "The width b and height h of the key in mm."),
+                ("Key length L", "How far the key runs along the shaft (mm). It has to reach the calculated minimum L_min."),
+                (
+                    "Allowable stresses τa, σa",
+                    "τa is how much cutting the key may take and σa how much squeezing (MPa). Press a material button or type your own.",
+                ),
+            ],
+            result: "Three green lines mean the key passes cutting, squeezing and length. If one is red, make the key longer L first; if it still fails, use the next larger key section for d.",
+        },
+        CalcTab::Bearing => TabHelp {
+            uses: "A ball bearing lets a shaft spin inside a ring of steel balls. This tab predicts how many hours it can turn before 1 bearing in 10 starts to fail (that is L10h).",
+            inputs: &[
+                ("Bearing designation (6000~6310)", "The number written on the bearing, such as 6204."),
+                (
+                    "Basic dynamic rating C / static rating C0",
+                    "How much load the bearing can carry while turning (C) and while standing still (C0), in kN. Choosing the number fills them from the table.",
+                ),
+                ("Radial load Fr / Axial load Fa", "Fr pushes the bearing from the side, Fa pushes along the shaft (kN)."),
+                ("Load factor fd", "An extra number for bumps and shaking: about 1.0 for quiet running, 1.2 to 1.5 for normal machines."),
+                ("Speed N / Target life", "N is how fast the shaft turns (rpm). Target life is the hours you want the bearing to last."),
+            ],
+            result: "Green: L10h is longer than your target life. Amber: it reaches 80% to 100% of the target. Red: it is shorter, so pick a bearing with a bigger C, lighten the load or turn slower.",
+        },
+        CalcTab::Gear => TabHelp {
+            uses: "Two gears that touch pass turning force from one shaft to the next. The small one is the pinion (z1) and the big one is the gear (z2). This tab works out their sizes and checks whether the teeth break.",
+            inputs: &[
+                ("Module m", "The size of one tooth. A gear with z teeth has a pitch circle of m × z mm. 2 is a common module."),
+                (
+                    "Pinion teeth z1 / Gear teeth z2",
+                    "How many teeth each gear has. z2 ÷ z1 is the gear ratio: how much slower and stronger the second shaft turns.",
+                ),
+                ("Pressure angle α", "How the tooth face leans. Standard gears use 20 degrees."),
+                (
+                    "Face width b / Torque T1",
+                    "b is how wide the gear is (mm). T1 is the torque the pinion carries (N·m). Tick the box to check tooth strength.",
+                ),
+                ("Gear material / σa", "The gear steel and the bending stress its teeth may take (MPa)."),
+            ],
+            result: "Green: the teeth are 1.2 times stronger than the load needs. Red: the tooth stress σ is over the allowed σa, so make the gear wider (bigger b), use a larger module m or a stronger steel.",
+        },
+        CalcTab::Vbelt => TabHelp {
+            uses: "A V-belt is the rubber belt that carries power from a small pulley on the motor to a big pulley on the machine, like a bicycle chain. This tab works out the belt length and the distance between the pulleys.",
+            inputs: &[
+                (
+                    "Belt section (M/A/B/C)",
+                    "The thickness class of the belt: M is the smallest, then A, B and C. The class sets the smallest pulley you may use.",
+                ),
+                ("Pulley 1 / 2 pitch diameter D1 / D2", "The diameter of the small driving pulley (D1) and the big driven pulley (D2), in mm."),
+                (
+                    "Center distance C / Belt length L",
+                    "The gap between the two pulley centers (C), or the length of the belt you have (L). Type one of them.",
+                ),
+                ("Pulley 1 speed N1", "How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it."),
+            ],
+            result: "Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.",
+        },
+    }
+}
+
+/// Painted above the reference diagram when `? Help` is open: the selected tab in plain words.
+fn draw_help(ui: &mut egui::Ui, tab: CalcTab) {
+    let t = Tokens::get();
+    let help = tab_help(tab);
+    egui::Frame::NONE.fill(t.field).stroke(Stroke::new(1.0, t.border)).corner_radius(4.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(format!("{} · {}", crate::i18n::t("Help"), crate::i18n::t(tab_label_key(tab)))).strong().color(t.text));
+        ui.add_space(2.0);
+        ui.label(RichText::new(crate::i18n::t("When do you use this? (easy words)")).strong().color(t.text));
+        ui.label(RichText::new(crate::i18n::t(help.uses)).color(t.text));
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("What the input boxes mean")).strong().color(t.text));
+        for (term, meaning) in help.inputs {
+            ui.label(RichText::new(format!("· {} — {}", crate::i18n::t(term), crate::i18n::t(meaning))).color(t.text));
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("How to read the result")).strong().color(t.text));
+        ui.label(RichText::new(crate::i18n::t(help.result)).color(t.text));
+    });
+}
+
 /// The design calculator palette, drawn from `CadApp::draw` on the right edge when open.
 pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
@@ -1247,6 +1380,16 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     if resp.clicked() {
                         close_clicked = true;
                     }
+                    // `? 도움말` toggle: closed by default so it takes only the button's own width.
+                    let rich = RichText::new(crate::i18n::t("? Help")).color(if st.help_open { Color32::WHITE } else { t.text });
+                    let btn = egui::Button::new(rich)
+                        .fill(if st.help_open { ACTIVE_BLUE } else { t.control })
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(0.0, 20.0));
+                    let help = ui.add(btn).on_hover_text(crate::i18n::t("Show or hide the plain-language guide for this tab"));
+                    if help.clicked() {
+                        st.help_open = !st.help_open;
+                    }
                 });
             });
             ui.separator();
@@ -1275,6 +1418,10 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if st.help_open {
+                        draw_help(ui, st.tab);
+                        ui.add_space(6.0);
+                    }
                     let diagram_calc = compute_state(&st);
                     draw_reference_diagram(ui, &st, &diagram_calc);
                     ui.add_space(6.0);
@@ -1331,6 +1478,15 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
+    /// `OPEN_REQUEST` and `CALC_GEN` are process-wide: the palette tests take turns so one test's
+    /// open request is never consumed by another test running in parallel (a poisoned lock from a
+    /// failing test is taken as-is so the other tests still run).
+    static PALETTE_OPEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_palette_open() -> std::sync::MutexGuard<'static, ()> {
+        PALETTE_OPEN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn calc_state_params_cover_six_tabs_and_compute() {
         let st = State::new(1, None);
@@ -1367,6 +1523,7 @@ mod tests {
     fn kscalc_palette_renders_six_tab_switching_and_starts_table_placement() {
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable as _;
+        let _palette = lock_palette_open();
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         app.session.execute("new", &json!({})).unwrap();
         OPEN_REQUEST.store(true, Ordering::Relaxed);
@@ -1606,6 +1763,7 @@ mod tests {
     /// panicking; the diagram's own ASCII labels are asserted here.
     #[test]
     fn kscalc_palette_paints_the_reference_diagram_above_the_inputs() {
+        let _palette = lock_palette_open();
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -1679,6 +1837,169 @@ mod tests {
             assert!(!texts.is_empty(), "{tab:?}: no diagram text painted at 200 px");
             for (text, rect, clip) in &texts {
                 assert!(clip.contains_rect(rect.expand(0.5)), "{tab:?}: label {text:?} {rect:?} is clipped by {clip:?}");
+            }
+        }
+    }
+
+    /// Every tab has its own plain-word guide: a one-line use, the input terms and how to read the verdict.
+    #[test]
+    fn help_guide_covers_all_six_tabs_and_differs_per_tab() {
+        let mut seen_uses = std::collections::BTreeSet::new();
+        for tab in CalcTab::ALL {
+            let help = tab_help(tab);
+            assert!(help.uses.len() > 40, "{tab:?}: short use line: {}", help.uses);
+            assert!(help.result.len() > 40, "{tab:?}: short result line: {}", help.result);
+            assert!(help.inputs.len() >= 3, "{tab:?}: only {} input terms", help.inputs.len());
+            for (term, meaning) in help.inputs {
+                assert!(!term.is_empty() && !meaning.is_empty(), "{tab:?}: empty help row");
+                assert_ne!(term, meaning, "{tab:?}: term repeats its meaning");
+            }
+            assert!(seen_uses.insert(help.uses), "{tab:?}: duplicate guide text");
+            // The source keys end up in a tab-separated catalog: no tabs or newlines, or no placeholders.
+            let keys: Vec<&str> =
+                std::iter::once(help.uses).chain(std::iter::once(help.result)).chain(help.inputs.iter().flat_map(|(a, b)| [*a, *b])).collect();
+            for s in keys {
+                assert!(!s.contains(['\t', '\n', '{', '}']), "{tab:?}: help key needs cleaning: {s:?}");
+                // The guide is Korean-first: both catalogs must carry every line, and fall back to none of them.
+                assert_ne!(crate::i18n::tr("ko", s), s, "{tab:?}: missing ko translation: {s}");
+                assert_ne!(crate::i18n::tr("zh", s), s, "{tab:?}: missing zh translation: {s}");
+            }
+        }
+        for chrome in ["? Help", "When do you use this? (easy words)", "What the input boxes mean", "How to read the result"] {
+            assert_ne!(crate::i18n::tr("ko", chrome), chrome, "missing ko translation: {chrome}");
+            assert_ne!(crate::i18n::tr("zh", chrome), chrome, "missing zh translation: {chrome}");
+        }
+        assert_eq!(seen_uses.len(), CalcTab::ALL.len());
+        // The guide starts closed so the card takes no room until `? Help` is pressed.
+        assert!(!State::new(1, None).help_open);
+    }
+
+    /// The help card paints inside the palette width with the three sections for the active tab.
+    #[test]
+    fn help_card_paints_the_three_sections_of_the_active_tab() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        crate::theme::install_fonts(&ctx, "en");
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        for tab in CalcTab::ALL {
+            let help = tab_help(tab);
+            let mut texts = Vec::new();
+            let mut pass = ctx.run_ui(input.clone(), |ui| {
+                ui.set_width(300.0);
+                draw_help(ui, tab);
+            });
+            pass.textures_delta.clear();
+            for clipped in &pass.shapes {
+                collect_painted_text(&clipped.shape, clipped.clip_rect, &mut texts);
+            }
+            let joined = texts.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>().join(" ");
+            for needle in ["When do you use this? (easy words)", "What the input boxes mean", "How to read the result"] {
+                assert!(joined.contains(needle), "{tab:?}: missing section {needle:?} in {joined}");
+            }
+            assert!(joined.contains(help.uses), "{tab:?}: use line not painted: {joined}");
+            assert!(joined.contains(help.inputs[0].0), "{tab:?}: first input term not painted: {joined}");
+            assert!(joined.contains(help.result), "{tab:?}: result line not painted: {joined}");
+            for (text, rect, clip) in &texts {
+                assert!(clip.contains_rect(rect.expand(0.5)), "{tab:?}: help text {text:?} {rect:?} is clipped by {clip:?}");
+            }
+        }
+    }
+
+    /// `? Help` in the palette header opens the card for the selected tab, follows tab switches and
+    /// closes again on a second click. Headless clicks are sent as raw pointer events at the
+    /// painted label, so the shared `OPEN_REQUEST` stays with the other palette tests.
+    #[test]
+    fn kscalc_help_button_toggles_the_guide_for_the_selected_tab() {
+        let _palette = lock_palette_open();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("new", &json!({})).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        // Keep the palette open every frame with the live CALC_GEN, even if another test opens its own palette.
+        let mut frame = |ctx: &egui::Context, app: &mut CadApp, events: Vec<egui::Event>| -> Vec<(String, egui::Rect)> {
+            let generation = CALC_GEN.load(Ordering::Relaxed);
+            let uid = drawing_uid(app);
+            let mut st = temp::<State>(ctx, STATE_KEY).unwrap_or_else(|| State::new(generation, uid));
+            st.generation = generation;
+            st.uid = uid;
+            st.open = true;
+            set_temp(ctx, STATE_KEY, st);
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| palette(app, ui));
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &out.shapes {
+                collect_painted_text(&clipped.shape, clipped.clip_rect, &mut texts);
+            }
+            texts.into_iter().map(|(t, r, _)| (t, r)).collect()
+        };
+        let click = |ctx: &egui::Context,
+                     app: &mut CadApp,
+                     frame: &mut dyn FnMut(&egui::Context, &mut CadApp, Vec<egui::Event>) -> Vec<(String, egui::Rect)>,
+                     label: &str| {
+            let texts = frame(ctx, app, vec![]);
+            let rect = texts.iter().find(|(t, _)| t == label).map_or_else(|| panic!("label {label:?} not painted"), |(_, r)| *r);
+            let pos = rect.center();
+            let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+            frame(ctx, app, vec![egui::Event::PointerMoved(pos), press]);
+            let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+            frame(ctx, app, vec![release]);
+            frame(ctx, app, vec![]);
+        };
+        frame(&ctx, &mut app, vec![]);
+        assert!(!temp::<State>(&ctx, STATE_KEY).expect("state").help_open, "guide starts closed");
+
+        click(&ctx, &mut app, &mut frame, "? Help");
+        assert!(temp::<State>(&ctx, STATE_KEY).expect("state").help_open, "`? Help` opens the guide");
+        let painted = frame(&ctx, &mut app, vec![]);
+        let joined = painted.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(joined.contains("When do you use this? (easy words)"), "the guide card is painted: {joined}");
+        assert!(joined.contains(tab_help(CalcTab::Bolt).uses), "the bolt guide is shown on the bolt tab");
+
+        // Switching tabs keeps the guide open and swaps its text.
+        let gear_tab = crate::i18n::t(tab_label_key(CalcTab::Gear)).to_string();
+        click(&ctx, &mut app, &mut frame, &gear_tab);
+        let st = temp::<State>(&ctx, STATE_KEY).expect("state");
+        assert_eq!(st.tab, CalcTab::Gear);
+        assert!(st.help_open, "guide stays open across tab switches");
+        let painted = frame(&ctx, &mut app, vec![]);
+        let joined = painted.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(joined.contains(tab_help(CalcTab::Gear).uses), "the gear guide is shown after switching tabs");
+        assert!(!joined.contains(tab_help(CalcTab::Bolt).uses), "the bolt guide is gone after switching tabs");
+
+        click(&ctx, &mut app, &mut frame, "? Help");
+        assert!(!temp::<State>(&ctx, STATE_KEY).expect("state").help_open, "a second click closes the guide");
+        let painted = frame(&ctx, &mut app, vec![]);
+        let joined = painted.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
+        assert!(!joined.contains("When do you use this? (easy words)"), "the guide card is hidden again");
+    }
+
+    /// Labels stacked in one column keep at least 21 design units (~20 px) between anchors, so a
+    /// taller Windows font (larger line height) never nudges one label onto the next.
+    #[test]
+    fn reference_diagram_label_columns_leave_room_for_taller_fonts() {
+        let mut st = State::new(1, None);
+        for tab in CalcTab::ALL {
+            st.tab = tab;
+            let dg = diagram_of(&st);
+            let labels: Vec<([f32; 2], &str)> = dg
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    DiagItem::Label { at, text, .. } => Some((*at, text.as_str())),
+                    _ => None,
+                })
+                .collect();
+            for (i, (pa, ta)) in labels.iter().enumerate() {
+                for (pb, tb) in labels.iter().skip(i + 1) {
+                    if (pa[0] - pb[0]).abs() < 2.0 && (pa[1] - pb[1]).abs() < 20.5 {
+                        panic!("{tab:?}: {ta:?} at {pa:?} and {tb:?} at {pb:?} are stacked closer than 21 units");
+                    }
+                }
             }
         }
     }

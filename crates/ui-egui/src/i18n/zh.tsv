@@ -2005,3 +2005,67 @@ menu	Util	实用工具
 	Sheet size prints each sheet on its own paper; a chosen paper fits every checked sheet to it in the sheet's own orientation	“图纸原纸张”按每张图纸原本的纸张打印；选择纸张后，所有勾选的图纸都会以各自方向适配到该纸张
 	Printer {printer} has no paper {paper}: choose another print paper or Sheet size.	打印机 {printer} 没有 {paper} 纸张：请选择其他打印纸张或“图纸原纸张”。
 	{paper} (fit)	{paper}（适合）
+# KS v5.13 Design Calculator ? Help (plain-language guide per tab)
+	? Help	? 帮助
+	Show or hide the plain-language guide for this tab	展开或收起用简单的话解释当前页面的帮助
+	When do you use this? (easy words)	什么时候用这个计算？（用简单的话说）
+	What the input boxes mean	输入框是什么意思
+	How to read the result	怎么看结果
+	A bolt is like a very stiff spring: when you tighten it, it pulls the parts together. This tab tells you how hard the bolt is pulled and whether it breaks.	螺栓像一根很硬的弹簧：拧紧后会拉住两个零件。这个页面告诉你螺栓被拉得多紧、会不会断。
+	Bolt size (M3~M36)	螺栓规格 (M3~M36)
+	M12 means the thread is 12 mm across, like a ruler.	M12 表示螺纹外径为 12 mm，就像用尺子量的一样。
+	Property class (4.8~12.9)	强度等级 (4.8~12.9)
+	How strong the bolt steel is. 8.8 stretches for good at 640 MPa, 12.9 at 1080 MPa. A bigger number is a stronger bolt.	表示螺栓材料的强度。8.8 在 640 MPa、12.9 在 1080 MPa 时开始永久变形。数字越大，螺栓越强。
+	How slippery the thread and the contact face are. About 0.20 dry, 0.12 with oil.	螺纹和接触面的滑溜程度。干燥时约 0.20，涂油时约 0.12。
+	Tightening torque T / Preload F	拧紧扭矩 T / 预紧力 F
+	T is the turning force on the wrench (N·m). F is the pulling force the bolt makes (kN). Type one of them.	T 是用扳手拧的力（N·m），F 是螺栓因此产生的拉力（kN）。输入其中一个即可。
+	Shear load V / Shear planes	剪切载荷 V / 剪切面数
+	V is a sideways push that tries to cut the bolt (kN). Planes is how many cut faces share that push; a normal joint has 1.	V 是想把螺栓横向剪断的力（kN）。剪切面数是分担这个力的剪切断面数量；普通连接为 1。
+	Green OK: the bolt has at least 1.2 times the strength it needs. Amber: it is close to the limit. Red NG: the bolt stretches or shears, so pick a bigger size or a higher class (8.8 to 10.9).	绿色 OK：螺栓的强度至少有需要的 1.2 倍。黄色注意：已经接近极限。红色 NG：螺栓会被拉长或剪断，请换大一号规格或高一级强度等级（8.8 → 10.9）。
+	A shaft is the turning rod that carries power from a motor to a machine. This tab works out how thick the shaft must be so it does not twist or bend.	轴是把电机动力传到机器的旋转杆。这个页面算出轴要多粗才不会被扭坏或弯坏。
+	Power P / Speed N	功率 P / 转速 N
+	P is how much power the shaft carries (kW). N is how fast it turns, in turns per minute (rpm).	P 是轴传递的功率（kW）。N 是每分钟转多少圈（rpm）。
+	How hard a sideways load tries to bend the shaft (N·m). Leave 0 when the shaft only turns.	横向载荷想把轴压弯的严重程度（N·m）。只承受旋转时填 0。
+	Shaft material / τa	轴材料 / 许用切应力 τa
+	The steel the shaft is made of. τa is the stress it may take (MPa); choosing the material fills it in.	制造轴用的钢材。τa 是允许承受的应力（MPa）；选材料后会自动填入。
+	The thickness you want to use (mm). Tick the box to compare it with the smallest size the shaft needs.	你打算用的轴径（mm）。勾选后会与轴所需的最小直径比较。
+	Green: your chosen d stays under the allowed stress with a 1.2 safety margin. Red: the stress τ is over τa, so use at least the minimum diameter d_min shown.	绿色：选定的直径 d 在许用应力内并有 1.2 倍安全余量。红色：应力 τ 超过了 τa，请至少用到显示的最小直径 d_min。
+	A parallel key is a small steel block put into a groove between the shaft and the wheel on it, so both turn together. This tab checks whether the key is long and thick enough for the torque.	平键是塞在轴和轴上轮毂之间键槽里的小钢块，让两者一起转动。这个页面检查键的长度和粗细够不够传递扭矩。
+	Torque T / Shaft diameter d	传递扭矩 T / 轴径 d
+	T is the turning force the shaft carries (N·m). d is the shaft thickness (mm); the key size is picked from a table by d.	T 是轴传递的扭矩（N·m），d 是轴的直径（mm）。键的规格会按 d 自动从表中选取。
+	Key size (b×h)	键规格 (b×h)
+	The width b and height h of the key in mm.	键的宽度 b 和高度 h（mm）。
+	How far the key runs along the shaft (mm). It has to reach the calculated minimum L_min.	键沿轴向的长度（mm）。至少要达到算出的最小长度 L_min。
+	Allowable stresses τa, σa	许用应力 τa、σa
+	τa is how much cutting the key may take and σa how much squeezing (MPa). Press a material button or type your own.	τa 是键不被剪断能承受的力，σa 是被侧面挤压能承受的力（MPa）。可按下材料按钮或自己输入。
+	Three green lines mean the key passes cutting, squeezing and length. If one is red, make the key longer L first; if it still fails, use the next larger key section for d.	三行都是绿色，说明剪切、挤压和长度全部通过。若有一行是红色，先把键长 L 加长；仍不够就换到 d 对应的下一档更大的键规格。
+	A ball bearing lets a shaft spin inside a ring of steel balls. This tab predicts how many hours it can turn before 1 bearing in 10 starts to fail (that is L10h).	滚珠轴承让轴在一圈钢球里顺滑旋转。这个页面预测 10 个轴承中有 1 个开始损坏前能转多少小时（即 L10h）。
+	Bearing designation (6000~6310)	轴承型号 (6000~6310)
+	The number written on the bearing, such as 6204.	轴承上印的型号，例如 6204。
+	Basic dynamic rating C / static rating C0	基本额定动载荷 C / 静载荷 C0
+	How much load the bearing can carry while turning (C) and while standing still (C0), in kN. Choosing the number fills them from the table.	轴承转动时（C）和静止时（C0）能承受的载荷（kN）。选型号后会自动从表中填入。
+	Radial load Fr / Axial load Fa	径向载荷 Fr / 轴向载荷 Fa
+	Fr pushes the bearing from the side, Fa pushes along the shaft (kN).	Fr 是从侧面推轴承的力，Fa 是沿轴向推的力（kN）。
+	An extra number for bumps and shaking: about 1.0 for quiet running, 1.2 to 1.5 for normal machines.	考虑冲击和振动的附加倍数：平稳场合约 1.0，普通机械 1.2~1.5。
+	Speed N / Target life	转速 N / 目标寿命
+	N is how fast the shaft turns (rpm). Target life is the hours you want the bearing to last.	N 是轴的转速（rpm）。目标寿命是你希望轴承能用的小时数。
+	Green: L10h is longer than your target life. Amber: it reaches 80% to 100% of the target. Red: it is shorter, so pick a bearing with a bigger C, lighten the load or turn slower.	绿色：寿命 L10h 达到或超过目标时间。黄色：只有目标的 80% 到 100%。红色：更短，请选 C 更大的轴承，或减轻载荷、降低转速。
+	Two gears that touch pass turning force from one shaft to the next. The small one is the pinion (z1) and the big one is the gear (z2). This tab works out their sizes and checks whether the teeth break.	两个齿轮咬合在一起，把一根轴的转动传给另一根。小的是小齿轮（z1），大的是齿轮（z2）。这个页面算出它们的大小，并检查齿会不会断。
+	The size of one tooth. A gear with z teeth has a pitch circle of m × z mm. 2 is a common module.	一个轮齿的大小。有 z 个齿时，分度圆（轮齿咬合的圆）直径为 m × z mm。常用模数 2。
+	Pinion teeth z1 / Gear teeth z2	齿数 z1 / z2
+	How many teeth each gear has. z2 ÷ z1 is the gear ratio: how much slower and stronger the second shaft turns.	两个齿轮各有多少齿。z2 ÷ z1 是传动比，表示第二根轴转得慢多少、力量大多少。
+	How the tooth face leans. Standard gears use 20 degrees.	齿面的倾斜角度。标准齿轮用 20 度。
+	Face width b / Torque T1	齿宽 b / 传递扭矩 T1
+	b is how wide the gear is (mm). T1 is the torque the pinion carries (N·m). Tick the box to check tooth strength.	b 是齿轮的宽度（mm）。T1 是小齿轮承受的扭矩（N·m）。勾选后会检查轮齿强度。
+	Gear material / σa	齿轮材料 / 许用弯曲应力 σa
+	The gear steel and the bending stress its teeth may take (MPa).	制造齿轮的钢材及轮齿允许承受的弯曲应力（MPa）。
+	Green: the teeth are 1.2 times stronger than the load needs. Red: the tooth stress σ is over the allowed σa, so make the gear wider (bigger b), use a larger module m or a stronger steel.	绿色：轮齿的强度是所受载荷的 1.2 倍以上。红色：弯曲应力 σ 超过许用值 σa，请加大齿宽 b、用更大的模数 m 或更强的材料。
+	A V-belt is the rubber belt that carries power from a small pulley on the motor to a big pulley on the machine, like a bicycle chain. This tab works out the belt length and the distance between the pulleys.	V 带是从电机小带轮连到机器大带轮、传递动力的橡胶带，作用像自行车链条。这个页面算出带长和两带轮之间的距离。
+	Belt section (M/A/B/C)	V 带截面 (M/A/B/C)
+	The thickness class of the belt: M is the smallest, then A, B and C. The class sets the smallest pulley you may use.	带的截面等级：M 最小，其次 A、B、C。选定后会确定可用的最小带轮直径。
+	Pulley 1 / 2 pitch diameter D1 / D2	带轮 1 / 2 节圆直径 D1 / D2
+	The diameter of the small driving pulley (D1) and the big driven pulley (D2), in mm.	主动小带轮（D1）和从动大带轮（D2）的直径（mm）。
+	Center distance C / Belt length L	中心距 C / 带长 L
+	The gap between the two pulley centers (C), or the length of the belt you have (L). Type one of them.	两带轮中心之间的距离（C），或你手上皮带的长（L）。输入其中一个即可。
+	How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it.	主动带轮的转速（rpm）。由此得出带速 v 和带轮 2 的转速。
+	Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.	绿色：皮带包住小带轮 120 度以上，且带速不超过 25 m/s。黄色：包角偏小、速度偏高或带轮偏小，请拉大中心距或降低转速。红色：皮带会打滑或带速超过 30 m/s。

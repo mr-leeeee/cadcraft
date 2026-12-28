@@ -11,6 +11,8 @@
 //! - 베어링: 깊은 홈 볼 베어링 `P = Fr` (Fa/Fr ≤ e) 또는 `0.56·Fr + Y·Fa`, 설계하중 `Pd = fd·P`,
 //!   `L10 = (C/Pd)³` (백만 회전), `L10h = 10⁶/(60·N)·L10` (h). e·Y 는 Fa/C0 표(NSK/ISO 281) 보간.
 //! - 평기어: `d = m·z`, `da = m(z+2)`, `df = m(z−2.5)`, `a = m(z1+z2)/2`, `i = z2/z1`,
+//!   모듈 계열은 KS B ISO 54(제1계열 1~50 18종 + 소형 관용 0.5·0.8), 표준 기준 래크는 KS B ISO 53
+//!   (압력각 20°, 이끝 1m, 이뿌리 1.25m, 틈새 0.25m),
 //!   Lewis 굽힘 `σ = Ft/(b·m·Y)`, `Y = 0.484 − 2.87/z` (20° 표준 치형 근사).
 //! - V벨트: `L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C)`, `C = (b + √(b²−2(D2−D1)²))/4` (b = L − π(D1+D2)/2),
 //!   `θ1 = 180° − 2·asin((D2−D1)/(2C))`, `v = π·D1·N1/60000` (m/s), `i = D2/D1`.
@@ -42,7 +44,7 @@ pub enum CalcTab {
     Key,
     /// 베어링 수명 (L10/L10h).
     Bearing,
-    /// 평기어 (KS B 1403 / 표준 모듈).
+    /// 평기어 (KS B ISO 54 모듈 · KS B ISO 53 표준 기준 래크).
     Gear,
     /// V벨트 (M/A/B/C).
     Vbelt,
@@ -200,7 +202,8 @@ pub fn key_material(key: &str) -> Option<&'static KeyMaterial> {
     KEY_MATERIALS.iter().find(|m| m.key.eq_ignore_ascii_case(alias) || m.label.to_ascii_lowercase().starts_with(&k))
 }
 
-/// Standard gear modules (KS B 0204 series 1, then larger sizes).
+/// Standard gear modules (KS B ISO 54 series 1: 1~50 mm, 18 sizes; 0.5 and 0.8 are common
+/// additions for small gears, outside that series).
 pub const GEAR_MODULES: [f64; 20] = [0.5, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 32.0, 40.0, 50.0];
 
 /// Gear material allowable bending stress presets (MPa): key, label, σa.
@@ -1017,7 +1020,8 @@ fn compute_shaft(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Shaft,
         ResultDraft {
             title,
-            subtitle: "KS B 0001 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))",
+            // KS B 0001 is the machine-drawing standard, not a shaft formula, so the subtitle names no KS number.
+            subtitle: "일반 기계설계 공식 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))",
             inputs,
             results,
             checks,
@@ -1464,7 +1468,9 @@ fn compute_gear(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Gear,
         ResultDraft {
             title,
-            subtitle: "KS B 1403 / KS B 0204 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis σ = Ft/(b·m·Y)",
+            // KS B 1403 is withdrawn (old V-belt standard) and KS B 0204 is metric fine thread; the
+            // current gear standards are KS B ISO 54 (modules) and KS B ISO 53 (basic rack profile).
+            subtitle: "KS B ISO 54 / KS B ISO 53 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis 20° 근사 σ = Ft/(b·m·Y)",
             inputs,
             results,
             checks,
@@ -2060,6 +2066,23 @@ mod tests {
     }
 
     #[test]
+    fn subtitles_name_the_current_standards() {
+        // 평기어는 KS B ISO 54(모듈)·KS B ISO 53(기준 래크) — 폐지된 KS B 1403, 미터 가는나사 KS B 0204 가 아니다.
+        let gear = compute_calc(&parse_calc_params(&json!({ "tab": "gear", "m": 2, "z1": 20, "z2": 40 })).unwrap()).unwrap();
+        assert!(gear.subtitle.contains("KS B ISO 54 / KS B ISO 53"), "{}", gear.subtitle);
+        assert!(gear.subtitle.contains("Lewis 20°"), "{}", gear.subtitle);
+        assert!(!gear.subtitle.contains("KS B 1403") && !gear.subtitle.contains("KS B 0204"), "{}", gear.subtitle);
+        // 축 설계는 KS B 0001(기계 제도)을 달지 않는다.
+        let shaft = compute_calc(&parse_calc_params(&json!({ "tab": "shaft", "P": 5.5, "N": 1450 })).unwrap()).unwrap();
+        assert!(shaft.subtitle.starts_with("일반 기계설계 공식"), "{}", shaft.subtitle);
+        assert!(!shaft.subtitle.contains("KS B 0001"), "{}", shaft.subtitle);
+        // 모듈 목록: KS B ISO 54 제1계열 1~50 18종 + 소형 관용 0.5·0.8.
+        assert_eq!(GEAR_MODULES.len(), 20);
+        assert_eq!(&GEAR_MODULES[..2], &[0.5, 0.8]);
+        assert_eq!(GEAR_MODULES.iter().filter(|m| (1.0..=50.0).contains(*m)).count(), 18);
+    }
+
+    #[test]
     fn vbelt_hand_calculation() {
         // A, D1=100, D2=200, C=300 -> L = 600 + 471.24 + 10000/1200 = 1079.57 mm; θ1 = 180 − 2 asin(100/600) = 160.8°.
         let inp = parse_calc_params(&json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "C": 300, "N1": 1450 })).unwrap();
@@ -2105,6 +2128,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cognitive_complexity)] // one long table-layout assertion sequence reads better together
     fn summary_table_drawing_is_clean_and_right_aligned() {
         let r = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "8.8", "T": 50 })).unwrap()).unwrap();
         let d = calc_table_drawing(&r, 3.0).unwrap();
@@ -2196,9 +2220,9 @@ mod tests {
             }
         }
         assert!(right_texts.iter().any(|t| t.ends_with("kN") || t.ends_with("MPa") || t.ends_with("N·m")), "{right_texts:?}");
-        assert!(right_texts.iter().any(|t| *t == "값"), "the value column header is right-aligned too");
+        assert!(right_texts.contains(&"값"), "the value column header is right-aligned too");
         assert!(left_texts.iter().any(|t| t.contains("볼트 체결력 계산")), "title stays left-aligned: {left_texts:?}");
-        assert!(left_texts.iter().any(|t| *t == "판정"), "row labels stay left-aligned");
+        assert!(left_texts.contains(&"판정"), "row labels stay left-aligned");
     }
 
     #[test]
