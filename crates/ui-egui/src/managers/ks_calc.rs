@@ -3,6 +3,7 @@
 //! this file holds the palette state, input widgets, the result/verdict box and the
 //! "Insert Summary to Drawing" placement (a formatted 2-column table on the KSP layers).
 
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_8, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
@@ -413,12 +414,12 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
                 .iter()
                 .find(|m| m.key.eq_ignore_ascii_case(&st.shaft_material))
                 .map_or(st.shaft_material.clone(), |m| format!("{}|{}", m.key, m.label));
-            if let Some(pick) = combo_row(ui, "ksc_shaft_mat", crate::i18n::t("Shaft material"), &disp, &mats) {
-                if let Some((key, _)) = pick.split_once('|') {
-                    st.shaft_material = key.to_string();
-                    if let Some(m) = SHAFT_MATERIALS.iter().find(|m| m.key == key) {
-                        st.shaft_tau = m.tau_a;
-                    }
+            if let Some(pick) = combo_row(ui, "ksc_shaft_mat", crate::i18n::t("Shaft material"), &disp, &mats)
+                && let Some((key, _)) = pick.split_once('|')
+            {
+                st.shaft_material = key.to_string();
+                if let Some(m) = SHAFT_MATERIALS.iter().find(|m| m.key == key) {
+                    st.shaft_tau = m.tau_a;
                 }
             }
             num_row(ui, crate::i18n::t("Allowable shear stress τa"), &mut st.shaft_tau, 1.0..=1000.0, 1.0, " MPa", 1);
@@ -500,12 +501,12 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             }
             let mats: Vec<String> = GEAR_MATERIALS.iter().map(|(k, l, _)| format!("{k}|{l}")).collect();
             let disp = mats.iter().find(|s| s.starts_with(&format!("{}|", st.gear_material))).cloned().unwrap_or_else(|| st.gear_material.clone());
-            if let Some(pick) = combo_row(ui, "ksc_gear_mat", crate::i18n::t("Gear material"), &disp, &mats) {
-                if let Some((key, _)) = pick.split_once('|') {
-                    st.gear_material = key.to_string();
-                    if let Some((_, _, sa)) = GEAR_MATERIALS.iter().find(|(k, _, _)| *k == key) {
-                        st.gear_sigma = *sa;
-                    }
+            if let Some(pick) = combo_row(ui, "ksc_gear_mat", crate::i18n::t("Gear material"), &disp, &mats)
+                && let Some((key, _)) = pick.split_once('|')
+            {
+                st.gear_material = key.to_string();
+                if let Some((_, _, sa)) = GEAR_MATERIALS.iter().find(|(k, _, _)| *k == key) {
+                    st.gear_sigma = *sa;
                 }
             }
             num_row(ui, crate::i18n::t("Allowable bending stress σa"), &mut st.gear_sigma, 1.0..=1000.0, 1.0, " MPa", 0);
@@ -542,6 +543,597 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             num_row(ui, crate::i18n::t("Pulley 1 speed N1"), &mut st.vb_n1, 1.0..=100000.0, 50.0, " rpm", 0);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reference diagram — vector schematics painted straight onto the palette with `egui::Painter`
+// (no image files). Every dimension label carries the live input and, when the inputs compute,
+// the calculated value; colours come from `ui.visuals()` so the dark and light themes both work.
+// ---------------------------------------------------------------------------------------------
+
+/// Design-space size of a diagram; the painter fits this box uniformly into the palette width.
+const DIAG_W: f32 = 300.0;
+const DIAG_H: f32 = 132.0;
+/// Label size in screen pixels — constant, so text stays readable when the box scales down.
+const DIAG_LABEL_PX: f32 = 11.0;
+/// Screen-pixel nudges tried in order when a label would sit on one already placed.
+const DIAG_NUDGES: [(f32, f32); 9] =
+    [(0.0, 0.0), (0.0, -11.0), (0.0, 11.0), (14.0, 0.0), (-14.0, 0.0), (0.0, -22.0), (0.0, 22.0), (16.0, -11.0), (-16.0, 11.0)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiagStroke {
+    /// Visible part outline.
+    Outline,
+    /// Lighter construction line (thread, tip circle, hub surface).
+    Thin,
+    /// Dashed centre line.
+    Center,
+    /// Dimension line with arrowheads.
+    Dim,
+    /// Load / torque arrow.
+    Load,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum DiagItem {
+    Path {
+        pts: Vec<[f32; 2]>,
+        closed: bool,
+        kind: DiagStroke,
+    },
+    /// Straight arrow from `from` to `to`, head at `to`.
+    Arrow {
+        from: [f32; 2],
+        to: [f32; 2],
+        kind: DiagStroke,
+    },
+    /// Standalone arrowhead: tip at `tip`, pointing along `tip − from`.
+    Head {
+        from: [f32; 2],
+        tip: [f32; 2],
+        kind: DiagStroke,
+    },
+    Label {
+        at: [f32; 2],
+        align: egui::Align2,
+        text: String,
+        value: bool,
+    },
+}
+
+fn finite2(p: [f32; 2]) -> bool {
+    p[0].is_finite() && p[1].is_finite()
+}
+
+/// One reference schematic in the [`DIAG_W`] × [`DIAG_H`] design space (y down).
+#[derive(Clone, Debug, Default)]
+struct Diagram {
+    items: Vec<DiagItem>,
+}
+
+impl Diagram {
+    fn path(&mut self, pts: Vec<[f32; 2]>, closed: bool, kind: DiagStroke) {
+        if pts.len() >= 2 && pts.iter().all(|p| finite2(*p)) {
+            self.items.push(DiagItem::Path { pts, closed, kind });
+        }
+    }
+
+    fn line(&mut self, a: [f32; 2], b: [f32; 2], kind: DiagStroke) {
+        self.path(vec![a, b], false, kind);
+    }
+
+    fn circle(&mut self, c: [f32; 2], r: f32, kind: DiagStroke) {
+        if r.is_finite() && r > 0.05 {
+            let steps = 40;
+            let pts = (0..steps)
+                .map(|i| -> [f32; 2] {
+                    let t = TAU * i as f32 / steps as f32;
+                    [c[0] + r * t.cos(), c[1] + r * t.sin()]
+                })
+                .collect();
+            self.path(pts, true, kind);
+        }
+    }
+
+    fn arc(&mut self, c: [f32; 2], r: f32, a0: f32, a1: f32, kind: DiagStroke) {
+        self.ellipse_arc(c, r, r, a0, a1, kind);
+    }
+
+    fn ellipse_arc(&mut self, c: [f32; 2], rx: f32, ry: f32, a0: f32, a1: f32, kind: DiagStroke) {
+        if !(rx.is_finite() && ry.is_finite() && rx > 0.05 && ry > 0.05 && a0.is_finite() && a1.is_finite()) {
+            return;
+        }
+        let steps = (((a1 - a0).abs() * rx.max(ry) * 0.22).ceil() as usize).clamp(6, 48);
+        let pts = (0..=steps)
+            .map(|i| -> [f32; 2] {
+                let t = a0 + (a1 - a0) * i as f32 / steps as f32;
+                [c[0] + rx * t.cos(), c[1] + ry * t.sin()]
+            })
+            .collect();
+        self.path(pts, false, kind);
+    }
+
+    fn arrow(&mut self, from: [f32; 2], to: [f32; 2], kind: DiagStroke) {
+        if finite2(from) && finite2(to) {
+            self.items.push(DiagItem::Arrow { from, to, kind });
+        }
+    }
+
+    fn head(&mut self, from: [f32; 2], tip: [f32; 2], kind: DiagStroke) {
+        if finite2(from) && finite2(tip) {
+            self.items.push(DiagItem::Head { from, tip, kind });
+        }
+    }
+
+    fn label(&mut self, at: [f32; 2], align: egui::Align2, text: impl Into<String>, value: bool) {
+        if finite2(at) {
+            self.items.push(DiagItem::Label { at, align, text: text.into(), value });
+        }
+    }
+
+    /// Horizontal dimension between `x0` and `x1` on the line `y`; the label sits `label_dy` below
+    /// the line (positive, top-aligned) or above it (negative, bottom-aligned).
+    fn dim_h(&mut self, x0: f32, x1: f32, y: f32, text: &str, label_dy: f32) {
+        let mid = (x0 + x1) * 0.5;
+        self.arrow([mid, y], [x0, y], DiagStroke::Dim);
+        self.arrow([mid, y], [x1, y], DiagStroke::Dim);
+        let align = if label_dy < 0.0 { egui::Align2::CENTER_BOTTOM } else { egui::Align2::CENTER_TOP };
+        self.label([mid, y + label_dy], align, text, true);
+    }
+
+    /// Vertical dimension between `y0` and `y1` on the line `x`, with its label at `label_at`.
+    fn dim_v(&mut self, y0: f32, y1: f32, x: f32, text: &str, label_at: [f32; 2], align: egui::Align2) {
+        let mid = (y0 + y1) * 0.5;
+        self.arrow([x, mid], [x, y0], DiagStroke::Dim);
+        self.arrow([x, mid], [x, y1], DiagStroke::Dim);
+        self.label(label_at, align, text, true);
+    }
+
+    /// Every label text in drawing order.
+    #[cfg(test)]
+    fn texts(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|it| match it {
+                DiagItem::Label { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+/// A finite computed value by key, if the inputs computed.
+fn cv(computed: &Result<CalcResult, String>, key: &str) -> Option<f64> {
+    computed.as_ref().ok().and_then(|r| r.values.get(key)).and_then(Value::as_f64).filter(|v| v.is_finite())
+}
+
+/// A computed string value by key, if the inputs computed.
+fn cs<'a>(computed: &'a Result<CalcResult, String>, key: &str) -> Option<&'a str> {
+    computed.as_ref().ok().and_then(|r| r.values.get(key)).and_then(Value::as_str)
+}
+
+/// Number for a diagram label: trailing zeros trimmed, `—` for non-finite.
+fn fnum(v: f64, dec: usize) -> String {
+    if !v.is_finite() {
+        return "—".into();
+    }
+    let s = format!("{v:.dec$}");
+    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+}
+
+/// A finite number clamped to `[lo, hi]` for drawing geometry.
+fn diag_clamp(v: f64, lo: f64, hi: f64) -> f32 {
+    let v = if v.is_finite() { v } else { lo };
+    v.clamp(lo, hi) as f32
+}
+
+/// The reference schematic of the active tab with every live dimension label.
+fn reference_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    match st.tab {
+        CalcTab::Bolt => bolt_diagram(st, computed),
+        CalcTab::Shaft => shaft_diagram(st, computed),
+        CalcTab::Key => key_diagram(st, computed),
+        CalcTab::Bearing => bearing_diagram(st, computed),
+        CalcTab::Gear => gear_diagram(st, computed),
+        CalcTab::Vbelt => vbelt_diagram(st, computed),
+    }
+}
+
+/// 1 · Bolt — side view of the head and threaded shank with the axial preload arrows.
+fn bolt_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let raw = st.bolt_size.trim();
+    let size = if raw.to_ascii_uppercase().starts_with('M') { raw.to_ascii_uppercase() } else { format!("M{raw}") };
+    let dia = cv(computed, "d").unwrap_or_else(|| size.trim_start_matches('M').parse::<f64>().unwrap_or(0.0));
+    let axis = 66.0_f32;
+
+    // Hex head (side view, chamfered corners) and the shank; the right half carries the thread.
+    dg.path(
+        vec![[20.0, 47.0], [25.0, 42.0], [45.0, 42.0], [50.0, 47.0], [50.0, 85.0], [45.0, 90.0], [25.0, 90.0], [20.0, 85.0]],
+        true,
+        DiagStroke::Outline,
+    );
+    dg.path(vec![[50.0, 53.0], [196.0, 53.0], [196.0, 79.0], [50.0, 79.0]], true, DiagStroke::Outline);
+    dg.line([124.0, 58.0], [196.0, 58.0], DiagStroke::Thin);
+    dg.line([124.0, 74.0], [196.0, 74.0], DiagStroke::Thin);
+    for i in 0..7 {
+        let x = 124.0 + i as f32 * 10.5;
+        dg.line([x, 53.0], [(x + 8.0).min(196.0), 79.0], DiagStroke::Thin);
+    }
+    dg.line([10.0, axis], [216.0, axis], DiagStroke::Center);
+    // Preload F pulls the head and the threaded end apart along the bolt axis.
+    dg.arrow([20.0, axis], [4.0, axis], DiagStroke::Load);
+    dg.arrow([196.0, axis], [214.0, axis], DiagStroke::Load);
+    // Nominal diameter d at the threaded end.
+    dg.line([198.0, 53.0], [236.0, 53.0], DiagStroke::Dim);
+    dg.line([198.0, 79.0], [236.0, 79.0], DiagStroke::Dim);
+    dg.dim_v(53.0, 79.0, 232.0, &format!("d = {} mm", fnum(dia, 1)), [232.0, 47.0], egui::Align2::CENTER_BOTTOM);
+
+    if let Some(f) = cv(computed, "preloadKN").or_else(|| (!st.bolt_use_torque).then_some(st.bolt_f)) {
+        dg.label([6.0, 14.0], egui::Align2::LEFT_CENTER, format!("F = {} kN", fnum(f, 2)), true);
+    }
+    if let Some(t) = cv(computed, "torqueNm").or_else(|| st.bolt_use_torque.then_some(st.bolt_t)) {
+        dg.label([150.0, 112.0], egui::Align2::CENTER_CENTER, format!("T = {} N·m", fnum(t, 2)), true);
+    }
+    if st.bolt_v > 0.0 {
+        dg.label([150.0, 14.0], egui::Align2::CENTER_CENTER, format!("V = {} kN", fnum(st.bolt_v, 2)), true);
+    }
+    dg.label([294.0, 14.0], egui::Align2::RIGHT_CENTER, format!("{size} · {}", st.bolt_grade), false);
+    dg.label([6.0, 112.0], egui::Align2::LEFT_CENTER, format!("K = {}", fnum(st.bolt_k, 3)), true);
+    dg
+}
+
+/// 2 · Shaft — stepped cylinder with the torque arrow, bending arrows and the diameter dimension.
+fn shaft_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let cy = 72.0_f32;
+    dg.path(
+        vec![[28.0, 62.0], [62.0, 62.0], [62.0, 54.0], [238.0, 54.0], [238.0, 90.0], [62.0, 90.0], [62.0, 82.0], [28.0, 82.0]],
+        true,
+        DiagStroke::Outline,
+    );
+    dg.line([14.0, cy], [286.0, cy], DiagStroke::Center);
+    // Torque T: circular arrow wrapped around the shaft end.
+    let t0 = 100.0_f32.to_radians();
+    let t1 = 250.0_f32.to_radians();
+    let tor = |t: f32| [46.0 + 8.0 * t.cos(), cy + 24.0 * t.sin()];
+    dg.ellipse_arc([46.0, cy], 8.0, 24.0, t0, t1, DiagStroke::Load);
+    dg.head(tor(t1 - 0.3), tor(t1), DiagStroke::Load);
+    // Bending moment M: two transverse loads on the top of the shaft.
+    dg.arrow([118.0, 22.0], [118.0, 50.0], DiagStroke::Load);
+    dg.arrow([182.0, 22.0], [182.0, 50.0], DiagStroke::Load);
+    // Shaft diameter d on the right.
+    dg.line([240.0, 54.0], [258.0, 54.0], DiagStroke::Dim);
+    dg.line([240.0, 90.0], [258.0, 90.0], DiagStroke::Dim);
+
+    let t_nm = cv(computed, "torqueNm").unwrap_or_else(|| if st.shaft_n > 0.0 { 9550.0 * st.shaft_p / st.shaft_n } else { f64::NAN });
+    let m_nm = cv(computed, "bendingNm").unwrap_or(st.shaft_m);
+    let d_min = cv(computed, "dMinMm");
+    let d_sel = cv(computed, "dMm").or_else(|| st.shaft_use_d.then_some(st.shaft_d));
+    let d_text = match (d_sel, d_min) {
+        (Some(d), _) => format!("d = {} mm", fnum(d, 1)),
+        (None, Some(dm)) => format!("d = {} mm (min)", fnum(dm, 2)),
+        _ => "d = — mm".to_string(),
+    };
+    dg.dim_v(54.0, 90.0, 256.0, &d_text, [256.0, 48.0], egui::Align2::CENTER_BOTTOM);
+    dg.label([6.0, 14.0], egui::Align2::LEFT_CENTER, format!("T = {} N·m", fnum(t_nm, 1)), true);
+    dg.label([150.0, 14.0], egui::Align2::CENTER_CENTER, format!("M = {} N·m", fnum(m_nm, 1)), true);
+    dg.label([294.0, 10.0], egui::Align2::RIGHT_CENTER, format!("P = {} kW", fnum(st.shaft_p, 2)), true);
+    dg.label([294.0, 24.0], egui::Align2::RIGHT_CENTER, format!("N = {} rpm", fnum(st.shaft_n, 0)), true);
+    if let Some(dm) = d_min {
+        dg.label([6.0, 112.0], egui::Align2::LEFT_CENTER, format!("d_min = {} mm", fnum(dm, 2)), false);
+    }
+    dg
+}
+
+/// 3 · Parallel key — shaft cross-section with the keyway and the key, plus the key side view.
+fn key_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let size = cs(computed, "keySize").map_or_else(|| st.key_size.clone(), str::to_string);
+    let mut parts = size.split(['×', 'x', 'X', '*']);
+    let b_in = parts.next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+    let h_in = parts.next().and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+    let b = cv(computed, "b").unwrap_or(b_in);
+    let h = cv(computed, "h").unwrap_or(h_in);
+    let length = cv(computed, "length").unwrap_or(st.key_l);
+
+    // Shaft cross-section: a circle with the keyway slot at the top.
+    let c = [62.0_f32, 66.0_f32];
+    let r = 36.0_f32;
+    let hw = (diag_clamp(b, 2.0, 30.0) / 12.0 * 10.0).clamp(5.0, 13.0);
+    let depth = (diag_clamp(h, 2.0, 30.0) / 8.0 * 13.0).clamp(8.0, 18.0);
+    let half_ang = (hw / r).clamp(0.05, 0.9).asin();
+    let top_y = c[1] - (r * r - hw * hw).max(1.0).sqrt();
+    let slot_y = top_y + depth;
+    let t_left = -FRAC_PI_2 - half_ang;
+    let t_right = -FRAC_PI_2 + half_ang;
+    let steps = 32;
+    let mut outline: Vec<[f32; 2]> = (0..=steps)
+        .map(|i| {
+            let t = t_left + (t_right - TAU - t_left) * i as f32 / steps as f32;
+            [c[0] + r * t.cos(), c[1] + r * t.sin()]
+        })
+        .collect();
+    outline.push([c[0] + hw, slot_y]);
+    outline.push([c[0] - hw, slot_y]);
+    dg.path(outline, true, DiagStroke::Outline);
+    // The key sits in the keyway and projects above the shaft surface.
+    let key_top = top_y - 12.0;
+    dg.path(vec![[c[0] - hw, key_top], [c[0] + hw, key_top], [c[0] + hw, slot_y], [c[0] - hw, slot_y]], true, DiagStroke::Outline);
+    dg.line([c[0], 10.0], [c[0], 106.0], DiagStroke::Center);
+    dg.line([12.0, c[1]], [104.0, c[1]], DiagStroke::Center);
+    // Diameter dimension across the section at 45°.
+    let k = r * FRAC_1_SQRT_2;
+    dg.arrow([c[0], c[1]], [c[0] - k, c[1] + k], DiagStroke::Dim);
+    dg.arrow([c[0], c[1]], [c[0] + k, c[1] - k], DiagStroke::Dim);
+    dg.label([c[0], 16.0], egui::Align2::CENTER_BOTTOM, format!("b×h = {}×{}", fnum(b, 1), fnum(h, 1)), true);
+    dg.label([c[0], 110.0], egui::Align2::CENTER_TOP, format!("d = {} mm", fnum(st.key_d, 1)), true);
+
+    // Key side view between the shaft (top) and hub (bottom) surfaces.
+    dg.line([112.0, 44.0], [278.0, 44.0], DiagStroke::Thin);
+    dg.line([112.0, 84.0], [278.0, 84.0], DiagStroke::Thin);
+    dg.path(vec![[120.0, 54.0], [270.0, 54.0], [270.0, 74.0], [120.0, 74.0]], true, DiagStroke::Outline);
+    dg.line([106.0, 64.0], [284.0, 64.0], DiagStroke::Center);
+    dg.line([120.0, 74.0], [120.0, 104.0], DiagStroke::Dim);
+    dg.line([270.0, 74.0], [270.0, 104.0], DiagStroke::Dim);
+    dg.dim_h(120.0, 270.0, 100.0, &format!("L = {} mm", fnum(length, 1)), 3.0);
+    dg.label([294.0, 14.0], egui::Align2::RIGHT_CENTER, format!("T = {} N·m", fnum(st.key_t, 1)), true);
+    dg
+}
+
+/// 4 · Bearing — section rings with the balls, radial/axial load arrows and the rating data.
+fn bearing_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let c = [62.0_f32, 68.0_f32];
+    dg.line([c[0], 16.0], [c[0], 120.0], DiagStroke::Center);
+    dg.line([10.0, c[1]], [114.0, c[1]], DiagStroke::Center);
+    dg.circle(c, 44.0, DiagStroke::Outline);
+    dg.circle(c, 38.0, DiagStroke::Thin);
+    dg.circle(c, 27.0, DiagStroke::Thin);
+    dg.circle(c, 15.0, DiagStroke::Outline);
+    for i in 0..8 {
+        let t = TAU * i as f32 / 8.0 + FRAC_PI_8;
+        dg.circle([c[0] + 32.5 * t.cos(), c[1] + 32.5 * t.sin()], 5.2, DiagStroke::Outline);
+    }
+    dg.arrow([c[0], 6.0], [c[0], 22.0], DiagStroke::Load);
+    dg.arrow([4.0, c[1]], [18.0, c[1]], DiagStroke::Load);
+    dg.label([c[0] + 6.0, 11.0], egui::Align2::LEFT_CENTER, "Fr", false);
+    dg.label([5.0, c[1] - 12.0], egui::Align2::LEFT_CENTER, "Fa", false);
+
+    let name = st.bearing.trim().to_ascii_uppercase();
+    let c_dyn = cv(computed, "C").unwrap_or(st.bearing_c);
+    let c0 = cv(computed, "C0").unwrap_or(st.bearing_c0);
+    let fr = cv(computed, "Fr").unwrap_or(st.bearing_fr);
+    let fa = cv(computed, "Fa").unwrap_or(st.bearing_fa);
+    let x = 126.0;
+    dg.label([x, 10.0], egui::Align2::LEFT_CENTER, name, true);
+    dg.label([x, 28.0], egui::Align2::LEFT_CENTER, format!("C = {} kN", fnum(c_dyn, 2)), true);
+    dg.label([x, 44.0], egui::Align2::LEFT_CENTER, format!("C0 = {} kN", fnum(c0, 2)), true);
+    dg.label([x, 64.0], egui::Align2::LEFT_CENTER, format!("Fr = {} kN", fnum(fr, 2)), true);
+    dg.label([x, 80.0], egui::Align2::LEFT_CENTER, format!("Fa = {} kN", fnum(fa, 2)), true);
+    if let Some(l) = cv(computed, "L10h") {
+        dg.label([x, 100.0], egui::Align2::LEFT_CENTER, format!("L10h = {} h", fnum(l, 0)), true);
+    }
+    dg
+}
+
+/// 5 · Spur gear — two meshing pitch circles with the tooth counts, diameters and centre distance.
+fn gear_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let m = cv(computed, "m").unwrap_or(st.gear_m);
+    let z1 = cv(computed, "z1").map(|v| v.round()).unwrap_or(f64::from(st.gear_z1));
+    let z2 = cv(computed, "z2").map(|v| v.round()).unwrap_or(f64::from(st.gear_z2));
+    let (z1c, z2c) = (z1.clamp(2.0, 400.0), z2.clamp(2.0, 400.0));
+    let total = z1c + z2c;
+    let mut r1 = (72.0 * z1c / total).clamp(9.0, 54.0);
+    let mut r2 = (72.0 * z2c / total).clamp(9.0, 58.0);
+    if r1 + r2 > 72.0 {
+        let k = 72.0 / (r1 + r2);
+        r1 *= k;
+        r2 *= k;
+    }
+    let (r1, r2) = (r1 as f32, r2 as f32);
+    let cy = 62.0_f32;
+    let cx1 = 16.0 + r1;
+    let cx2 = cx1 + r1 + r2;
+    let m_vis = (r1 / z1c as f32).min(r2 / z2c as f32).clamp(0.6, 2.5);
+    dg.circle([cx1, cy], r1, DiagStroke::Outline);
+    dg.circle([cx2, cy], r2, DiagStroke::Outline);
+    dg.circle([cx1, cy], r1 + m_vis, DiagStroke::Thin);
+    dg.circle([cx2, cy], r2 + m_vis, DiagStroke::Thin);
+    dg.line([cx1 - r1 - 5.0, cy], [cx2 + r2 + 5.0, cy], DiagStroke::Center);
+    dg.line([cx1, cy - r1 - m_vis - 4.0], [cx1, 128.0], DiagStroke::Center);
+    dg.line([cx2, cy - r2 - m_vis - 4.0], [cx2, 128.0], DiagStroke::Center);
+
+    let d1 = cv(computed, "d1").unwrap_or(m * z1);
+    let d2 = cv(computed, "d2").unwrap_or(m * z2);
+    let a = cv(computed, "centerDistance").unwrap_or(m * (z1 + z2) / 2.0);
+    dg.dim_h(cx1, cx2, 125.0, &format!("a = {} mm", fnum(a, 2)), -3.0);
+    let x = 190.0;
+    dg.label([x, 12.0], egui::Align2::LEFT_CENTER, format!("m = {}", fnum(m, 2)), true);
+    dg.label([x, 28.0], egui::Align2::LEFT_CENTER, format!("z1 = {}", fnum(z1, 0)), true);
+    dg.label([x, 44.0], egui::Align2::LEFT_CENTER, format!("z2 = {}", fnum(z2, 0)), true);
+    dg.label([x, 62.0], egui::Align2::LEFT_CENTER, format!("d1 = {} mm", fnum(d1, 1)), true);
+    dg.label([x, 78.0], egui::Align2::LEFT_CENTER, format!("d2 = {} mm", fnum(d2, 1)), true);
+    dg.label([x, 96.0], egui::Align2::LEFT_CENTER, format!("b = {} mm", fnum(st.gear_b, 1)), true);
+    dg
+}
+
+/// 6 · V-belt — two pulleys wrapped by the belt with the diameters, speed and centre distance.
+fn vbelt_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let d1 = cv(computed, "D1").unwrap_or(st.vb_d1);
+    let d2 = cv(computed, "D2").unwrap_or(st.vb_d2);
+    let c_val = cv(computed, "C").unwrap_or(st.vb_c);
+    let l_val = cv(computed, "L").unwrap_or(st.vb_l);
+    let ratio = if d1 > 0.0 && d2 > 0.0 { (d2 / d1).clamp(0.4, 2.4) } else { 2.0 };
+    let r1 = 17.0_f32;
+    let r2 = (r1 * ratio as f32).clamp(8.0, 38.0);
+    let cy = 48.0_f32;
+    let c_vis = 50.0 + r1 + r2;
+    let span = c_vis + r1 + r2;
+    let left = 16.0 + (228.0 - span).max(0.0) * 0.5;
+    let cx1 = left + r1;
+    let cx2 = cx1 + c_vis;
+
+    // Common external tangents: the normal at both tangent points has x = −(r2−r1)/C.
+    let s = ((r2 - r1) / c_vis).clamp(-0.95, 0.95);
+    let cc = (1.0 - s * s).sqrt();
+    let n_up = [-s, -cc];
+    let n_lo = [-s, cc];
+    let p1t = [cx1 + r1 * n_up[0], cy + r1 * n_up[1]];
+    let p2t = [cx2 + r2 * n_up[0], cy + r2 * n_up[1]];
+    let p1b = [cx1 + r1 * n_lo[0], cy + r1 * n_lo[1]];
+    let p2b = [cx2 + r2 * n_lo[0], cy + r2 * n_lo[1]];
+    dg.circle([cx1, cy], r1, DiagStroke::Outline);
+    dg.circle([cx2, cy], r2, DiagStroke::Outline);
+    dg.line(p1t, p2t, DiagStroke::Outline);
+    dg.line(p2b, p1b, DiagStroke::Outline);
+    let a_lo = n_lo[1].atan2(n_lo[0]);
+    let mut a_up = n_up[1].atan2(n_up[0]);
+    if a_up < a_lo {
+        a_up += TAU;
+    }
+    dg.arc([cx1, cy], r1, a_lo, a_up, DiagStroke::Outline);
+    dg.arc([cx2, cy], r2, a_up, a_lo + TAU, DiagStroke::Outline);
+    dg.line([cx1, cy - r1 - 8.0], [cx1, 124.0], DiagStroke::Center);
+    dg.line([cx2, cy - r2 - 8.0], [cx2, 124.0], DiagStroke::Center);
+    dg.line([cx1 - r1 - 8.0, cy], [cx2 + r2 + 8.0, cy], DiagStroke::Center);
+
+    dg.label([8.0, 12.0], egui::Align2::LEFT_CENTER, format!("N1 = {} rpm", fnum(st.vb_n1, 0)), true);
+    dg.label([292.0, 12.0], egui::Align2::RIGHT_CENTER, format!("L = {} mm", fnum(l_val, 1)), true);
+    dg.label([cx1, cy + r1 + 6.0], egui::Align2::CENTER_TOP, format!("D1 = {} mm", fnum(d1, 1)), true);
+    dg.label([cx2, cy + r2 + 6.0], egui::Align2::CENTER_TOP, format!("D2 = {} mm", fnum(d2, 1)), true);
+    dg.dim_h(cx1, cx2, 112.0, &format!("C = {} mm", fnum(c_val, 1)), 2.0);
+    dg
+}
+
+/// Design-space → screen mapping and the theme strokes of one painted diagram.
+struct DiagPaint {
+    origin: egui::Pos2,
+    scale: f32,
+}
+
+impl DiagPaint {
+    fn map(&self, p: [f32; 2]) -> egui::Pos2 {
+        egui::pos2(self.origin.x + p[0] * self.scale, self.origin.y + p[1] * self.scale)
+    }
+
+    fn stroke(&self, vis: &egui::Visuals, kind: DiagStroke) -> egui::Stroke {
+        match kind {
+            DiagStroke::Outline => egui::Stroke::new((1.6 * self.scale).clamp(1.2, 2.0), vis.text_color()),
+            DiagStroke::Thin => egui::Stroke::new(1.0, vis.weak_text_color()),
+            DiagStroke::Center => egui::Stroke::new(1.0, vis.warn_fg_color),
+            DiagStroke::Dim => egui::Stroke::new(1.0, vis.hyperlink_color),
+            DiagStroke::Load => egui::Stroke::new((1.8 * self.scale).clamp(1.4, 2.2), vis.error_fg_color),
+        }
+    }
+
+    fn head_len(&self) -> f32 {
+        6.5 * self.scale.clamp(0.75, 1.25)
+    }
+
+    fn head_half(&self) -> f32 {
+        2.8 * self.scale.clamp(0.75, 1.25)
+    }
+}
+
+fn paint_arrowhead(painter: &egui::Painter, from: egui::Pos2, tip: egui::Pos2, len: f32, half: f32, color: Color32) {
+    let v = tip - from;
+    let d = v.length();
+    if !(d.is_finite() && d > 1e-3) {
+        return;
+    }
+    let u = v / d;
+    let n = egui::vec2(-u.y, u.x);
+    painter.add(egui::Shape::convex_polygon(vec![tip, tip - u * len + n * half, tip - u * len - n * half], color, egui::Stroke::NONE));
+}
+
+fn paint_diagram_geometry(painter: &egui::Painter, items: &[DiagItem], paint: &DiagPaint, vis: &egui::Visuals) {
+    for item in items {
+        match item {
+            DiagItem::Path { pts, closed, kind } => {
+                let mut screen: Vec<egui::Pos2> = pts.iter().map(|p| paint.map(*p)).collect();
+                if *closed && !screen.is_empty() {
+                    screen.push(screen[0]);
+                }
+                let stroke = paint.stroke(vis, *kind);
+                if *kind == DiagStroke::Center {
+                    painter.extend(egui::Shape::dashed_line(&screen, stroke, 6.0, 3.0));
+                } else {
+                    painter.add(egui::Shape::line(screen, stroke));
+                }
+            }
+            DiagItem::Arrow { from, to, kind } | DiagItem::Head { from, tip: to, kind } => {
+                let a = paint.map(*from);
+                let b = paint.map(*to);
+                let stroke = paint.stroke(vis, *kind);
+                painter.line_segment([a, b], stroke);
+                paint_arrowhead(painter, a, b, paint.head_len(), paint.head_half(), stroke.color);
+            }
+            DiagItem::Label { .. } => {}
+        }
+    }
+}
+
+/// Shift `r` (a label rectangle) so it stays inside `rect` with a 2 px margin.
+fn keep_label_inside(rect: egui::Rect, r: egui::Rect) -> egui::Rect {
+    let mut r = r;
+    if r.left() < rect.left() + 2.0 {
+        r = r.translate(egui::vec2(rect.left() + 2.0 - r.left(), 0.0));
+    }
+    if r.right() > rect.right() - 2.0 {
+        r = r.translate(egui::vec2(rect.right() - 2.0 - r.right(), 0.0));
+    }
+    if r.top() < rect.top() + 2.0 {
+        r = r.translate(egui::vec2(0.0, rect.top() + 2.0 - r.top()));
+    }
+    if r.bottom() > rect.bottom() - 2.0 {
+        r = r.translate(egui::vec2(0.0, rect.bottom() - 2.0 - r.bottom()));
+    }
+    r
+}
+
+fn paint_diagram_labels(painter: &egui::Painter, rect: egui::Rect, items: &[DiagItem], paint: &DiagPaint, vis: &egui::Visuals) {
+    let bg = vis.extreme_bg_color;
+    let mut placed: Vec<egui::Rect> = Vec::new();
+    for item in items {
+        let DiagItem::Label { at, align, text, value } = item else { continue };
+        let color = if *value { vis.text_color() } else { vis.weak_text_color() };
+        let galley = painter.layout_no_wrap(text.clone(), egui::FontId::proportional(DIAG_LABEL_PX), color);
+        let size = galley.size();
+        let anchor = paint.map(*at);
+        let mut chosen = keep_label_inside(rect, align.anchor_size(anchor, size));
+        for (dx, dy) in DIAG_NUDGES {
+            let candidate = keep_label_inside(rect, align.anchor_size(anchor + egui::vec2(dx, dy), size));
+            if !placed.iter().any(|p| p.expand(1.0).intersects(candidate)) {
+                chosen = candidate;
+                break;
+            }
+        }
+        placed.push(chosen);
+        painter.rect_filled(chosen.expand(1.0), 2.0, bg);
+        painter.galley(chosen.min, galley, color);
+    }
+}
+
+/// Paint the reference schematic of the active tab above the input rows: a box as wide as the
+/// palette and [`DIAG_H`] tall. The design-space drawing is fitted uniformly and centred, and
+/// clipped to the box, so nothing spills out in the narrow right dock.
+fn draw_reference_diagram(ui: &mut egui::Ui, st: &State, computed: &Result<CalcResult, String>) {
+    let vis = ui.visuals().clone();
+    let diagram = reference_diagram(st, computed);
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, DIAG_H), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 4.0, vis.extreme_bg_color);
+    painter.rect_stroke(rect, 4.0, egui::Stroke::new(1.0, vis.widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+
+    let scale = ((rect.width() - 8.0) / DIAG_W).min((rect.height() - 8.0) / DIAG_H).clamp(0.2, 4.0);
+    let origin = egui::pos2(rect.center().x - DIAG_W * scale * 0.5, rect.center().y - DIAG_H * scale * 0.5);
+    let paint = DiagPaint { origin, scale };
+    paint_diagram_geometry(&painter, &diagram.items, &paint, &vis);
+    paint_diagram_labels(&painter, rect, &diagram.items, &paint, &vis);
 }
 
 fn draw_result(ui: &mut egui::Ui, computed: &Result<CalcResult, String>) {
@@ -683,6 +1275,9 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let diagram_calc = compute_state(&st);
+                    draw_reference_diagram(ui, &st, &diagram_calc);
+                    ui.add_space(6.0);
                     draw_inputs(ui, &mut st);
                     ui.add_space(8.0);
                     ui.separator();
@@ -811,5 +1406,280 @@ mod tests {
         h.get_by_label("Close").click();
         h.run_steps(2);
         assert!(!is_open(&h.ctx), "× closed the palette");
+    }
+
+    fn diagram_of(st: &State) -> Diagram {
+        let computed = compute_state(st);
+        reference_diagram(st, &computed)
+    }
+
+    fn assert_finite_diagram(dg: &Diagram, what: &str) {
+        let mut strokes = 0usize;
+        let mut labels = 0usize;
+        for item in &dg.items {
+            match item {
+                DiagItem::Path { pts, .. } => {
+                    strokes += 1;
+                    assert!(pts.len() >= 2, "{what}: short path");
+                    for p in pts {
+                        assert!(finite2(*p), "{what}: non-finite point {p:?}");
+                    }
+                }
+                DiagItem::Arrow { from, to, .. } => {
+                    strokes += 1;
+                    assert!(finite2(*from) && finite2(*to), "{what}: non-finite arrow");
+                }
+                DiagItem::Head { from, tip, .. } => {
+                    strokes += 1;
+                    assert!(finite2(*from) && finite2(*tip), "{what}: non-finite head");
+                }
+                DiagItem::Label { at, text, .. } => {
+                    labels += 1;
+                    assert!(finite2(*at), "{what}: non-finite label anchor");
+                    assert!(!text.is_empty(), "{what}: empty label");
+                }
+            }
+        }
+        assert!(strokes >= 4, "{what}: only {strokes} strokes");
+        assert!(labels >= 3, "{what}: only {labels} labels");
+    }
+
+    #[test]
+    fn reference_diagrams_six_tabs_show_live_symbols_and_values() {
+        let mut st = State::new(1, None);
+        for tab in CalcTab::ALL {
+            st.tab = tab;
+            let dg = diagram_of(&st);
+            let what = format!("{tab:?}");
+            assert_finite_diagram(&dg, &what);
+            let texts = dg.texts();
+            let joined = texts.join(" | ");
+            let needles: &[&str] = match tab {
+                CalcTab::Bolt => &["d = 12 mm", "F = ", "T = ", "K = ", "M12"],
+                CalcTab::Shaft => &["d = 30 mm", "T = ", "M = ", "P = 7.5 kW", "N = 1450 rpm"],
+                CalcTab::Key => &["b×h = 12×8", "d = 40 mm", "L = 63 mm", "T = "],
+                CalcTab::Bearing => &["6204", "C = ", "C0 = ", "Fr = ", "Fa = ", "L10h = "],
+                CalcTab::Gear => &["m = 2", "z1 = 20", "z2 = 40", "d1 = 40 mm", "d2 = 80 mm", "a = 60 mm"],
+                CalcTab::Vbelt => &["D1 = 100 mm", "D2 = 200 mm", "N1 = 1450 rpm", "C = 300 mm", "L = 1079.6 mm"],
+            };
+            for needle in needles {
+                assert!(texts.iter().any(|t| t.contains(needle)), "{what}: missing {needle:?} in {joined}");
+            }
+        }
+    }
+
+    #[test]
+    fn reference_diagram_labels_follow_changed_inputs() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Bolt;
+        st.bolt_size = "M16".into();
+        st.bolt_t = 120.0;
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("d = 16 mm"), "{texts}");
+        assert!(texts.contains("T = 120 N·m"), "{texts}");
+        assert!(texts.contains("F = 37.5 kN"), "{texts}");
+
+        st.tab = CalcTab::Shaft;
+        st.shaft_d = 45.0;
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("d = 45 mm"), "{texts}");
+
+        st.tab = CalcTab::Key;
+        st.key_d = 24.0;
+        st.sync_key_auto();
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("d = 24 mm"), "{texts}");
+        assert!(texts.contains("b×h = 8×7"), "{texts}");
+
+        st.tab = CalcTab::Bearing;
+        st.bearing = "6305".into();
+        if let Some(r) = bearing_rating("6305") {
+            st.bearing_c = r.c;
+            st.bearing_c0 = r.c0;
+        }
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("6305"), "{texts}");
+
+        st.tab = CalcTab::Gear;
+        st.gear_z2 = 60;
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("z2 = 60"), "{texts}");
+        assert!(texts.contains("d2 = 120 mm"), "{texts}");
+        assert!(texts.contains("a = 80 mm"), "{texts}");
+
+        st.tab = CalcTab::Vbelt;
+        st.vb_d2 = 250.0;
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("D2 = 250 mm"), "{texts}");
+    }
+
+    #[test]
+    fn reference_diagram_stays_finite_when_inputs_do_not_compute() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Bolt;
+        st.bolt_size = "M999".into();
+        let computed = compute_state(&st);
+        assert!(computed.is_err());
+        let dg = reference_diagram(&st, &computed);
+        assert_finite_diagram(&dg, "bolt without a compute");
+        let texts = dg.texts().join(" | ");
+        assert!(texts.contains("K = "), "{texts}");
+        assert!(texts.contains("T = 50 N·m"), "{texts}");
+        assert!(texts.contains("d = 999 mm"), "{texts}");
+
+        st.tab = CalcTab::Vbelt;
+        st.vb_d1 = 0.0;
+        st.vb_d2 = 0.0;
+        let computed = compute_state(&st);
+        assert!(computed.is_err());
+        let dg = reference_diagram(&st, &computed);
+        assert_finite_diagram(&dg, "vbelt without a compute");
+        let texts = dg.texts().join(" | ");
+        assert!(texts.contains("D1 = 0 mm"), "{texts}");
+    }
+
+    fn collect_painted_text(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(String, egui::Rect, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), shape.visual_bounding_rect(), clip)),
+            egui::Shape::Vec(v) => {
+                for s in v {
+                    collect_painted_text(s, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run_diagram_pass(
+        ctx: &egui::Context,
+        st: &State,
+        computed: &Result<CalcResult, String>,
+        width: f32,
+        screen: egui::Rect,
+    ) -> Vec<(String, egui::Rect, egui::Rect)> {
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = None;
+        for _ in 0..2 {
+            let mut pass = ctx.run_ui(input.clone(), |ui| {
+                ui.set_width(width);
+                draw_reference_diagram(ui, st, computed);
+            });
+            pass.textures_delta.clear();
+            out = Some(pass);
+        }
+        let mut texts = Vec::new();
+        if let Some(out) = out {
+            for clipped in &out.shapes {
+                collect_painted_text(&clipped.shape, clipped.clip_rect, &mut texts);
+            }
+        }
+        texts
+    }
+
+    #[test]
+    fn reference_diagram_paints_without_panicking_and_labels_stay_inside_the_box() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        crate::theme::install_fonts(&ctx, "en");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 420.0));
+        let mut st = State::new(1, None);
+        for tab in CalcTab::ALL {
+            st.tab = tab;
+            let computed = compute_state(&st);
+            let texts = run_diagram_pass(&ctx, &st, &computed, 300.0, screen);
+            assert!(!texts.is_empty(), "{tab:?}: no diagram text painted");
+            let joined = texts.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>().join(" | ");
+            assert!(joined.contains(" = "), "{tab:?}: no dimension labels painted: {joined}");
+            for (text, rect, clip) in &texts {
+                assert!(clip.contains_rect(rect.expand(0.5)), "{tab:?}: label {text:?} {rect:?} is clipped by {clip:?}");
+            }
+            for (i, (ta, ra, _)) in texts.iter().enumerate() {
+                for (tb, rb, _) in texts.iter().skip(i + 1) {
+                    assert!(!ra.intersects(*rb), "{tab:?}: label {ta:?} {ra:?} overlaps {tb:?} {rb:?}");
+                }
+            }
+        }
+    }
+
+    /// The palette (diagram above the inputs, result box, Insert button) paints headlessly. The
+    /// headless context has no Korean font, so missing glyphs draw as tofu boxes instead of
+    /// panicking; the diagram's own ASCII labels are asserted here.
+    #[test]
+    fn kscalc_palette_paints_the_reference_diagram_above_the_inputs() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("new", &json!({})).unwrap();
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut painted = String::new();
+        let mut first_diagram_text_y = None;
+        let mut first_input_text_y = None;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input.clone(), |ui| palette(&mut app, ui));
+            out.textures_delta.clear();
+            painted.clear();
+            first_diagram_text_y = None;
+            first_input_text_y = None;
+            fn walk(shape: &egui::Shape, out: &mut String) {
+                match shape {
+                    egui::Shape::Text(t) => {
+                        out.push_str(t.galley.text());
+                        out.push(' ');
+                    }
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            walk(s, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in &out.shapes {
+                walk(&c.shape, &mut painted);
+            }
+            // The diagram's d dimension sits above the first input row (the bolt size field).
+            for c in &out.shapes {
+                let mut texts = Vec::new();
+                collect_painted_text(&c.shape, c.clip_rect, &mut texts);
+                for (text, rect, _) in texts {
+                    if text == "d = 12 mm" {
+                        first_diagram_text_y = Some(rect.top());
+                    }
+                    if text.contains("M12") && text != "d = 12 mm" {
+                        // The diagram's own "M12 · 8.8" note is above; the selected bolt size in
+                        // the first combo box is the lowest M12 text.
+                        first_input_text_y = Some(first_input_text_y.map_or(rect.top(), |y: f32| y.max(rect.top())));
+                    }
+                }
+            }
+        }
+        assert!(is_open(&ctx), "palette open");
+        assert!(painted.contains("d = 12 mm"), "diagram painted in the palette: {painted}");
+        assert!(painted.contains("F = 20.8 kN"), "diagram value painted: {painted}");
+        let diagram_y = first_diagram_text_y.expect("diagram label y");
+        let input_y = first_input_text_y.expect("input row y");
+        assert!(diagram_y < input_y, "diagram ({diagram_y}) sits above the inputs ({input_y})");
+    }
+
+    #[test]
+    fn reference_diagram_scales_into_a_narrow_light_panel() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        crate::theme::install_fonts(&ctx, "en");
+        ctx.set_visuals(egui::Visuals::light());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(220.0, 260.0));
+        let mut st = State::new(1, None);
+        for tab in CalcTab::ALL {
+            st.tab = tab;
+            let computed = compute_state(&st);
+            let texts = run_diagram_pass(&ctx, &st, &computed, 200.0, screen);
+            assert!(!texts.is_empty(), "{tab:?}: no diagram text painted at 200 px");
+            for (text, rect, clip) in &texts {
+                assert!(clip.contains_rect(rect.expand(0.5)), "{tab:?}: label {text:?} {rect:?} is clipped by {clip:?}");
+            }
+        }
     }
 }
