@@ -1980,3 +1980,22 @@ menu	Util	实用工具
 	Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request	在图纸上用左键圈出区域 — 仅将该区域内的对象随请求发送
 	Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})	红笔区域：已选 {count} 个对象 · ({x1}, {y1})~({x2}, {y2})
 	Drag on the drawing with the left button; Esc leaves the red pen	在图纸上用左键拖动 · 按 Esc 退出红笔
+# KS v5.10 Multi-Plot system printer printing
+	No system printer found. Install or connect a printer, or save PDFs instead.	未找到系统打印机。请安装或连接打印机后再试，或改为保存 PDF。
+	Printer:	打印机：
+	The checked sheets are printed on this system printer after you confirm	确认后将勾选的图纸发送到该系统打印机打印
+	Copies:	份数：
+	Number of copies of each sheet (1 to 999)	每张图纸的打印份数（1 到 999）
+	Print the checked sheets on the chosen system printer (asks for confirmation first)	使用所选系统打印机打印勾选的图纸（先弹出确认）
+	Check before printing	打印前确认
+	Sheets:	图纸数：
+	{n}. {name} — {paper} ({orientation})	{n}. {name} — {paper} ({orientation})
+	Nothing is sent to the printer until you press Confirm Print.	在点击“确认打印”之前，不会向打印机发送任何内容。
+	Confirm Print	确认打印
+	Printer {printer} is not available: choose a system printer or save PDFs instead.	打印机 {printer} 不可用：请选择系统打印机或改为保存 PDF。
+	Nothing was printed: the printer {printer} is no longer available. Press Print again to choose a printer.	未打印：打印机 {printer} 已不可用。请再次点击“打印”选择打印机。
+	No print is waiting for confirmation.	没有等待确认的打印任务。
+	Nothing was printed: the drawing or sheets changed after you pressed Print. Press Print again to confirm the current sheets.	未打印：按下打印后图形或图纸发生了变化。请再次点击“打印”确认当前图纸。
+	Cannot build the print settings for a sheet.	无法生成该图纸的打印设置。
+	Sent to printer {printer}: {succeeded} succeeded, {failed} failed	已发送到打印机 {printer}：成功 {succeeded} 个，失败 {failed} 个
+	Failed to print {name}: {error}	{name} 打印失败：{error}

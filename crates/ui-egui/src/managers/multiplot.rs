@@ -1,16 +1,20 @@
-//! The Multi-Plot dialog (MULTIPLOT): batch plotting several sheets to PDF.
+//! The Multi-Plot dialog (MULTIPLOT): batch plotting several sheets to PDF or a system printer.
 //!
 //! The dialog lists layouts and sheet frames found in model space (`PDFBOOK`'s frame search),
 //! lets the user pick the frames, check the sheets to plot and edit their paper, orientation and
 //! device, preview a sheet in a large window, and save either one PDF per checked sheet or the
 //! checked sheets as one merged multi-page PDF (layouts on their saved page setups, or model
-//! sheets as pages of their frames). Every plot goes through the engine's `plot`
-//! command, so the dialog only reads the drawing and changes it through the same commands.
+//! sheets as pages of their frames). Print sends the checked sheets to a system printer, but
+//! only after a confirmation that freezes the printer, copies and each sheet's plot settings
+//! when Print is pressed and is refused when the drawing, the dialog or the sheets change in
+//! between. Every plot goes through the engine's `plot` command, so the dialog only reads the
+//! drawing and changes it through the same commands.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use cadcraft_doc::{PageSetup, PlotterConfig};
+use cadcraft_doc::{DevicePaper, PageSetup, PlotterConfig};
+use cadcraft_engine::cmd::plotters::MAX_COPIES;
 use cadcraft_engine::cmd::{Frame, FrameFindOptions, frame_books_with_options, publish_file_parts};
 use cadcraft_geom::Bounds2;
 use egui::TextureHandle;
@@ -76,6 +80,12 @@ struct MultiPlotState {
     show_help: bool,
     show_preview_modal: bool,
     preview_modal_sheet: Option<usize>,
+    /// The system printer Print sends to (empty until one is chosen).
+    print_printer: String,
+    /// Copies of each sheet a print sends (1..=[`MAX_COPIES`]).
+    print_copies: u32,
+    /// A print waiting for its confirmation: Print froze it, Confirm Print or Cancel ends it.
+    pending_print: Option<PendingPrint>,
 }
 
 /// The output button pressed in the dialog.
@@ -87,6 +97,33 @@ enum MultiPlotOutput {
     Merged,
 }
 
+/// The paper-and-orientation summary and the fixed `plot` call of one checked sheet in a print
+/// waiting for confirmation.
+#[derive(Clone, Debug, PartialEq)]
+struct PrintPlanSheet {
+    /// The sheet's name in the list: its layout name or model-space rectangle.
+    name: String,
+    /// The paper as the confirmation shows it.
+    paper: String,
+    /// Landscape (else portrait).
+    landscape: bool,
+    /// The fixed `plot` parameters for this sheet: printer, copies, paper, window or layout.
+    params: Value,
+}
+
+/// A print frozen when Print was pressed: the dialog, drawing and checked sheets it was made
+/// from, the printer and copies chosen, and one fixed plot call per checked sheet. Confirm Print
+/// prints it only while all of these still match; Cancel drops it.
+#[derive(Clone, Debug, PartialEq)]
+struct PendingPrint {
+    generation: u32,
+    uid: Option<u64>,
+    revision: u64,
+    printer: String,
+    copies: u32,
+    plan: Vec<PrintPlanSheet>,
+}
+
 /// Buttons pressed in a frame of the dialog, handled after it is drawn.
 #[derive(Default)]
 struct MultiPlotFlags {
@@ -95,6 +132,7 @@ struct MultiPlotFlags {
     close: bool,
     save_each: bool,
     save_merged: bool,
+    print: bool,
 }
 
 /// Serializes tests that open or draw the Multi-Plot dialog, because the dialog's generation
@@ -179,6 +217,9 @@ fn default_state(generation: u32, uid: Option<u64>) -> MultiPlotState {
         show_help: false,
         show_preview_modal: false,
         preview_modal_sheet: None,
+        print_printer: String::new(),
+        print_copies: 1,
+        pending_print: None,
     }
 }
 
@@ -682,6 +723,286 @@ fn finish_save(app: &mut CadApp, open: &mut bool, st: &MultiPlotState, mode: Mul
     }
 }
 
+// ---------- Printing to a system printer ----------
+
+/// The system printers the Print row offers: the devices the operating system lists (`system`).
+fn system_printer_names(choices: &PageChoices) -> Vec<String> {
+    choices.devices.iter().filter(|d| d.system).map(|d| d.name.clone()).collect()
+}
+
+/// The system printer of `choices` called `name` (any case).
+fn find_system_printer<'a>(choices: &'a PageChoices, name: &str) -> Option<&'a PlotterConfig> {
+    let name = name.trim();
+    choices.devices.iter().find(|d| d.system && d.name.eq_ignore_ascii_case(name))
+}
+
+/// Copies of one print job within the engine's range, 1..=[`MAX_COPIES`].
+fn clamp_copies(copies: u32) -> u32 {
+    copies.clamp(1, u32::try_from(MAX_COPIES).unwrap_or(u32::MAX))
+}
+
+/// The drawing's revision, which changes with every edit recorded in it.
+fn drawing_revision(app: &CadApp) -> u64 {
+    app.session.state().map(|s| s.revision).unwrap_or(0)
+}
+
+/// The printer's own name for the paper of `page`: the sheet's paper when the printer lists
+/// that name, else the printer's paper of the same size (a bordered one first). `None` when the
+/// printer has no paper of that size (the plot then refuses it with its own message).
+fn printer_paper_name(dev: &PlotterConfig, page: &PageSetup) -> Option<String> {
+    const SAME_MM: f64 = 0.5;
+    if let Some(p) = dev.papers.iter().find(|p| p.name.eq_ignore_ascii_case(page.paper.trim())) {
+        return Some(p.name.clone());
+    }
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
+    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    let same = |p: &&DevicePaper| near(p.width.min(p.height), w) && near(p.width.max(p.height), h);
+    let papers = &dev.papers;
+    papers.iter().filter(same).find(|p| p.margins.iter().any(|m| *m > 0.0)).or_else(|| papers.iter().find(same)).map(|p| p.name.clone())
+}
+
+/// The paper as the print confirmation lists it: the paper's name, or a sheet of the user's own
+/// size in millimetres.
+fn sheet_paper_summary(page: &PageSetup) -> String {
+    if super::custom_sheet(page) {
+        let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+        format!("{w:.1} × {h:.1} mm")
+    } else {
+        page.paper.clone()
+    }
+}
+
+/// One sheet's fixed `plot` call for printing on `printer`: the sheet's page setup on that
+/// system printer with `copies`. A model-space sheet's page has no plot style table or
+/// lineweights of its own here, so its default values are left out instead of overwriting the
+/// Model page setup the drawing remembers.
+fn print_plan_sheet(sheet: &MultiPlotSheet, printer: &PlotterConfig, copies: u32) -> Option<PrintPlanSheet> {
+    let page = &sheet.page;
+    let mut params = multiplot_sheet_params(sheet)?;
+    let o = params.as_object_mut()?;
+    o.remove("path");
+    o.insert("device".into(), json!(printer.name));
+    o.insert("copies".into(), json!(clamp_copies(copies)));
+    // A printer prints on its own paper of the sheet's size (a PPD may call A4 "A4").
+    if !super::custom_sheet(page)
+        && let Some(name) = printer_paper_name(printer, page)
+    {
+        o.insert("paper".into(), json!(name));
+    }
+    if matches!(sheet.source, SheetSource::ModelWindow(_) | SheetSource::ModelFrame(_)) {
+        if style_label(page) == "None" {
+            o.remove("plotStyleTable");
+        }
+        if page.lineweights == PageSetup::default().lineweights {
+            o.remove("lineweights");
+        }
+    }
+    Some(PrintPlanSheet { name: sheet_source_label(&sheet.source), paper: sheet_paper_summary(page), landscape: page.landscape, params })
+}
+
+/// Freeze the print of the checked sheets: the printer and copies, and each checked sheet's
+/// fixed `plot` call. Refused when the printer is not a system printer in `choices` or when no
+/// sheet is checked.
+fn freeze_pending_print(
+    generation: u32,
+    uid: Option<u64>,
+    revision: u64,
+    printer: &str,
+    copies: u32,
+    sheets: &[MultiPlotSheet],
+    choices: &PageChoices,
+) -> Result<PendingPrint, String> {
+    let printer_name = printer.trim();
+    let dev = find_system_printer(choices, printer_name).ok_or_else(|| {
+        crate::tf!("Printer {printer} is not available: choose a system printer or save PDFs instead.", printer = printer_name).to_string()
+    })?;
+    let copies = clamp_copies(copies);
+    let mut plan = Vec::new();
+    for sheet in sheets.iter().filter(|s| s.enabled) {
+        let entry = print_plan_sheet(sheet, dev, copies).ok_or_else(|| crate::tl!("Cannot build the print settings for a sheet.").to_string())?;
+        plan.push(entry);
+    }
+    if plan.is_empty() {
+        return Err(crate::tl!("No sheets to plot (none checked)").to_string());
+    }
+    Ok(PendingPrint { generation, uid, revision, printer: dev.name.clone(), copies, plan })
+}
+
+/// Check a frozen print against what is true now: the same dialog generation, drawing (`uid`)
+/// and revision, a printer still listed as a system printer, and the same checked sheets with
+/// the same fixed parameters. Returns the print to send, or why nothing may be printed.
+fn validate_pending_print(app: &CadApp, st: &MultiPlotState, choices: &PageChoices) -> Result<PendingPrint, String> {
+    let pending = st.pending_print.clone().ok_or_else(|| crate::tl!("No print is waiting for confirmation.").to_string())?;
+    let changed =
+        crate::tl!("Nothing was printed: the drawing or sheets changed after you pressed Print. Press Print again to confirm the current sheets.")
+            .to_string();
+    if pending.generation != st.generation || pending.generation != MULTIPLOT_GEN.load(Ordering::Relaxed) {
+        return Err(changed);
+    }
+    if pending.uid != drawing_uid(app) || pending.revision != drawing_revision(app) {
+        return Err(changed);
+    }
+    let Some(dev) = find_system_printer(choices, &pending.printer) else {
+        return Err(crate::tf!(
+            "Nothing was printed: the printer {printer} is no longer available. Press Print again to choose a printer.",
+            printer = pending.printer
+        ));
+    };
+    let mut current = Vec::new();
+    for sheet in st.sheets.iter().filter(|s| s.enabled) {
+        match print_plan_sheet(sheet, dev, pending.copies) {
+            Some(entry) => current.push(entry),
+            None => return Err(changed),
+        }
+    }
+    if current != pending.plan {
+        return Err(changed);
+    }
+    Ok(pending)
+}
+
+/// Confirm Print: print only while the frozen print still matches everything; otherwise echo
+/// why and print nothing. Each checked sheet goes through the `plot` command on the printer.
+fn confirm_pending_print(app: &mut CadApp, st: &mut MultiPlotState, choices: &PageChoices) {
+    let pending = match validate_pending_print(app, st, choices) {
+        Ok(p) => p,
+        Err(msg) => {
+            st.pending_print = None;
+            app.session.echo(msg);
+            return;
+        }
+    };
+    st.pending_print = None;
+    let (mut succeeded, mut failed) = (0u32, 0u32);
+    for sheet in &pending.plan {
+        match app.run("plot", sheet.params.clone()) {
+            Ok(_) => succeeded += 1,
+            Err(e) => {
+                app.session.echo(crate::tf!("Failed to print {name}: {error}", name = sheet.name, error = e));
+                failed += 1;
+            }
+        }
+    }
+    app.session.echo(crate::tf!(
+        "Sent to printer {printer}: {succeeded} succeeded, {failed} failed",
+        printer = pending.printer,
+        succeeded = succeeded,
+        failed = failed
+    ));
+}
+
+/// The printer Print sends to: the chosen one when the list still offers it, else the first
+/// system printer (the choice is updated to it). `None` when there is no system printer.
+fn selected_print_printer(st: &mut MultiPlotState, choices: &PageChoices) -> Option<String> {
+    let printers = system_printer_names(choices);
+    if !printers.iter().any(|n| n.eq_ignore_ascii_case(&st.print_printer)) {
+        st.print_printer = printers.first().cloned()?;
+    }
+    Some(st.print_printer.clone())
+}
+
+/// Pressing Print: freeze the checked sheets, printer and copies and open the confirmation
+/// instead of sending anything to the printer yet.
+fn start_pending_print(app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlotState, choices: &PageChoices) {
+    let Some(printer) = selected_print_printer(st, choices) else {
+        app.session.echo(crate::tl!("No system printer found. Install or connect a printer, or save PDFs instead."));
+        return;
+    };
+    let uid = drawing_uid(app);
+    let revision = drawing_revision(app);
+    match freeze_pending_print(st.generation, uid, revision, &printer, st.print_copies, &st.sheets, choices) {
+        Ok(pending) => {
+            st.pending_print = Some(pending);
+            ctx.request_repaint();
+        }
+        Err(msg) => app.session.echo(msg),
+    }
+}
+
+/// The confirmation window a frozen print waits in: printer, sheet count, copies and each
+/// sheet's paper and orientation, with Confirm Print and Cancel.
+fn draw_pending_print_modal(app: &mut CadApp, ctx: &egui::Context, st: &mut MultiPlotState, choices: &PageChoices) {
+    let Some(pending) = st.pending_print.clone() else { return };
+    let (mut confirm, mut cancel) = (false, false);
+    crate::modal::instant(ctx, egui::Id::unique("cc_multiplot_confirm_print")).show(ctx, |ui| {
+        ui.set_max_width(460.0);
+        ui.label(egui::RichText::new(crate::tl!("Check before printing")).strong());
+        ui.add_space(4.0);
+        egui::Grid::new("multiplot_confirm_print_summary").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+            ui.label(crate::tl!("Printer:"));
+            ui.label(&pending.printer);
+            ui.end_row();
+            ui.label(crate::tl!("Sheets:"));
+            ui.label(pending.plan.len().to_string());
+            ui.end_row();
+            ui.label(crate::tl!("Copies:"));
+            ui.label(pending.copies.to_string());
+            ui.end_row();
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().id_salt("multiplot_confirm_print_sheets").max_height(220.0).show(ui, |ui| {
+            for (i, sheet) in pending.plan.iter().enumerate() {
+                let orientation = if sheet.landscape { crate::tl!("Landscape") } else { crate::tl!("Portrait") };
+                ui.label(crate::tf!(
+                    "{n}. {name} — {paper} ({orientation})",
+                    n = i + 1,
+                    name = sheet.name,
+                    paper = sheet.paper,
+                    orientation = orientation
+                ));
+            }
+        });
+        ui.separator();
+        ui.label(egui::RichText::new(crate::tl!("Nothing is sent to the printer until you press Confirm Print.")).weak());
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            if ui.button(crate::tl!("Confirm Print")).clicked() {
+                confirm = true;
+            }
+            if ui.button(crate::tl!("Cancel")).clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        st.pending_print = None;
+        return;
+    }
+    if confirm {
+        confirm_pending_print(app, st, choices);
+    }
+}
+
+/// The Print row: the system printer to print on and how many copies of each sheet. With no
+/// system printer it says why Print is off.
+fn draw_print_row(ui: &mut egui::Ui, st: &mut MultiPlotState, choices: &PageChoices) {
+    let printers = system_printer_names(choices);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(crate::tl!("Printer:"));
+        if printers.is_empty() {
+            ui.label(egui::RichText::new(crate::tl!("No system printer found. Install or connect a printer, or save PDFs instead.")).weak());
+            return;
+        }
+        if !printers.iter().any(|n| n.eq_ignore_ascii_case(&st.print_printer)) {
+            st.print_printer = printers[0].clone();
+        }
+        egui::ComboBox::from_id_salt("mp_print_printer")
+            .selected_text(&st.print_printer)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                for name in &printers {
+                    ui.selectable_value(&mut st.print_printer, name.clone(), name);
+                }
+            })
+            .response
+            .on_hover_text(crate::tl!("The checked sheets are printed on this system printer after you confirm"));
+        ui.label(crate::tl!("Copies:"));
+        ui.add(egui::DragValue::new(&mut st.print_copies).speed(1.0).range(1..=clamp_copies(u32::MAX)))
+            .on_hover_text(crate::tl!("Number of copies of each sheet (1 to 999)"));
+        st.print_copies = clamp_copies(st.print_copies);
+    });
+}
+
 /// The paper names a device offers (the standard sizes for "None").
 fn sheet_paper_names(choices: &PageChoices, device: &str) -> Vec<String> {
     if let Some(dev) = choices.devices.iter().find(|d| d.name.eq_ignore_ascii_case(device)) {
@@ -978,8 +1299,26 @@ fn draw_preview_modal(ctx: &egui::Context, st: &mut MultiPlotState) {
     }
 }
 
-/// The Multi-Plot dialog: list and edit sheets, find frames, preview and batch plot to PDF.
+/// The Multi-Plot dialog: list and edit sheets, find frames, preview and batch plot to PDF or
+/// print the checked sheets on a system printer.
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
+    let choices = {
+        let Ok(d) = app.session.doc() else {
+            // No drawing: a pending confirmation goes with the drawing it was frozen on.
+            if let Some(mut st) = temp::<MultiPlotState>(ctx, MULTIPLOT_STATE_KEY) {
+                st.pending_print = None;
+                set_temp(ctx, MULTIPLOT_STATE_KEY, st);
+            }
+            no_drawing(ctx, crate::tl!("Multi-Plot"), open);
+            return None;
+        };
+        PageChoices::new(ctx, d)
+    };
+    dialog_with_choices(app, ctx, open, &choices)
+}
+
+/// The Multi-Plot dialog with its device list `choices` (tests pass their own printers).
+fn dialog_with_choices(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, choices: &PageChoices) -> Action {
     let uid = drawing_uid(app);
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, crate::tl!("Multi-Plot"), open);
@@ -991,11 +1330,11 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         v.sort_by_key(|l| l.0);
         v.into_iter().map(|l| (l.1, l.2)).collect()
     };
-    let choices = PageChoices::new(ctx, d);
     let mut st = temp::<MultiPlotState>(ctx, MULTIPLOT_STATE_KEY)
         .filter(|s| s.generation == generation && s.uid == uid)
         .unwrap_or_else(|| default_state(generation, uid));
     let mut flags = MultiPlotFlags::default();
+    let has_printer = choices.devices.iter().any(|d| d.system);
     egui::Window::new(crate::tl!("Multi-Plot"))
         .id(egui::Id::unique("multiplot_window"))
         .open(open)
@@ -1003,16 +1342,17 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         .resizable(true)
         .default_width(760.0)
         .show(ctx, |ui| {
-            draw_toolbar(ui, &mut st, &layouts, &choices, &mut flags);
+            draw_toolbar(ui, &mut st, &layouts, choices, &mut flags);
             if st.show_help {
                 draw_help_panel(ui);
             }
             ui.separator();
             draw_frame_options(ui, &mut st);
             ui.separator();
-            draw_sheet_grid(ui, app, ctx, &mut st, &choices);
+            draw_sheet_grid(ui, app, ctx, &mut st, choices);
             ui.separator();
             draw_output_row(ui, &mut st);
+            draw_print_row(ui, &mut st, choices);
             ui.label(
                 egui::RichText::new(crate::tl!("Merged PDF: layouts use their saved page setup; model sheets fit each frame to its paper.")).weak(),
             );
@@ -1028,11 +1368,22 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
                         .button(crate::tl!("Save Merged PDF"))
                         .on_hover_text(crate::tl!("Save the checked layouts or model sheets as one multi-page PDF"))
                         .clicked();
+                    flags.print = ui
+                        .add_enabled(has_printer, egui::Button::new(crate::tl!("Print")))
+                        .on_hover_text(crate::tl!("Print the checked sheets on the chosen system printer (asks for confirmation first)"))
+                        .on_disabled_hover_text(crate::tl!("No system printer found. Install or connect a printer, or save PDFs instead."))
+                        .clicked();
                 });
             });
         });
     if flags.close {
         *open = false;
+    }
+    if !*open {
+        // Closing the dialog drops a print waiting for confirmation with it.
+        st.pending_print = None;
+        set_temp(ctx, MULTIPLOT_STATE_KEY, st);
+        return None;
     }
     if flags.find_frames {
         handle_find_frames(app, &mut st);
@@ -1048,6 +1399,10 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     if flags.save_each || flags.save_merged {
         finish_save(app, open, &st, if flags.save_each { MultiPlotOutput::Individual } else { MultiPlotOutput::Merged });
     }
+    if flags.print {
+        start_pending_print(app, ctx, &mut st, choices);
+    }
+    draw_pending_print_modal(app, ctx, &mut st, choices);
     draw_preview_modal(ctx, &mut st);
     set_temp(ctx, MULTIPLOT_STATE_KEY, st);
     None
@@ -1554,5 +1909,423 @@ mod tests {
         assert!(!canvas_overlays(&ctx)[0].highlighted, "no row is hovered: the orange highlight is gone");
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
         assert!(delay.is_zero(), "clearing the hover requests an immediate repaint ({delay:?})");
+    }
+
+    // ---------- printing to a system printer ----------
+
+    fn paper(name: &str, width: f64, height: f64, margins: [f64; 4]) -> DevicePaper {
+        DevicePaper { name: name.into(), width, height, margins }
+    }
+
+    fn printer_device(name: &str, papers: Vec<DevicePaper>, system: bool) -> PlotterConfig {
+        PlotterConfig {
+            name: name.into(),
+            description: "Test printer".into(),
+            output: cadcraft_doc::PlotOutput::Pdf,
+            resolution: 300,
+            orientation: cadcraft_doc::Orientation::Landscape,
+            default_paper: papers.first().map(|p| p.name.clone()).unwrap_or_default(),
+            papers,
+            system,
+        }
+    }
+
+    /// A CUPS/PPD-like system printer: its own paper names ("A4", "A3") for the standard sizes.
+    fn test_printer() -> PlotterConfig {
+        printer_device("Test LaserJet", vec![paper("A4", 210.0, 297.0, [5.0, 5.0, 5.0, 5.0]), paper("A3", 297.0, 420.0, [5.0, 5.0, 5.0, 5.0])], true)
+    }
+
+    fn choices_with(devices: Vec<PlotterConfig>) -> PageChoices {
+        PageChoices { devices: std::sync::Arc::new(devices), styles: Vec::new() }
+    }
+
+    fn text_rect_exact(shape: &egui::Shape, needle: &str, out: &mut Option<egui::Rect>) {
+        match shape {
+            egui::Shape::Text(t) if out.is_none() && t.galley.text() == needle => *out = Some(t.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| text_rect_exact(s, needle, out)),
+            _ => {}
+        }
+    }
+
+    fn find_text_rect_exact(out: &egui::FullOutput, needle: &str) -> Option<egui::Rect> {
+        let mut rect = None;
+        out.shapes.iter().for_each(|s| text_rect_exact(&s.shape, needle, &mut rect));
+        rect
+    }
+
+    fn pointer_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }
+    }
+
+    #[test]
+    fn print_is_disabled_and_explained_without_a_system_printer() {
+        let _guard = super::test_lock();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        // Only file devices (no system printer): Print is off and the row says why.
+        let choices = choices_with(vec![printer_device("CADCraft PDF", vec![paper("A4", 210.0, 297.0, [5.0; 4])], false)]);
+        assert!(system_printer_names(&choices).is_empty());
+        assert!(find_system_printer(&choices, "Test LaserJet").is_none());
+        let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+        st.sheets = vec![sheet(true, SheetSource::ModelFrame(bounds(0.0, 0.0, 210.0, 297.0)))];
+        // Freezing without a system printer is refused: nothing is frozen or sent.
+        assert!(freeze_pending_print(st.generation, drawing_uid(&app), 1, "Test LaserJet", 1, &st.sheets, &choices).is_err());
+        assert!(selected_print_printer(&mut st, &choices).is_none());
+        start_pending_print(&mut app, &ctx, &mut st, &choices);
+        assert!(st.pending_print.is_none());
+        assert!(app.session.log.iter().any(|l| l.contains("No system printer found")));
+
+        // The dialog's Print button is disabled: clicking it freezes nothing.
+        assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let mut open = true;
+        let draw = |app: &mut CadApp, open: &mut bool, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                dialog_with_choices(app, ui.ctx(), open, &choices);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        draw(&mut app, &mut open, Vec::new());
+        find_frames_on_stored_state(&mut app, &ctx);
+        let out = draw(&mut app, &mut open, Vec::new());
+        assert_eq!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().sheets.len(), 1);
+        let why = crate::tl!("No system printer found. Install or connect a printer, or save PDFs instead.");
+        assert!(find_text_rect(&out, why).is_some(), "the Print row explains that no system printer was found");
+        let print_label = crate::tl!("Print");
+        let at = find_text_rect_exact(&out, print_label).expect("the action bar has a Print button").center();
+        draw(&mut app, &mut open, vec![egui::Event::PointerMoved(at)]);
+        draw(&mut app, &mut open, vec![pointer_button(at, true)]);
+        draw(&mut app, &mut open, vec![pointer_button(at, false)]);
+        assert!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().pending_print.is_none(), "a disabled Print button freezes nothing");
+        assert!(!app.session.log.iter().any(|l| l.contains("Sent to printer") || l.contains("Failed to print")));
+    }
+
+    fn print_plan_fixture_sheets() -> Vec<MultiPlotSheet> {
+        let layout_page = PageSetup {
+            paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+            width_mm: 297.0,
+            height_mm: 420.0,
+            landscape: true,
+            scale_to_fit: false,
+            scale: 0.5,
+            plot_style_table: "monochrome.ctb".into(),
+            ..PageSetup::default()
+        };
+        let frame_page = PageSetup {
+            paper: "ISO A4 (210.00 x 297.00 MM)".into(),
+            width_mm: 210.0,
+            height_mm: 297.0,
+            landscape: false,
+            plot_area: "window".into(),
+            scale_to_fit: true,
+            center: true,
+            ..PageSetup::default()
+        };
+        vec![
+            MultiPlotSheet { enabled: true, source: SheetSource::Layout("Layout1".into()), page: layout_page, preview_texture: None },
+            MultiPlotSheet {
+                enabled: true,
+                source: SheetSource::ModelFrame(bounds(1.0, 2.0, 421.0, 299.0)),
+                page: frame_page,
+                preview_texture: None,
+            },
+            sheet(false, SheetSource::Layout("Unchecked".into())),
+        ]
+    }
+
+    /// The layout prints by its layout name, on the printer's own name for A3.
+    fn assert_layout_print_plan(sheet: &PrintPlanSheet) {
+        assert_eq!(sheet.name, "📄 Layout1");
+        assert_eq!(sheet.paper, "ISO A3 (297.00 x 420.00 MM)");
+        assert!(sheet.landscape);
+        let p = &sheet.params;
+        assert_eq!(p["device"], "Test LaserJet");
+        assert_eq!(p["copies"], 3);
+        assert_eq!(p["layout"], "Layout1");
+        assert_eq!(p["paper"], "A3", "the printer's paper of the sheet's size is used");
+        assert_eq!(p["landscape"], json!(true));
+        assert_eq!(p["fit"], json!(false));
+        assert_eq!(p["scale"], json!(0.5));
+        assert_eq!(p["plotStyleTable"], "monochrome.ctb");
+        assert!(p.get("path").is_none() && p.get("window").is_none());
+    }
+
+    /// The model-space frame prints its window fitted to A4, without overwriting Model's saved
+    /// plot style table or lineweights with the page's default "None" and default true.
+    fn assert_model_frame_print_plan(sheet: &PrintPlanSheet) {
+        assert_eq!(sheet.paper, "ISO A4 (210.00 x 297.00 MM)");
+        assert!(!sheet.landscape);
+        let p = &sheet.params;
+        assert_eq!(p["device"], "Test LaserJet");
+        assert_eq!(p["copies"], 3);
+        assert_eq!(p["layout"], "Model");
+        assert_eq!(p["plotArea"], "window");
+        assert_eq!(p["window"], json!([[1.0, 2.0], [421.0, 299.0]]));
+        assert_eq!(p["paper"], "A4");
+        assert_eq!(p["landscape"], json!(false));
+        assert_eq!(p["fit"], json!(true));
+        assert_eq!(p["center"], json!(true));
+        assert!(p.get("plotStyleTable").is_none(), "Model's saved plot style table stays in effect");
+        assert!(p.get("lineweights").is_none(), "Model's saved lineweights stay in effect");
+        assert!(p.get("path").is_none());
+    }
+
+    /// A model sheet that sets its own plot style table and lineweights passes them on.
+    fn assert_model_own_plot_settings_pass_through() {
+        let mut own = sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 100.0, 100.0)));
+        own.page.plot_style_table = "acad.ctb".into();
+        own.page.lineweights = false;
+        let one = print_plan_sheet(&own, &test_printer(), 1).unwrap();
+        assert_eq!(one.params["plotStyleTable"], "acad.ctb");
+        assert_eq!(one.params["lineweights"], json!(false));
+    }
+
+    /// A paper the printer lists by the sheet's own name is kept as it is.
+    fn assert_a_printer_paper_of_the_same_name_is_kept() {
+        let a4 = "ISO A4 (210.00 x 297.00 MM)";
+        let named = printer_device("Named", vec![paper(a4, 210.0, 297.0, [5.0; 4])], true);
+        let mut named_sheet = sheet(true, SheetSource::ModelWindow(bounds(0.0, 0.0, 210.0, 297.0)));
+        named_sheet.page.paper = a4.into();
+        named_sheet.page.width_mm = 210.0;
+        named_sheet.page.height_mm = 297.0;
+        named_sheet.page.landscape = false;
+        assert_eq!(print_plan_sheet(&named_sheet, &named, 1).unwrap().params["paper"], a4);
+    }
+
+    #[test]
+    fn a_print_plan_carries_the_printer_copies_and_each_sheets_page_settings() {
+        let choices = choices_with(vec![test_printer()]);
+        let sheets = print_plan_fixture_sheets();
+        let pending = freeze_pending_print(4, Some(9), 12, "test laserjet", 3, &sheets, &choices).unwrap();
+        assert_eq!(pending.printer, "Test LaserJet", "the printer keeps the device's own name");
+        assert_eq!(pending.copies, 3);
+        assert_eq!((pending.generation, pending.uid, pending.revision), (4, Some(9), 12));
+        assert_eq!(pending.plan.len(), 2, "only the checked sheets are planned");
+        assert_layout_print_plan(&pending.plan[0]);
+        assert_model_frame_print_plan(&pending.plan[1]);
+        assert_model_own_plot_settings_pass_through();
+        assert_a_printer_paper_of_the_same_name_is_kept();
+    }
+
+    #[test]
+    fn copies_are_clamped_to_the_engine_range() {
+        assert_eq!(clamp_copies(0), 1);
+        assert_eq!(clamp_copies(1), 1);
+        assert_eq!(clamp_copies(5), 5);
+        assert_eq!(clamp_copies(MAX_COPIES as u32), MAX_COPIES as u32);
+        assert_eq!(clamp_copies(u32::MAX), MAX_COPIES as u32);
+        let choices = choices_with(vec![test_printer()]);
+        let sheets = vec![sheet(true, SheetSource::Layout("Layout1".into()))];
+        let low = freeze_pending_print(1, None, 1, "Test LaserJet", 0, &sheets, &choices).unwrap();
+        assert_eq!((low.copies, low.plan[0].params["copies"].clone()), (1, json!(1)));
+        let high = freeze_pending_print(1, None, 1, "Test LaserJet", u32::MAX, &sheets, &choices).unwrap();
+        assert_eq!((high.copies, high.plan[0].params["copies"].clone()), (MAX_COPIES as u32, json!(MAX_COPIES)));
+        // No checked sheet: nothing to freeze.
+        let none_checked = vec![sheet(false, SheetSource::Layout("Layout1".into()))];
+        let err = freeze_pending_print(1, None, 1, "Test LaserJet", 1, &none_checked, &choices).unwrap_err();
+        assert!(err.contains("No sheets to plot"), "{err}");
+        // An unknown device name is not a printer to print on.
+        let err = freeze_pending_print(1, None, 1, "No Such Printer", 1, &sheets, &choices).unwrap_err();
+        assert!(err.contains("not available"), "{err}");
+        // A file device is not a system printer either.
+        let file_only = choices_with(vec![printer_device("CADCraft PDF", vec![paper("A4", 210.0, 297.0, [5.0; 4])], false)]);
+        assert!(freeze_pending_print(1, None, 1, "CADCraft PDF", 1, &sheets, &file_only).is_err());
+    }
+
+    #[test]
+    fn a_frozen_print_is_refused_when_the_sheets_drawing_generation_or_printer_changes() {
+        let _guard = super::test_lock();
+        let choices = choices_with(vec![test_printer()]);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        let generation = MULTIPLOT_GEN.load(Ordering::Relaxed);
+        let mut st = default_state(generation, drawing_uid(&app));
+        handle_find_frames(&mut app, &mut st);
+        let layout = sheet(true, SheetSource::Layout("Layout1".into()));
+        st.sheets.push(layout);
+        assert_eq!(st.sheets.iter().filter(|s| s.enabled).count(), 2);
+        // Freeze, exactly as pressing Print does.
+        let freeze = |st: &mut MultiPlotState, app: &CadApp| {
+            let p = freeze_pending_print(st.generation, drawing_uid(app), drawing_revision(app), "Test LaserJet", 2, &st.sheets, &choices).unwrap();
+            st.pending_print = Some(p);
+        };
+        freeze(&mut st, &app);
+        assert_eq!(validate_pending_print(&app, &st, &choices).unwrap().plan.len(), 2, "an unchanged dialog still matches");
+
+        // 1. A checked sheet's paper changed after Print: refused, and Confirm Print prints nothing.
+        let old = st.sheets[0].page.clone();
+        st.sheets[0].page.paper = "ISO A3 (297.00 x 420.00 MM)".into();
+        st.sheets[0].page.width_mm = 297.0;
+        st.sheets[0].page.height_mm = 420.0;
+        let err = validate_pending_print(&app, &st, &choices).unwrap_err();
+        assert!(err.contains("Nothing was printed"), "{err}");
+        let mark = app.session.log_mark();
+        confirm_pending_print(&mut app, &mut st, &choices);
+        let log = app.session.log_since(mark);
+        assert!(log.iter().any(|l| l.contains("Nothing was printed")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("Failed to print") || l.contains("Sent to printer")), "no plot command ran: {log:?}");
+        assert!(st.pending_print.is_none(), "a refused confirmation closes");
+        st.sheets[0].page = old;
+
+        // 2. A sheet was unchecked after Print: the plan no longer matches.
+        freeze(&mut st, &app);
+        st.sheets[1].enabled = false;
+        assert!(validate_pending_print(&app, &st, &choices).is_err());
+        st.sheets[1].enabled = true;
+
+        // 3. The drawing was edited after Print (its revision changed).
+        freeze(&mut st, &app);
+        app.session.execute("rectang", &json!({ "p1": [500.0, 0.0], "p2": [600.0, 100.0] })).unwrap();
+        let err = validate_pending_print(&app, &st, &choices).unwrap_err();
+        assert!(err.contains("Nothing was printed"), "{err}");
+
+        // 4. The dialog was opened again (another generation).
+        let mut st_new = default_state(generation, drawing_uid(&app));
+        st_new.sheets = st.sheets.clone();
+        freeze(&mut st_new, &app);
+        MULTIPLOT_GEN.fetch_add(1, Ordering::Relaxed);
+        assert!(validate_pending_print(&app, &st_new, &choices).is_err());
+        st_new.generation = MULTIPLOT_GEN.load(Ordering::Relaxed);
+
+        // 5. Another drawing became active (another uid).
+        freeze(&mut st_new, &app);
+        app.session.execute("new", &json!({})).unwrap();
+        assert_ne!(drawing_uid(&app), st_new.uid);
+        assert!(validate_pending_print(&app, &st_new, &choices).is_err());
+
+        // 6. The printer is no longer listed: refused before anything is printed.
+        let mut app2 = CadApp::new(Session::new(), crate::Services::default());
+        app2.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app2.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        let mut st2 = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app2));
+        handle_find_frames(&mut app2, &mut st2);
+        let p = freeze_pending_print(st2.generation, drawing_uid(&app2), drawing_revision(&app2), "Test LaserJet", 1, &st2.sheets, &choices).unwrap();
+        st2.pending_print = Some(p);
+        let without = choices_with(vec![]);
+        let err = validate_pending_print(&app2, &st2, &without).unwrap_err();
+        assert!(err.contains("no longer available"), "{err}");
+        let mark = app2.session.log_mark();
+        confirm_pending_print(&mut app2, &mut st2, &without);
+        assert!(st2.pending_print.is_none());
+        let log = app2.session.log_since(mark);
+        assert!(log.iter().any(|l| l.contains("no longer available")), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("Failed to print") || l.contains("Sent to printer")), "no plot command ran: {log:?}");
+    }
+
+    #[test]
+    fn pressing_print_freezes_a_confirmation_that_cancel_drops() {
+        let _guard = super::test_lock();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        let choices = choices_with(vec![test_printer()]);
+        assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let mut open = true;
+        let draw = |app: &mut CadApp, open: &mut bool, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                dialog_with_choices(app, ui.ctx(), open, &choices);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        draw(&mut app, &mut open, Vec::new());
+        find_frames_on_stored_state(&mut app, &ctx);
+        // Two copies to print.
+        let mut st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
+        st.print_copies = 2;
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
+        let out = draw(&mut app, &mut open, Vec::new());
+        // Press Print: nothing is sent; the confirmation freezes the printer, copies and sheet.
+        let at = find_text_rect_exact(&out, crate::tl!("Print")).expect("the action bar has a Print button").center();
+        draw(&mut app, &mut open, vec![egui::Event::PointerMoved(at)]);
+        draw(&mut app, &mut open, vec![pointer_button(at, true)]);
+        draw(&mut app, &mut open, vec![pointer_button(at, false)]);
+        draw(&mut app, &mut open, Vec::new());
+        let out = draw(&mut app, &mut open, Vec::new());
+        let pending = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().pending_print.clone().expect("Print opens a confirmation");
+        assert_eq!(pending.printer, "Test LaserJet");
+        assert_eq!(pending.copies, 2);
+        assert_eq!(pending.plan.len(), 1);
+        assert_eq!(pending.plan[0].params["device"], "Test LaserJet");
+        assert_eq!(pending.plan[0].params["copies"], 2);
+        assert!(
+            !app.session.log.iter().any(|l| l.contains("Sent to printer") || l.contains("Failed to print")),
+            "nothing went to the printer before confirming"
+        );
+        // The confirmation shows the printer, sheet count, copies, paper and orientation.
+        assert!(find_text_rect_exact(&out, crate::tl!("Check before printing")).is_some(), "the confirmation window is open");
+        assert!(find_text_rect(&out, "Test LaserJet").is_some(), "the printer is shown");
+        assert!(find_text_rect_exact(&out, "2").is_some(), "the copies count is shown");
+        let sheet_line = crate::tf!(
+            "{n}. {name} — {paper} ({orientation})",
+            n = 1,
+            name = pending.plan[0].name,
+            paper = pending.plan[0].paper,
+            orientation = crate::tl!("Portrait")
+        );
+        assert!(find_text_rect_exact(&out, &sheet_line).is_some(), "the sheet's paper and orientation are shown: {sheet_line}");
+        // Cancel drops it: nothing is printed and the confirmation closes.
+        let cancel_at = find_text_rect_exact(&out, crate::tl!("Cancel")).expect("Cancel button").center();
+        draw(&mut app, &mut open, vec![egui::Event::PointerMoved(cancel_at)]);
+        draw(&mut app, &mut open, vec![pointer_button(cancel_at, true)]);
+        let _ = draw(&mut app, &mut open, vec![pointer_button(cancel_at, false)]);
+        assert!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().pending_print.is_none(), "Cancel clears the pending print");
+        // The confirmation closes from the next frame on.
+        let out = draw(&mut app, &mut open, Vec::new());
+        assert!(find_text_rect_exact(&out, crate::tl!("Check before printing")).is_none(), "the confirmation window is gone");
+        assert!(!app.session.log.iter().any(|l| l.contains("Sent to printer") || l.contains("Failed to print")));
+    }
+
+    #[test]
+    fn closing_the_dialog_or_switching_drawings_drops_a_pending_print() {
+        let _guard = super::test_lock();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.execute("layer.new", &json!({ "name": "paper", "current": true })).unwrap();
+        app.session.execute("rectang", &json!({ "p1": [0.0, 0.0], "p2": [210.0, 297.0] })).unwrap();
+        let choices = choices_with(vec![test_printer()]);
+        assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 900.0));
+        let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+        handle_find_frames(&mut app, &mut st);
+        st.pending_print =
+            Some(freeze_pending_print(st.generation, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", 1, &st.sheets, &choices).unwrap());
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
+        // Closing the dialog (its window's X or Close) clears a pending confirmation.
+        let mut open = false;
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            dialog_with_choices(&mut app, ui.ctx(), &mut open, &choices);
+        });
+        out.textures_delta.clear();
+        assert!(temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap().pending_print.is_none(), "closing the dialog drops the pending print");
+        // Switching to another drawing starts the dialog afresh: no pending print from the old drawing.
+        let mut open = true;
+        assert!(super::super::route(&mut app, "multiplot", &Value::Null).is_some());
+        let mut st = default_state(MULTIPLOT_GEN.load(Ordering::Relaxed), drawing_uid(&app));
+        handle_find_frames(&mut app, &mut st);
+        st.pending_print =
+            Some(freeze_pending_print(st.generation, drawing_uid(&app), drawing_revision(&app), "Test LaserJet", 1, &st.sheets, &choices).unwrap());
+        set_temp(&ctx, MULTIPLOT_STATE_KEY, st);
+        app.session.execute("new", &json!({})).unwrap();
+        let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(raw, |ui| {
+            dialog_with_choices(&mut app, ui.ctx(), &mut open, &choices);
+        });
+        out.textures_delta.clear();
+        let st = temp::<MultiPlotState>(&ctx, MULTIPLOT_STATE_KEY).unwrap();
+        assert!(st.pending_print.is_none(), "the new drawing's dialog has no pending print");
+        assert_eq!(st.uid, drawing_uid(&app));
     }
 }

@@ -1949,3 +1949,22 @@ menu	Util	유틸
 	Drag on the drawing with the left button to circle an area — only the objects inside are sent with the request	도면 위에서 왼쪽 버튼으로 동그라미를 그려 영역을 표시합니다 — 영역 안 객체만 요청에 함께 보냅니다
 	Red pen area: {count} objects selected · ({x1}, {y1})~({x2}, {y2})	빨간 펜 영역: 객체 {count}개 선택됨 · ({x1}, {y1})~({x2}, {y2})
 	Drag on the drawing with the left button; Esc leaves the red pen	도면 위에서 왼쪽 버튼으로 드래그하세요 · Esc로 빨간 펜 끄기
+# KS v5.10 Multi-Plot system printer printing
+	No system printer found. Install or connect a printer, or save PDFs instead.	시스템 프린터를 찾을 수 없습니다. 프린터를 설치하거나 연결한 뒤 다시 시도하거나, PDF로 저장하세요.
+	Printer:	프린터:
+	The checked sheets are printed on this system printer after you confirm	확인 후 체크한 시트를 이 시스템 프린터로 인쇄합니다
+	Copies:	부수:
+	Number of copies of each sheet (1 to 999)	시트마다 인쇄할 부수 (1~999)
+	Print the checked sheets on the chosen system printer (asks for confirmation first)	선택한 시스템 프린터로 체크한 시트를 인쇄합니다 (먼저 확인창이 뜹니다)
+	Check before printing	인쇄 전 확인
+	Sheets:	시트 수:
+	{n}. {name} — {paper} ({orientation})	{n}. {name} — {paper} ({orientation})
+	Nothing is sent to the printer until you press Confirm Print.	인쇄 확인을 누르기 전에는 프린터로 아무것도 보내지 않습니다.
+	Confirm Print	인쇄 확인
+	Printer {printer} is not available: choose a system printer or save PDFs instead.	프린터 {printer}을(를) 사용할 수 없습니다. 시스템 프린터를 고르거나 PDF로 저장하세요.
+	Nothing was printed: the printer {printer} is no longer available. Press Print again to choose a printer.	인쇄하지 않았습니다: 프린터 {printer}을(를) 더 이상 사용할 수 없습니다. 인쇄를 다시 눌러 프린터를 고르세요.
+	No print is waiting for confirmation.	확인을 기다리는 인쇄가 없습니다.
+	Nothing was printed: the drawing or sheets changed after you pressed Print. Press Print again to confirm the current sheets.	인쇄하지 않았습니다: 인쇄를 누른 뒤 도면이나 시트가 바뀌었습니다. 인쇄를 다시 눌러 현재 시트로 확인하세요.
+	Cannot build the print settings for a sheet.	시트의 인쇄 설정을 만들 수 없습니다.
+	Sent to printer {printer}: {succeeded} succeeded, {failed} failed	프린터 {printer}(으)로 보냄: {succeeded}개 성공, {failed}개 실패
+	Failed to print {name}: {error}	{name} 인쇄 실패: {error}
