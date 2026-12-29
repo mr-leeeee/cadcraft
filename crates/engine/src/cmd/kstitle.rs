@@ -798,7 +798,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "KS Title Block..."])
             .alias(&["kstb", "kstitleblock"])
             .params(
-                "{size?: a1|a2|a3|a4 (default: the KS frame in the drawing, else a4), scale?: number > 0 (drawing scale; default: the frame's scale, else 1), orientation?: landscape|portrait (default: the frame's), origin?: [x, y] (sheet bottom-left; default: the frame's), bindingMargin?: mm (default 25), company? (회사명), drawingTitle? (품명/도면 제목), drawingNo? (도면번호), author? (작성자), checked? (검토/승인, optional column), date? (작성일, YYYY-MM-DD; empty = today), revision? (리비전, default A; shown as 도면번호 (REV A)), material? (재질), projection?: third|first (제3각법 default / 제1각법), scaleText? (척도 글자 덮어쓰기; default the sheet's scale label), revisions?: [{rev, date, description, by}] (revision table rows, top to bottom), revisionTable?: bool (default true; the table is drawn when revisions has rows), replaceExisting?: bool (default true; removes the earlier title block and the simple kspaper title box)} → {size, sizeKey, orientation, scale, scaleLabel, origin, innerBorder, block, revisionTable, revisionRows, fields: {company, drawingTitle, drawingNo, scale, author, checked, date, revision, material, projection, projectionKey}, replaceExisting, removed, handles, layer, layers, message}: draws the full KS title block in the bottom-right corner of the KS paper frame's inner border (품명·회사명·척도·투상법·작성자·검토·일자·용지·재질·도면번호 and the optional revision table) as plain TEXT and lines on layer KSP_TITLE (xdata KS_TITLE) so every field can be edited with TEXTEDIT and the BOM scan ignores it",
+                "{size?: a1|a2|a3|a4 (default: the KS frame in the drawing, else a4), scale?: number > 0 (drawing scale; default: the frame's scale, else 1), orientation?: landscape|portrait (default: the frame's), origin?: [x, y] (sheet bottom-left; default: the frame's), bindingMargin?: mm (default 20), company? (회사명), drawingTitle? (품명/도면 제목), drawingNo? (도면번호), author? (작성자), checked? (검토/승인, optional column), date? (작성일, YYYY-MM-DD; empty = today), revision? (리비전, default A; shown as 도면번호 (REV A)), material? (재질), projection?: third|first (제3각법 default / 제1각법), scaleText? (척도 글자 덮어쓰기; default the sheet's scale label), revisions?: [{rev, date, description, by}] (revision table rows, top to bottom), revisionTable?: bool (default true; the table is drawn when revisions has rows), replaceExisting?: bool (default true; removes the earlier title block and the simple kspaper title box)} → {size, sizeKey, orientation, scale, scaleLabel, origin, innerBorder, block, revisionTable, revisionRows, fields: {company, drawingTitle, drawingNo, scale, author, checked, date, revision, material, projection, projectionKey}, replaceExisting, removed, handles, layer, layers, message}: draws the full KS title block in the bottom-right corner of the KS paper frame's inner border (품명·회사명·척도·투상법·작성자·검토·일자·용지·재질·도면번호 and the optional revision table) as plain TEXT and lines on layer KSP_TITLE (xdata KS_TITLE) so every field can be edited with TEXTEDIT and the BOM scan ignores it",
             ),
     ]
 }
@@ -848,7 +848,7 @@ mod tests {
         assert_eq!(r["scale"], 2.0);
         assert_eq!(r["scaleLabel"], "1:2");
         assert_eq!(r["origin"], json!([0.0, 0.0]));
-        assert_eq!(r["innerBorder"], json!([[50.0, 20.0], [820.0, 574.0]]));
+        assert_eq!(r["innerBorder"], json!([[40.0, 20.0], [820.0, 574.0]]));
         assert_eq!(r["layer"], "KSP_TITLE");
         assert_eq!(r["revisionTable"], true);
         assert_eq!(r["revisionRows"], 2);
@@ -916,7 +916,7 @@ mod tests {
         assert!(texts.iter().any(|t| t == "A4 (297×210)"), "{texts:?}");
         let today_text = today();
         assert_eq!(r["fields"]["date"], today_text);
-        assert!(texts.iter().any(|t| *t == today_text), "{texts:?}");
+        assert!(texts.contains(&today_text), "{texts:?}");
         // Empty drawing number draws no number and no "(REV A)" suffix.
         assert!(!texts.iter().any(|t| t.contains("REV A")), "{texts:?}");
         assert_eq!(r["message"], "A4 1:1 KS 표제란이 기입되었습니다.");
@@ -936,7 +936,7 @@ mod tests {
         let texts = texts_on(d, LAYER_TITLE);
         assert!(texts.iter().any(|t| t == "A2 (420×594)"), "{texts:?}");
         // The block ends at the inner border's right edge and starts at its bottom edge.
-        let inner = [100.0 + 50.0, 50.0 + 20.0, 100.0 + 840.0 - 20.0, 50.0 + 1188.0 - 20.0];
+        let inner = [100.0 + 40.0, 50.0 + 20.0, 100.0 + 840.0 - 20.0, 50.0 + 1188.0 - 20.0];
         let block = r["block"].as_array().unwrap();
         assert_eq!(block[1][0].as_f64().unwrap(), inner[2]);
         assert_eq!(block[0][1].as_f64().unwrap(), inner[1]);
@@ -1137,7 +1137,7 @@ mod tests {
         assert_eq!(r["orientation"], "landscape");
         assert_eq!(r["scale"], 1.0);
         assert_eq!(r["origin"], json!([0.0, 0.0]));
-        assert_eq!(r["innerBorder"], json!([[25.0, 10.0], [287.0, 200.0]]));
+        assert_eq!(r["innerBorder"], json!([[20.0, 10.0], [287.0, 200.0]]));
         let d = s.doc().unwrap();
         // The block is 130 mm wide and ends at the inner border's right edge.
         let block = r["block"].as_array().unwrap();

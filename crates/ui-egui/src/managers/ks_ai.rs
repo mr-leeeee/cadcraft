@@ -227,7 +227,7 @@ const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 �
 - kspaper — KS 도곽(용지 테두리·간단 표제란·KS 도면층·KS 치수 스타일):
   kspaper{size:"a1"|"a2"|"a3"|"a4" (문자열, 기본 "a4"), scale: 양수 숫자 (기본 1),
           orientation:"landscape"|"portrait" (기본 "landscape"), title_block?: bool (기본 true),
-          binding_margin?: mm (기본 25), replace_existing?: bool (기본 true), draw_frame?: bool (기본 true),
+          binding_margin?: mm (기본 20), replace_existing?: bool (기본 true), draw_frame?: bool (기본 true),
           at?: [x,y], title_fields?: kstitle 항목 객체}
   - scale 은 반드시 양수 "숫자"로: 1:1 → 1, 1:2 → 2, 2:1 → 0.5, 1:1.5 → 1.5. "1:1"·"1:2" 같은 문자열 금지.
   - 예: {"cmd":"kspaper","params":{"size":"a3","scale":2,"orientation":"landscape"},"label":"A3 1:2 도곽"}
@@ -267,6 +267,12 @@ const SYSTEM_PROMPT: &str = r#"당신은 CADCraft(한국 기계제도 CAD)의 �
     예: y 범위가 0~50인 도형의 위쪽 가로 치수는 at:[중간 x, 65] 처럼 extents 밖으로 띄웁니다.
   - 사용자가 도형·제품 치수를 요청하면 사각형 1~2개 대표 치수만 찍고 멈추지 말고, 전달된 형상의 모든 수평·수직 외곽 변과 단차(계단) 변에 빠짐없이 dimlinear 를 넣으세요.
     겹치지 않게 수평 치수는 위/아래 바깥으로, 수직 치수는 좌/우 바깥으로 정렬합니다.
+  - KS B 0001:2025 치수 배치 5규칙(11.1·11.3·11.5)을 지키세요:
+    ① 같은 치수는 한 번만 기입하고, 꼭 필요한 치수는 가장 잘 보이는 주 투상도(정면도)에 집중하세요.
+    ② 기준면(가장 중요한 면이나 중심선)을 정하고, 거기서부터의 치수를 같은 방향으로 나란한 계단식으로 배열하세요.
+    ③ 단차가 많은 곳은 직렬(연속) 치수로 적고, 바깥쪽에 전체 치수 한 줄을 함께 기입하세요.
+    ④ 한 도면 안에서는 치수 단말 기호(화살표·점 등)를 한 가지로 통일하세요.
+    ⑤ 반복되는 같은 지름의 홀은 매번 치수를 적지 말고 H1·H2처럼 문자 기호를 붙여 표(예: ksholetable)로 한 번에 기입하세요.
 - [현재 도면 정보]의 "객체 좌표" 목록에 있는 handle 로 기존 객체를 고치거나 치수를 달 수 있습니다:
   - move{handles:["1A"], delta:[dx,dy]} (또는 from/to), copy{handles:["1A"], delta:[dx,dy], count?: n},
     rotate{handles:["1A"], base:[x,y], angle: 도}, scale{handles:["1A"], base:[x,y], factor: 배율}
@@ -3142,6 +3148,29 @@ mod tests {
             assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
         }
         assert!(SYSTEM_PROMPT.contains("[현재 도면 정보] 또는 [빨간 펜 표시 영역] 블록이 있으면"), "both blocks are reference only");
+    }
+
+    #[test]
+    fn system_prompt_spells_out_the_five_ks_b_0001_dimension_placement_rules() {
+        // KS B 0001:2025 11.1·11.3·11.5: no duplicate dimensions, datum-based parallel steps,
+        // chain + overall dimension, one terminal symbol, and repeated holes by letter/table.
+        for needle in [
+            "KS B 0001:2025 치수 배치 5규칙(11.1·11.3·11.5)",
+            "같은 치수는 한 번만 기입",
+            "주 투상도(정면도)에 집중",
+            "기준면(가장 중요한 면이나 중심선)",
+            "나란한 계단식으로 배열",
+            "직렬(연속) 치수",
+            "바깥쪽에 전체 치수 한 줄",
+            "치수 단말 기호(화살표·점 등)를 한 가지로 통일",
+            "반복되는 같은 지름의 홀",
+            "H1·H2처럼 문자 기호",
+            "표(예: ksholetable)로 한 번에 기입",
+        ] {
+            assert!(SYSTEM_PROMPT.contains(needle), "SYSTEM_PROMPT is missing {needle:?}");
+        }
+        // The new rules sit in the dimension section and do not replace the earlier outside/red-pen rules.
+        assert!(SYSTEM_PROMPT.contains("도형 전체 외곽(extents) 바깥쪽") && SYSTEM_PROMPT.contains("[빨간 펜 표시 영역] 블록이 있으면"));
     }
 
     #[test]

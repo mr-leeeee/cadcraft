@@ -108,8 +108,8 @@ mod calc;
 pub use calc::{
     BEARING_RATING_TSV, BOLT_GRADES, BearingRating, BoltGrade, CalcInput, CalcResult, CalcRow, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS,
     GEAR_MODULES, KEY_MATERIALS, KeyMaterial, SHAFT_MATERIALS, ShaftMaterial, VBELT_SECTIONS, VbeltSection, bearing_rating, bearing_ratings,
-    bearing_sizes, bolt_grade, bolt_sizes, calc_json, calc_table_drawing, compute_calc, compute_calc_json, gear_material, key_material,
-    parse_calc_params, parse_magnification, shaft_material, translate_drawing, vbelt_section,
+    bearing_sizes, bolt_grade, bolt_grade_for_size, bolt_sizes, calc_json, calc_table_drawing, compute_calc, compute_calc_json, gear_material,
+    key_material, parse_calc_params, parse_magnification, shaft_material, translate_drawing, vbelt_section,
 };
 mod detail;
 pub use detail::{

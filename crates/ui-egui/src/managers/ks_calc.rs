@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
     BOLT_GRADES, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, VBELT_SECTIONS, Verdict,
-    bearing_rating, bearing_sizes, bolt_sizes, compute_calc_json, default_key_length, find_key, keyways, vbelt_section,
+    bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length, find_key, keyways, vbelt_section,
 };
 use egui::{Color32, RichText, Stroke, vec2};
 use serde_json::{Value, json};
@@ -38,6 +38,21 @@ pub(crate) fn tab_label_key(tab: CalcTab) -> &'static str {
 
 fn tab_label(tab: CalcTab) -> &'static str {
     crate::i18n::t(tab_label_key(tab))
+}
+
+/// Plain-language name of a bolt property class shown in the combo box, e.g. `8.8 (기계 표준)`.
+/// The i18n source key is the English wording; an unknown class falls back to its own key.
+fn bolt_grade_text(key: &str) -> String {
+    let src = match key {
+        "4.8" => "4.8 (mild steel)",
+        "8.8" => "8.8 (machine standard)",
+        "10.9" => "10.9 (high strength)",
+        "12.9" => "12.9 (extra high strength)",
+        "A2-70" => "A2-70 (stainless 304)",
+        "A4-80" => "A4-80 (stainless 316)",
+        _ => return key.to_string(),
+    };
+    crate::i18n::t(src).to_string()
 }
 
 /// Whether the calculator palette is open (for the toolbar button highlight).
@@ -373,9 +388,12 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             if let Some(s) = combo_row(ui, "ksc_bolt_size", crate::i18n::t("Call size"), &st.bolt_size, &sizes) {
                 st.bolt_size = s;
             }
-            let grades: Vec<String> = BOLT_GRADES.iter().map(|g| g.key.to_string()).collect();
-            if let Some(g) = combo_row(ui, "ksc_bolt_grade", crate::i18n::t("Property class"), &st.bolt_grade, &grades) {
-                st.bolt_grade = g;
+            let grades: Vec<String> = BOLT_GRADES.iter().map(|g| bolt_grade_text(g.key)).collect();
+            let disp = bolt_grade_text(&st.bolt_grade);
+            if let Some(pick) = combo_row(ui, "ksc_bolt_grade", crate::i18n::t("Property class"), &disp, &grades)
+                && let Some(g) = BOLT_GRADES.iter().find(|g| bolt_grade_text(g.key) == pick)
+            {
+                st.bolt_grade = g.key.to_string();
             }
             ui.add_space(4.0);
             if num_row(ui, crate::i18n::t("Friction coefficient K"), &mut st.bolt_k, 0.05..=0.60, 0.01, "", 3) {
@@ -465,6 +483,9 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             });
             num_row(ui, crate::i18n::t("Allowable shear stress τa"), &mut st.key_tau, 1.0..=1000.0, 1.0, " MPa", 0);
             num_row(ui, crate::i18n::t("Allowable bearing stress σa"), &mut st.key_sigma, 1.0..=1000.0, 1.0, " MPa", 0);
+            ui.label(
+                RichText::new(crate::i18n::t("Cast iron or aluminum hub: lower σa (reference value — check the maker's catalog)")).weak().small(),
+            );
         }
         CalcTab::Bearing => {
             let sizes: Vec<String> = bearing_sizes().into_iter().map(str::to_string).collect();
@@ -781,7 +802,12 @@ fn bolt_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
     if st.bolt_v > 0.0 {
         dg.label([150.0, 14.0], egui::Align2::CENTER_CENTER, format!("V = {} kN", fnum(st.bolt_v, 2)), true);
     }
-    dg.label([294.0, 14.0], egui::Align2::RIGHT_CENTER, format!("{size} · {}", st.bolt_grade), false);
+    // The caption marks an 8.8 bolt above M16, where Re 660 / Rm 830 MPa (ISO 898-1) apply.
+    let caption = match bolt_grade_for_size(&st.bolt_grade, &size) {
+        Some(g) if g.standard.contains("M16 초과") => format!("{size} · {} (M16 초과)", g.key),
+        _ => format!("{size} · {}", st.bolt_grade),
+    };
+    dg.label([294.0, 14.0], egui::Align2::RIGHT_CENTER, caption, false);
     dg.label([6.0, 112.0], egui::Align2::LEFT_CENTER, format!("K = {}", fnum(st.bolt_k, 3)), true);
     dg
 }
@@ -1191,6 +1217,8 @@ struct TabHelp {
     uses: &'static str,
     inputs: &'static [(&'static str, &'static str)],
     result: &'static str,
+    /// Plain-language tips under "재질·등급 고르는 법": which material/grade to pick and what to do on Warn/NG.
+    materials: &'static [&'static str],
 }
 
 fn tab_help(tab: CalcTab) -> TabHelp {
@@ -1200,8 +1228,8 @@ fn tab_help(tab: CalcTab) -> TabHelp {
             inputs: &[
                 ("Bolt size (M3~M36)", "M12 means the thread is 12 mm across, like a ruler."),
                 (
-                    "Property class (4.8~12.9)",
-                    "How strong the bolt steel is. 8.8 stretches for good at 640 MPa, 12.9 at 1080 MPa. A bigger number is a stronger bolt.",
+                    "Property class (4.8~12.9, A2-70, A4-80)",
+                    "How strong the bolt steel is. 8.8 holds 640 MPa up to M16 and 660 MPa above M16; 12.9 holds 1080 MPa. A2-70 and A4-80 are stainless (450 and 600 MPa, reference values).",
                 ),
                 ("Friction coefficient K", "How slippery the thread and the contact face are. About 0.20 dry, 0.12 with oil."),
                 (
@@ -1214,6 +1242,13 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ),
             ],
             result: "Green OK: the bolt has at least 1.2 times the strength it needs. Amber: it is close to the limit. Red NG: the bolt stretches or shears, so pick a bigger size or a higher class (8.8 to 10.9).",
+            materials: &[
+                "Read the marking on the bolt head: 4.8 ordinary steel, 8.8 general machine bolt, 10.9 high strength, 12.9 extra high strength, A2-70 stainless 304, A4-80 stainless 316.",
+                "K is the friction of the thread: about 0.20 dry and 0.12 with oil — press Dry or Lubricated to fill it in.",
+                "Choose stainless (A2-70, A4-80) for outdoors, water or food areas; it is weaker than a 10.9 steel bolt. An 8.8 bolt above M16 is recalculated automatically with Re 660 MPa and Rm 830 MPa (ISO 898-1).",
+                "If the result is Amber or Red, go one size larger first (M12 to M16) or one grade higher, then check the shear load V.",
+                "The stainless values (Re 450/600 MPa, Rm 700/800 MPa) are ISO 3506-1 minimums for M20 and below — reference values; check the maker's catalog.",
+            ],
         },
         CalcTab::Shaft => TabHelp {
             uses: "A shaft is the turning rod that carries power from a motor to a machine. This tab works out how thick the shaft must be so it does not twist or bend.",
@@ -1224,6 +1259,11 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ("Chosen shaft diameter d", "The thickness you want to use (mm). Tick the box to compare it with the smallest size the shaft needs."),
             ],
             result: "Green: your chosen d stays under the allowed stress with a 1.2 safety margin. Red: the stress τ is over τa, so use at least the minimum diameter d_min shown.",
+            materials: &[
+                "SM45C is ordinary machine steel, SCM440 is for heavy loads, and SUS304 or SUS316 resists rust.",
+                "Pick the (반복) preset when the load repeats or changes; use the (정하중) preset for a steady load.",
+                "SUS316 and SS400 (반복) are conservative reference values — check the maker's catalog. If the result is Amber or Red, make the shaft thicker or pick a stronger steel.",
+            ],
         },
         CalcTab::Key => TabHelp {
             uses: "A parallel key is a small steel block put into a groove between the shaft and the wheel on it, so both turn together. This tab checks whether the key is long and thick enough for the torque.",
@@ -1240,6 +1280,11 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ),
             ],
             result: "Three green lines mean the key passes cutting, squeezing and length. If one is red, make the key longer L first; if it still fails, use the next larger key section for d.",
+            materials: &[
+                "S45C and SS400 are the usual key steels. SUS304 is for stainless parts — reference values; check the maker's catalog.",
+                "If the hub (the wheel on the shaft) is cast iron or aluminum, lower the bearing stress σa — they are much softer than steel.",
+                "If the result is Amber or Red, make the key longer L first, then use the next larger key size for d.",
+            ],
         },
         CalcTab::Bearing => TabHelp {
             uses: "A ball bearing lets a shaft spin inside a ring of steel balls. This tab predicts how many hours it can turn before 1 bearing in 10 starts to fail (that is L10h).",
@@ -1254,6 +1299,10 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ("Speed N / Target life", "N is how fast the shaft turns (rpm). Target life is the hours you want the bearing to last."),
             ],
             result: "Green: L10h is longer than your target life. Amber: it reaches 80% to 100% of the target. Red: it is shorter, so pick a bearing with a bigger C, lighten the load or turn slower.",
+            materials: &[
+                "A bearing is picked by its number, not by material: the maker's catalog gives C and C0.",
+                "If the result is Amber or Red, choose a bigger bearing number (6204 to 6206), or type the maker's C and C0 directly.",
+            ],
         },
         CalcTab::Gear => TabHelp {
             uses: "Two gears that touch pass turning force from one shaft to the next. The small one is the pinion (z1) and the big one is the gear (z2). This tab works out their sizes and checks whether the teeth break.",
@@ -1271,6 +1320,11 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ("Gear material / σa", "The gear steel and the bending stress its teeth may take (MPa)."),
             ],
             result: "Green: the teeth are 1.2 times stronger than the load needs. Red: the tooth stress σ is over the allowed σa, so make the gear wider (bigger b), use a larger module m or a stronger steel.",
+            materials: &[
+                "S45C is the usual gear steel, SCM440 is stronger, SUS304 is stainless, GC200 is cast iron, and MC nylon resin is for light, quiet gears.",
+                "GC200 cast iron and MC nylon resin values are conservative references — check the gear maker's catalog.",
+                "If the result is Amber or Red, make the gear wider (b), use a larger module m, or pick a stronger material.",
+            ],
         },
         CalcTab::Vbelt => TabHelp {
             uses: "A V-belt is the rubber belt that carries power from a small pulley on the motor to a big pulley on the machine, like a bicycle chain. This tab works out the belt length and the distance between the pulleys.",
@@ -1287,6 +1341,10 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ("Pulley 1 speed N1", "How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it."),
             ],
             result: "Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.",
+            materials: &[
+                "V-belts are rubber: M, A, B and C are sizes from small to large. Pick the section from the pulley maker's catalog.",
+                "If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.",
+            ],
         },
     }
 }
@@ -1309,6 +1367,11 @@ fn draw_help(ui: &mut egui::Ui, tab: CalcTab) {
         ui.add_space(4.0);
         ui.label(RichText::new(crate::i18n::t("How to read the result")).strong().color(t.text));
         ui.label(RichText::new(crate::i18n::t(help.result)).color(t.text));
+        ui.add_space(4.0);
+        ui.label(RichText::new(crate::i18n::t("How to choose material and grade")).strong().color(t.text));
+        for tip in help.materials {
+            ui.label(RichText::new(format!("· {}", crate::i18n::t(tip))).color(t.text));
+        }
     });
 }
 
@@ -1854,10 +1917,20 @@ mod tests {
                 assert!(!term.is_empty() && !meaning.is_empty(), "{tab:?}: empty help row");
                 assert_ne!(term, meaning, "{tab:?}: term repeats its meaning");
             }
+            assert!(help.materials.len() >= 2, "{tab:?}: only {} material tips", help.materials.len());
+            for &tip in help.materials {
+                assert!(tip.len() > 20, "{tab:?}: short material tip: {tip}");
+                assert!(!tip.contains(['\t', '\n', '{', '}']), "{tab:?}: material tip needs cleaning: {tip:?}");
+                assert_ne!(crate::i18n::tr("ko", tip), tip, "{tab:?}: missing ko translation: {tip}");
+                assert_ne!(crate::i18n::tr("zh", tip), tip, "{tab:?}: missing zh translation: {tip}");
+            }
             assert!(seen_uses.insert(help.uses), "{tab:?}: duplicate guide text");
             // The source keys end up in a tab-separated catalog: no tabs or newlines, or no placeholders.
-            let keys: Vec<&str> =
-                std::iter::once(help.uses).chain(std::iter::once(help.result)).chain(help.inputs.iter().flat_map(|(a, b)| [*a, *b])).collect();
+            let keys: Vec<&str> = std::iter::once(help.uses)
+                .chain(std::iter::once(help.result))
+                .chain(help.inputs.iter().flat_map(|(a, b)| [*a, *b]))
+                .chain(help.materials.iter().copied())
+                .collect();
             for s in keys {
                 assert!(!s.contains(['\t', '\n', '{', '}']), "{tab:?}: help key needs cleaning: {s:?}");
                 // The guide is Korean-first: both catalogs must carry every line, and fall back to none of them.
@@ -1865,7 +1938,13 @@ mod tests {
                 assert_ne!(crate::i18n::tr("zh", s), s, "{tab:?}: missing zh translation: {s}");
             }
         }
-        for chrome in ["? Help", "When do you use this? (easy words)", "What the input boxes mean", "How to read the result"] {
+        for chrome in [
+            "? Help",
+            "When do you use this? (easy words)",
+            "What the input boxes mean",
+            "How to read the result",
+            "How to choose material and grade",
+        ] {
             assert_ne!(crate::i18n::tr("ko", chrome), chrome, "missing ko translation: {chrome}");
             assert_ne!(crate::i18n::tr("zh", chrome), chrome, "missing zh translation: {chrome}");
         }
@@ -1874,14 +1953,16 @@ mod tests {
         assert!(!State::new(1, None).help_open);
     }
 
-    /// The help card paints inside the palette width with the three sections for the active tab.
+    /// The help card paints inside the palette width with all four sections (use, inputs, result,
+    /// material & grade tips) for the active tab.
     #[test]
     fn help_card_paints_the_three_sections_of_the_active_tab() {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         crate::theme::install_fonts(&ctx, "en");
         ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 900.0));
+        // Tall enough for the whole card including the "재질·등급 고르는 법" material tips (the palette itself scrolls).
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 1400.0));
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         for tab in CalcTab::ALL {
             let help = tab_help(tab);
@@ -1895,12 +1976,15 @@ mod tests {
                 collect_painted_text(&clipped.shape, clipped.clip_rect, &mut texts);
             }
             let joined = texts.iter().map(|(t, ..)| t.as_str()).collect::<Vec<_>>().join(" ");
-            for needle in ["When do you use this? (easy words)", "What the input boxes mean", "How to read the result"] {
+            for needle in
+                ["When do you use this? (easy words)", "What the input boxes mean", "How to read the result", "How to choose material and grade"]
+            {
                 assert!(joined.contains(needle), "{tab:?}: missing section {needle:?} in {joined}");
             }
             assert!(joined.contains(help.uses), "{tab:?}: use line not painted: {joined}");
             assert!(joined.contains(help.inputs[0].0), "{tab:?}: first input term not painted: {joined}");
             assert!(joined.contains(help.result), "{tab:?}: result line not painted: {joined}");
+            assert!(joined.contains(crate::i18n::t(help.materials[0])), "{tab:?}: material tip not painted: {joined}");
             for (text, rect, clip) in &texts {
                 assert!(clip.contains_rect(rect.expand(0.5)), "{tab:?}: help text {text:?} {rect:?} is clipped by {clip:?}");
             }
@@ -1976,6 +2060,73 @@ mod tests {
         let painted = frame(&ctx, &mut app, vec![]);
         let joined = painted.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" ");
         assert!(!joined.contains("When do you use this? (easy words)"), "the guide card is hidden again");
+    }
+
+    /// The bolt property-class combo shows a plain-language name beside each class, and the
+    /// diagram caption marks an 8.8 bolt above M16 (where Re 660 / Rm 830 MPa apply).
+    #[test]
+    fn bolt_grade_names_are_plain_korean_and_diagram_marks_8_8_above_m16() {
+        let names: Vec<String> = crate::i18n::with_language("ko", || BOLT_GRADES.iter().map(|g| bolt_grade_text(g.key)).collect());
+        assert_eq!(
+            names,
+            ["4.8 (일반 철)", "8.8 (기계 표준)", "10.9 (고장력)", "12.9 (초고장력)", "A2-70 (스텐304)", "A4-80 (스텐316)"],
+            "six plain-language names for the bolt grade combo"
+        );
+        // Every combo entry maps back to exactly one property class.
+        for g in &BOLT_GRADES {
+            let label = bolt_grade_text(g.key);
+            assert_eq!(BOLT_GRADES.iter().filter(|o| bolt_grade_text(o.key) == label).count(), 1, "{label}");
+        }
+        assert_eq!(bolt_grade_text("6.6"), "6.6", "an unknown class falls back to its own key");
+
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Bolt;
+        st.bolt_size = "M20".into();
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("M20 · 8.8 (M16 초과)"), "{texts}");
+        st.bolt_size = "M16".into();
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("M16 · 8.8") && !texts.contains("M16 초과"), "{texts}");
+        st.bolt_size = "M12".into();
+        st.bolt_grade = "A2-70".into();
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("M12 · A2-70"), "{texts}");
+    }
+
+    /// The bolt schematic and its labels fit inside the 300 × 132 design box with room at the top
+    /// and bottom (the screenshot's cut top was a scrolled list, not the drawing leaving its box).
+    #[test]
+    fn bolt_diagram_points_and_label_anchors_stay_inside_the_132_px_box() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Bolt;
+        for (size, v) in [("M12", 0.0), ("M20", 5.0), ("M36", 0.0)] {
+            st.bolt_size = size.into();
+            st.bolt_v = v;
+            let dg = diagram_of(&st);
+            for item in &dg.items {
+                match item {
+                    DiagItem::Path { pts, .. } => {
+                        for p in pts {
+                            assert!(p[0] >= 0.0 && p[0] <= DIAG_W && p[1] >= 0.0 && p[1] <= DIAG_H, "{size}: point {p:?} outside the box");
+                        }
+                    }
+                    DiagItem::Arrow { from, to, .. } => {
+                        for p in [from, to] {
+                            assert!(p[0] >= 0.0 && p[0] <= DIAG_W && p[1] >= 0.0 && p[1] <= DIAG_H, "{size}: arrow {p:?} outside the box");
+                        }
+                    }
+                    DiagItem::Head { from, tip, .. } => {
+                        for p in [from, tip] {
+                            assert!(p[0] >= 0.0 && p[0] <= DIAG_W && p[1] >= 0.0 && p[1] <= DIAG_H, "{size}: head {p:?} outside the box");
+                        }
+                    }
+                    DiagItem::Label { at, text, .. } => {
+                        assert!(at[0] >= 6.0 && at[0] <= DIAG_W - 6.0, "{size}: label {text:?} at {at:?} hugs the side");
+                        assert!(at[1] >= 12.0 && at[1] <= DIAG_H - 12.0, "{size}: label {text:?} at {at:?} leaves the top/bottom margin");
+                    }
+                }
+            }
+        }
     }
 
     /// Labels stacked in one column keep at least 21 design units (~20 px) between anchors, so a

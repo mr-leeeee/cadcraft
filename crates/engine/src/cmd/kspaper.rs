@@ -5,7 +5,8 @@
 //! dimension style per sheet size and scale (`KS_DIM_A4_1_1`, `KS_DIM_A3_1_2`, …) with the KS
 //! A 0005 / KS B 0001 values, made current so new dimensions take that sheet's settings, the five
 //! KS layer names (`01_외형선` … `05_문자`) with their colours and linetypes, the sheet trim
-//! line, the KS A 0005/0106 drawing border with its 25 mm binding margin and 10 mm other margins,
+//! line, the KS B 0001:2025 drawing border (0.70 mm outline, 5.2 b)) with its 20 mm binding
+//! margin (5.2 그림 4) and 10 mm other margins,
 //! four edge centre marks and an optional title block (`도명`, `척도`, `용지`, `날짜`, `작성`).
 //!
 //! Everything this command inserts carries the xdata application [`XDATA_APP`], so a later call
@@ -55,14 +56,20 @@ pub const LAYER_CENTER: &str = "03_중심선";
 pub const LAYER_DIM: &str = "04_치수선";
 /// Text layer (yellow, Continuous, 0.25 mm).
 pub const LAYER_TEXT: &str = "05_문자";
-/// Sheet border, centre marks and title-block lines (white, Continuous, thick 0.50 mm).
+/// Sheet border, centre marks and title-block lines (white, Continuous). The border outline is
+/// 0.70 mm (KS B 0001:2025 5.2 b)); centre marks and title-block lines are drawn 0.25 mm thin.
 pub const LAYER_BORDER: &str = "KS_BORDER";
 /// Multi-Plot's default frame layer: the closed paper-trim rectangle goes here so Multi-Plot's
 /// "Find Frames" (which starts on layer `paper`) lists the KS sheet straight away.
 pub const LAYER_PAPER: &str = "paper";
 
-/// Width of the binding margin at the left edge (mm, KS A 0005/0106).
-pub const DEFAULT_BINDING_MARGIN: f64 = 25.0;
+/// Lineweight of the drawing border outline in hundredths of mm: 0.70 mm (KS B 0001:2025 5.2 b)).
+pub const BORDER_LINEWEIGHT: u16 = 70;
+/// Lineweight of centre marks and title-block lines in hundredths of mm: 0.25 mm.
+const THIN_LINEWEIGHT: u16 = 25;
+/// Width of the binding margin at the left edge (mm, KS B 0001:2025 5.2 그림 4: 20 mm; still a
+/// parameter of `kspaper` so it can be changed).
+pub const DEFAULT_BINDING_MARGIN: f64 = 20.0;
 /// Width of the top, right and bottom drawing margins (mm, KS A 0005/0106).
 pub const OTHER_MARGIN: f64 = 10.0;
 /// Gap left between side-by-side KS frames when one is added to the right of existing ones
@@ -449,10 +456,13 @@ fn build_entities(s: &Session, layout: &KsLayout) -> Result<Vec<KsEntity>> {
     let mut specs: Vec<KsEntity> = Vec::new();
     let thin = Some(Lineweight::Mm100(13));
     specs.push(KsEntity { layer: LAYER_PAPER, kind: trim_frame(layout), lineweight: thin });
+    // Own 0.70 mm on the four border lines so the outline keeps KS B 0001:2025 5.2 b) even when an
+    // older drawing already has a KS_BORDER layer made at the former 0.50 mm.
+    let border_lw = Some(Lineweight::Mm100(BORDER_LINEWEIGHT));
     for (a, b) in inner_border_lines(layout) {
-        specs.push(KsEntity { layer: LAYER_BORDER, kind: line_entity(a, b), lineweight: None });
+        specs.push(KsEntity { layer: LAYER_BORDER, kind: line_entity(a, b), lineweight: border_lw });
     }
-    let mid = Some(Lineweight::Mm100(25));
+    let mid = Some(Lineweight::Mm100(THIN_LINEWEIGHT));
     for (a, b) in center_marks(layout) {
         specs.push(KsEntity { layer: LAYER_BORDER, kind: line_entity(a, b), lineweight: mid });
     }
@@ -539,7 +549,7 @@ fn ensure_ks_layers(s: &mut Session) -> Result<()> {
         (LAYER_CENTER, 1, if center { "CENTER" } else { "Continuous" }, 25),
         (LAYER_DIM, 3, "Continuous", 25),
         (LAYER_TEXT, 2, "Continuous", 25),
-        (LAYER_BORDER, 7, "Continuous", 50),
+        (LAYER_BORDER, 7, "Continuous", BORDER_LINEWEIGHT),
         (LAYER_PAPER, 7, "Continuous", 13),
     ];
     for (name, color, ltype, lw) in wanted {
@@ -800,7 +810,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Util", "KS Paper..."])
             .alias(&["ksp"])
             .params(
-                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), title_fields?: object (the kstitle fields — company, drawingTitle, drawingNo, author, checked, date, revision, material, projection, revisions, … — when given, the full KS title block (kstitle) is drawn instead of the simple one-box title block; its entities are owned by KS_TITLE and removed when the frame is redrawn), binding_margin?: mm (default 25, other sides 10), replace_existing?: bool (default true; false keeps existing KS frames and adds the new one beside them), draw_frame?: bool (default true; false applies only the KS dimension style, layers and DIMSCALE/LTSCALE/TEXTSIZE and draws or removes nothing), at?: [x, y] (new sheet's bottom-left corner; default origin when replacing, to the right of existing KS frames when adding)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, origin, limits, innerBorder, margins, titleBlock, replaceExisting, drawFrame, dimStyle, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS_DIM_<size>_<scale> dimension style (KS A 0005 / KS B 0001) and makes it current, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자 (or the full title block on KSP_TITLE with title_fields), and the paper trim frame on layer paper; with draw_frame: false only the layers, dimension style and scale variables are applied (origin/innerBorder are null, limits are unchanged)",
+                "{size?: a1|a2|a3|a4 (default a4), scale?: number > 0 (drawing scale, default 1), orientation?: landscape|portrait (default landscape), title_block?: bool (default true), title_fields?: object (the kstitle fields — company, drawingTitle, drawingNo, author, checked, date, revision, material, projection, revisions, … — when given, the full KS title block (kstitle) is drawn instead of the simple one-box title block; its entities are owned by KS_TITLE and removed when the frame is redrawn), binding_margin?: mm (default 20, other sides 10), replace_existing?: bool (default true; false keeps existing KS frames and adds the new one beside them), draw_frame?: bool (default true; false applies only the KS dimension style, layers and DIMSCALE/LTSCALE/TEXTSIZE and draws or removes nothing), at?: [x, y] (new sheet's bottom-left corner; default origin when replacing, to the right of existing KS frames when adding)} → {size, sizeKey, orientation, scale, scaleLabel, paperMm, origin, limits, innerBorder, margins, titleBlock, replaceExisting, drawFrame, dimStyle, removed, handles, layers, message}: sets the KS paper limits and drawing scales, creates the KS_DIM_<size>_<scale> dimension style (KS A 0005 / KS B 0001) and makes it current, creates the KS layers and inserts the KS border, centre marks and title block on KS_BORDER / 05_문자 (or the full title block on KSP_TITLE with title_fields), and the paper trim frame on layer paper; with draw_frame: false only the layers, dimension style and scale variables are applied (origin/innerBorder are null, limits are unchanged)",
             ),
     ]
 }
@@ -832,7 +842,7 @@ mod tests {
         assert_eq!(r["scale"], 1.0);
         assert_eq!(r["drawFrame"], true, "drawing the frame is the default");
         assert_eq!(r["limits"], json!([[0.0, 0.0], [297.0, 210.0]]));
-        assert_eq!(r["innerBorder"], json!([[25.0, 10.0], [287.0, 200.0]]));
+        assert_eq!(r["innerBorder"], json!([[20.0, 10.0], [287.0, 200.0]]));
         let d = s.doc().unwrap();
         assert_eq!(d.header.f64("DIMSCALE", 0.0), 1.0);
         assert_eq!(d.header.f64("LTSCALE", 0.0), 1.0);
@@ -905,8 +915,8 @@ mod tests {
         assert_eq!(d.header.f64("LTSCALE", 0.0), 2.0);
         assert_eq!(d.header.f64("TEXTSIZE", 0.0), 5.0);
         assert_eq!(d.header.str("DIMSTYLE", ""), "KS_DIM_A3_1_2");
-        // 297×420 portrait (297 wide, 420 high) at scale 2; margins scale by 2.
-        assert_eq!(r["innerBorder"], json!([[50.0, 20.0], [574.0, 820.0]]));
+        // 297×420 portrait (297 wide, 420 high) at scale 2; margins scale by 2 (20 mm × 2 = 40).
+        assert_eq!(r["innerBorder"], json!([[40.0, 20.0], [574.0, 820.0]]));
         assert!(!r["handles"].as_array().unwrap().is_empty());
         // No title block labels without the title block.
         let texts: Vec<_> = d
@@ -936,7 +946,7 @@ mod tests {
         let names: Vec<&str> = labels.iter().map(|(s, _, _)| s.as_str()).collect();
         assert_eq!(names, ["도명", "척도", "1:1", "용지", "A4", "날짜", "작성"]);
         assert!(labels.iter().all(|(_, _, h)| (*h - 2.5).abs() < 1e-9));
-        // Every label sits inside the inner border (25,10)-(287,200) and the title block (187..287, 10..34).
+        // Every label sits inside the inner border (20,10)-(287,200) and the title block (187..287, 10..34).
         for (text, at, _) in &labels {
             assert!(at.x > 187.0 && at.x < 287.0 && at.y > 10.0 && at.y < 34.0, "label {text} at {at:?} leaves the title block");
         }
@@ -983,7 +993,7 @@ mod tests {
         assert_eq!(second["removed"], 0);
         // Auto-placed to the right of the A4 frame: 297 + 20 mm gap = 317.
         assert_eq!(second["origin"], json!([317.0, 0.0]));
-        assert_eq!(second["innerBorder"], json!([[342.0, 10.0], [727.0, 287.0]]));
+        assert_eq!(second["innerBorder"], json!([[337.0, 10.0], [727.0, 287.0]]));
         let d = s.doc().unwrap();
         let count = first["handles"].as_array().unwrap().len() + second["handles"].as_array().unwrap().len();
         assert_eq!(d.model.iter().count(), count);
@@ -1042,9 +1052,68 @@ mod tests {
             let e = d.entity(h).unwrap();
             assert!(is_ks_entity(e));
         }
-        // Left margin is 25 mm and the other three are 10 mm, as KS A 0005/0106.
-        assert_eq!(r["margins"], json!([25.0, 10.0, 10.0, 10.0]));
+        // Left margin is 20 mm (KS B 0001:2025 5.2 그림 4) and the other three are 10 mm.
+        assert_eq!(r["margins"], json!([20.0, 10.0, 10.0, 10.0]));
         assert_eq!(r["message"], "A4 (297×210) 가로 용지 및 KS 표제란이 적용되었습니다.");
+    }
+
+    #[test]
+    fn default_binding_margin_is_20_mm_per_ks_b_0001_2025_and_the_override_stays_available() {
+        assert_eq!(DEFAULT_BINDING_MARGIN, 20.0, "KS B 0001:2025 5.2 그림 4 left binding margin");
+        let mut s = session();
+        let r = run_ks(&mut s, json!({ "size": "a4" }));
+        assert_eq!(r["margins"], json!([20.0, 10.0, 10.0, 10.0]));
+        assert_eq!(r["innerBorder"], json!([[20.0, 10.0], [287.0, 200.0]]));
+        // The left margin is still a parameter: 25 mm is accepted when explicitly asked for.
+        let r = run_ks(&mut s, json!({ "size": "a4", "binding_margin": 25.0 }));
+        assert_eq!(r["margins"], json!([25.0, 10.0, 10.0, 10.0]));
+        assert_eq!(r["innerBorder"], json!([[25.0, 10.0], [287.0, 200.0]]));
+        // The sheet tag stored on the redrawn trim frame keeps the margin in use.
+        let d = s.doc().unwrap();
+        let frame = d.model.iter().find(|e| e.common.layer == LAYER_PAPER && is_ks_entity(e)).expect("trim frame");
+        let (_, _, _, margin) = read_sheet_tag(frame).expect("sheet tag");
+        assert_eq!(margin, 25.0);
+    }
+
+    #[test]
+    fn ks_border_outline_is_070_mm_while_center_marks_and_title_lines_stay_025_mm() {
+        let mut s = session();
+        run_ks(&mut s, json!({ "size": "a4" }));
+        let d = s.doc().unwrap();
+        // KS B 0001:2025 5.2 b): the drawing border outline is a 0.70 mm solid line.
+        assert_eq!(d.layer(LAYER_BORDER).unwrap().lineweight, Lineweight::Mm100(BORDER_LINEWEIGHT));
+        assert_eq!(BORDER_LINEWEIGHT, 70);
+        // The visible outline layer keeps its 0.50 mm line (7.1~7.2).
+        assert_eq!(d.layer(LAYER_OUTLINE).unwrap().lineweight, Lineweight::Mm100(50));
+        let border: Vec<_> = d.model.iter().filter(|e| e.common.layer == LAYER_BORDER && matches!(&e.kind, EntityKind::Line(_))).collect();
+        assert_eq!(border.len(), 4 + 4 + 7, "inner border (4) + centre marks (4) + simple title block lines (7)");
+        let outline: Vec<_> = border.iter().filter(|e| e.common.lineweight == Lineweight::Mm100(70)).collect();
+        assert_eq!(outline.len(), 4, "only the four inner border lines are 0.70 mm");
+        assert_eq!(
+            border.iter().filter(|e| e.common.lineweight == Lineweight::Mm100(25)).count(),
+            11,
+            "centre marks and title-block lines stay 0.25 mm"
+        );
+        // Those four lines are the inner border at the 20 mm binding margin: [20,10]-[287,200].
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for e in &outline {
+            if let EntityKind::Line(l) = &e.kind {
+                for p in [l.a, l.b] {
+                    x0 = x0.min(p.x);
+                    y0 = y0.min(p.y);
+                    x1 = x1.max(p.x);
+                    y1 = y1.max(p.y);
+                }
+            }
+        }
+        assert_eq!((x0, y0, x1, y1), (20.0, 10.0, 287.0, 200.0));
+        // A redrawn frame keeps 0.70 mm even when the drawing already has an old 0.50 mm KS_BORDER layer.
+        let _ = s.doc_mut().unwrap().layer_mut(LAYER_BORDER).map(|l| l.lineweight = Lineweight::Mm100(50));
+        run_ks(&mut s, json!({ "size": "a4" }));
+        let d = s.doc().unwrap();
+        let outline = d.model.iter().filter(|e| e.common.layer == LAYER_BORDER && e.common.lineweight == Lineweight::Mm100(70)).count();
+        assert_eq!(outline, 4, "the border entities carry their own 0.70 mm");
+        assert_eq!(d.layer(LAYER_BORDER).unwrap().lineweight, Lineweight::Mm100(50), "an existing layer is left as the user set it");
     }
 
     #[test]
@@ -1290,7 +1359,7 @@ mod tests {
         // Place an A3 at an explicit position: the wider gap already between frames is kept.
         let a3 = run_ks(&mut s, json!({ "size": "a3", "replace_existing": false, "at": [1000.0, 0.0] }));
         assert_eq!(a3["origin"], json!([1000.0, 0.0]));
-        assert_eq!(a3["innerBorder"], json!([[1025.0, 10.0], [1410.0, 287.0]]));
+        assert_eq!(a3["innerBorder"], json!([[1020.0, 10.0], [1410.0, 287.0]]));
         let third = run_ks(&mut s, json!({ "size": "a4", "replace_existing": false }));
         // Existing gap 1000 - 297 = 703 > 20: the new A4 goes 703 past the A3's right edge (1420).
         assert_eq!(third["origin"], json!([2123.0, 0.0]));
@@ -1314,7 +1383,7 @@ mod tests {
         let moved = run_ks(&mut s, json!({ "size": "a4", "at": [500.0, 100.0] }));
         assert_eq!(moved["origin"], json!([500.0, 100.0]));
         assert_eq!(moved["limits"], json!([[500.0, 100.0], [797.0, 310.0]]));
-        assert_eq!(moved["innerBorder"], json!([[525.0, 110.0], [787.0, 300.0]]));
+        assert_eq!(moved["innerBorder"], json!([[520.0, 110.0], [787.0, 300.0]]));
         let d = s.doc().unwrap();
         let (books, _) = frame_books_with_options(d, FrameFindOptions::flexible(1.0));
         assert_eq!(books.iter().flatten().count(), 1);

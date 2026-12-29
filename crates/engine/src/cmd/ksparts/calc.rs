@@ -5,7 +5,8 @@
 //!
 //! 공식(교과서·KS 기준, 각 탭의 `subtitle` 에 함께 표시):
 //! - 볼트: `As = π/4·((d2+d3)/2)²`, `T = K·F·d`, `σt = F/As`, `τ = V/(m·As)`, `σvm = √(σt²+3τ²)`, `n = Re/σvm`.
-//!   강도등급 4.8/8.8/10.9/12.9 의 항복(보증)강도 Re 는 ISO 898-1 최소값 320/640/900/1080 MPa.
+//!   강도등급은 ISO 898-1 탄소강·합금강 4.8/8.8/10.9/12.9 와 ISO 3506-1 스텐 A2-70/A4-80(참고값)이며,
+//!   8.8 은 M16 초과에서 ISO 898-1 최소값 Re 660 / Rm 830 MPa 로 자동 전환된다(M16 이하는 640/800).
 //! - 축: `T = 9550·P/N` (N·m), `Te = √(T²+M²)`, `d_min = ∛(16·Te·1000/(π·τa))` (mm), `τ = 16·Te·1000/(π·d³)`.
 //! - 평행 키: `Ft = 2T/d`, `τ = 2T/(d·b·L)`, `σb = 4T/(d·h·L)` (접촉 높이 h/2), 필요 길이 `L ≥ max(2T/(d·b·τa), 4T/(d·h·σa))`.
 //! - 베어링: 깊은 홈 볼 베어링 `P = Fr` (Fa/Fr ≤ e) 또는 `0.56·Fr + Y·Fa`, 설계하중 `Pd = fd·P`,
@@ -105,29 +106,83 @@ impl CalcTab {
     }
 }
 
-/// Bolt property class preset (ISO 898-1): key, yield/proof minimum `Re` (MPa), nominal tensile `Rm` (MPa).
+/// Bolt property class preset: key, minimum yield (proof) strength `Re` (MPa), nominal tensile
+/// strength `Rm` (MPa) and the short standard/reference the values come from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoltGrade {
-    /// `"4.8"`, `"8.8"`, `"10.9"`, `"12.9"`.
+    /// `"4.8"`, `"8.8"`, `"10.9"`, `"12.9"`, `"A2-70"`, `"A4-80"`.
     pub key: &'static str,
     /// 최소 항복(보증)강도 Re (MPa).
     pub re: f64,
     /// 공칭 인장강도 Rm (MPa).
     pub rm: f64,
+    /// 근거 기준(짧은 문구). 예: `"ISO 898-1"`, `"ISO 898-1 · M16 초과"`, `"ISO 3506-1 · M20 이하 최소값"`.
+    pub standard: &'static str,
 }
 
 /// Property classes offered for the bolt tab.
-pub const BOLT_GRADES: [BoltGrade; 4] = [
-    BoltGrade { key: "4.8", re: 320.0, rm: 400.0 },
-    BoltGrade { key: "8.8", re: 640.0, rm: 800.0 },
-    BoltGrade { key: "10.9", re: 900.0, rm: 1000.0 },
-    BoltGrade { key: "12.9", re: 1080.0, rm: 1200.0 },
+/// - ISO 898-1: 4.8 / 8.8 (M16 이하 640·800) / 10.9 / 12.9.
+/// - ISO 3506-1 스테인리스(참고값 — 제조사 카탈로그 확인 권장): A2-70(SUS304, M20 이하 최소
+///   Re 450 · Rm 700 MPa), A4-80(SUS316, M20 이하 최소 Re 600 · Rm 800 MPa).
+/// - 8.8 은 M16 초과에서 [`BOLT_88_OVER_M16`] (Re 660 · Rm 830 MPa) 로 바뀐다 — [`bolt_grade_for_size`].
+pub const BOLT_GRADES: [BoltGrade; 6] = [
+    BoltGrade { key: "4.8", re: 320.0, rm: 400.0, standard: "ISO 898-1" },
+    BoltGrade { key: "8.8", re: 640.0, rm: 800.0, standard: "ISO 898-1 · M16 이하" },
+    BoltGrade { key: "10.9", re: 900.0, rm: 1000.0, standard: "ISO 898-1" },
+    BoltGrade { key: "12.9", re: 1080.0, rm: 1200.0, standard: "ISO 898-1" },
+    BoltGrade { key: "A2-70", re: 450.0, rm: 700.0, standard: "ISO 3506-1 · M20 이하 최소값(참고)" },
+    BoltGrade { key: "A4-80", re: 600.0, rm: 800.0, standard: "ISO 3506-1 · M20 이하 최소값(참고)" },
 ];
 
-/// Look up a bolt property class (`8.8`, `10.9`, …).
+/// Grade 8.8 above M16: ISO 898-1 minimum values for 16 < d ≤ 72 mm (Re 660 · Rm 830 MPa).
+const BOLT_88_OVER_M16: BoltGrade = BoltGrade { key: "8.8", re: 660.0, rm: 830.0, standard: "ISO 898-1 · M16 초과" };
+
+/// Alphanumeric-only upper-case token: `"A2-70"` and `"a2_70"` both give `A270`, `"8.8"` gives `88`.
+fn grade_token(s: &str) -> String {
+    s.trim().chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect()
+}
+
+/// Look up a bolt property class (`8.8`, `10.9`, `A2-70`, `a2_70`, …).
 pub fn bolt_grade(key: &str) -> Option<&'static BoltGrade> {
-    let k = key.trim();
-    BOLT_GRADES.iter().find(|g| g.key == k || g.key.replace('.', "") == k || g.key.replace('.', "_") == k)
+    let k = grade_token(key);
+    if k.is_empty() {
+        return None;
+    }
+    BOLT_GRADES.iter().find(|g| grade_token(g.key) == k)
+}
+
+/// Nominal diameter (mm) of a bolt call size like `M20` (or a plain `20`).
+fn bolt_nominal_diameter(size: &str) -> Option<f64> {
+    let t = size.trim().to_ascii_uppercase();
+    let d = t.strip_prefix('M').unwrap_or(&t).parse::<f64>().ok()?;
+    (d.is_finite() && d > 0.0).then_some(d)
+}
+
+/// The property class values actually applied to a bolt call size: 8.8 above M16 takes the ISO
+/// 898-1 values Re 660 / Rm 830 MPa; M16 and below keep the 640 / 800 MPa preset values.
+pub fn bolt_grade_for_size(key: &str, size: &str) -> Option<BoltGrade> {
+    let g = *bolt_grade(key)?;
+    if g.key == "8.8" && bolt_nominal_diameter(size).is_some_and(|d| d > 16.0) {
+        return Some(BOLT_88_OVER_M16);
+    }
+    Some(g)
+}
+
+/// Lower-case lookup token for material keys and labels: spaces, hyphens, parentheses and dots
+/// become `_` and repeated underscores collapse (`"SUS304 (정하중)"` → `"sus304_정하중"`).
+fn material_token(s: &str) -> String {
+    s.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| match c {
+            ' ' | '-' | '(' | ')' | '.' => '_',
+            c => c,
+        })
+        .collect::<String>()
+        .split('_')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
 }
 
 /// Friction coefficient presets for the nut factor `K` (`T = K·F·d`).
@@ -145,29 +200,39 @@ pub struct ShaftMaterial {
 }
 
 /// Shaft material presets (참고: Re/3 정하중 · Re/4.5 반복, 0.577×허용굽힘 — 재료·하중조건에 따라 조정).
-pub const SHAFT_MATERIALS: [ShaftMaterial; 7] = [
+///
+/// 추가한 값은 모두 **참고값**이므로 설계 확정 전 제조사 카탈로그 확인 권장:
+/// - `SS400_fatigue` 31.0 MPa — 기존 정하중 47.0 MPa × 2/3 비율(31.3)과 일관.
+/// - `SUS316` 39.0 / `SUS316_fatigue` 26.0 MPa — SUS304 와 항복강도(205 MPa 수준)가 비슷해
+///   같은 보수적 참고값을 쓴다.
+pub const SHAFT_MATERIALS: [ShaftMaterial; 10] = [
     ShaftMaterial { key: "SM45C", label: "SM45C (정하중)", tau_a: 66.0 },
     ShaftMaterial { key: "SM45C_fatigue", label: "SM45C (반복)", tau_a: 44.0 },
     ShaftMaterial { key: "SCM440", label: "SCM440 (정하중)", tau_a: 126.0 },
     ShaftMaterial { key: "SCM440_fatigue", label: "SCM440 (반복)", tau_a: 84.0 },
     ShaftMaterial { key: "SUS304", label: "SUS304 (정하중)", tau_a: 39.0 },
     ShaftMaterial { key: "SUS304_fatigue", label: "SUS304 (반복)", tau_a: 26.0 },
+    ShaftMaterial { key: "SUS316", label: "SUS316 (정하중)", tau_a: 39.0 },
+    ShaftMaterial { key: "SUS316_fatigue", label: "SUS316 (반복)", tau_a: 26.0 },
     ShaftMaterial { key: "SS400", label: "SS400 (정하중)", tau_a: 47.0 },
+    ShaftMaterial { key: "SS400_fatigue", label: "SS400 (반복)", tau_a: 31.0 },
 ];
 
-/// Look up a shaft material preset by key or by name (`SM45C`, `S45C`, `SUS304`, …).
+/// Look up a shaft material preset by key, alias or label (`SM45C`, `S45C`, `SUS304`, `SS400_fatigue`,
+/// `SUS316 (반복)`, …).
 pub fn shaft_material(key: &str) -> Option<&'static ShaftMaterial> {
-    let k = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let k = material_token(key);
     let alias = match k.as_str() {
-        "s45c" | "sm45c_정하중" | "sm45c" => "sm45c",
+        "s45c" | "sm45c_정하중" => "sm45c",
         "s45c_fatigue" | "s45c_반복" => "sm45c_fatigue",
-        "sts304" | "sus304" => "sus304",
-        "sts304_fatigue" => "sus304_fatigue",
+        "sts304" | "sus304_정하중" => "sus304",
+        "sts304_fatigue" | "sus304_반복" => "sus304_fatigue",
+        "sts316" | "sus316_정하중" => "sus316",
+        "sts316_fatigue" | "sus316_반복" => "sus316_fatigue",
+        "ss400_반복" => "ss400_fatigue",
         _ => k.as_str(),
     };
-    SHAFT_MATERIALS
-        .iter()
-        .find(|m| m.key.eq_ignore_ascii_case(alias) || m.label.to_ascii_lowercase().starts_with(&k) || m.key.eq_ignore_ascii_case(&k))
+    SHAFT_MATERIALS.iter().find(|m| material_token(m.key) == alias || material_token(m.label) == k || material_token(m.label) == alias)
 }
 
 /// Key material preset: key, label, allowable shear τa (MPa), allowable bearing/compression σa (MPa).
@@ -183,42 +248,69 @@ pub struct KeyMaterial {
     pub sigma_a: f64,
 }
 
-/// Key material presets (S45C/SS400 정하중·반복 참고값 — 허브 재질이 주철·알루미늄이면 지압 허용을 더 낮게 잡는다).
-pub const KEY_MATERIALS: [KeyMaterial; 4] = [
+/// Key material presets (참고값 — 제조사 카탈로그 확인 권장).
+/// - `SUS304`: 스테인리스용 보수적 참고값 — τa 39 MPa(축 SUS304 정하중과 같은 수준,
+///   σa 68 MPa ≈ √3·τa 로 기존 S45C·SS400 의 σa/τa 비율과 같음).
+/// - `SUS304_fatigue`: τa 26 MPa, σa 45 MPa(≈ √3·26).
+/// - 허브 재질이 주철·알루미늄이면 지압 허용응력 σa 를 더 낮게 잡는다(강철보다 무름).
+pub const KEY_MATERIALS: [KeyMaterial; 6] = [
     KeyMaterial { key: "S45C", label: "S45C (정하중)", tau_a: 66.0, sigma_a: 115.0 },
     KeyMaterial { key: "S45C_fatigue", label: "S45C (반복)", tau_a: 44.0, sigma_a: 76.0 },
     KeyMaterial { key: "SS400", label: "SS400 (정하중)", tau_a: 47.0, sigma_a: 82.0 },
     KeyMaterial { key: "SS400_fatigue", label: "SS400 (반복)", tau_a: 31.0, sigma_a: 54.0 },
+    KeyMaterial { key: "SUS304", label: "SUS304 (정하중)", tau_a: 39.0, sigma_a: 68.0 },
+    KeyMaterial { key: "SUS304_fatigue", label: "SUS304 (반복)", tau_a: 26.0, sigma_a: 45.0 },
 ];
 
-/// Look up a key material preset.
+/// Look up a key material preset by key, alias or label (`S45C`, `SUS304_fatigue`, …).
 pub fn key_material(key: &str) -> Option<&'static KeyMaterial> {
-    let k = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let k = material_token(key);
     let alias = match k.as_str() {
-        "s45c" | "sm45c" => "s45c",
+        "sm45c" | "s45c_정하중" => "s45c",
         "s45c_반복" => "s45c_fatigue",
+        "ss400_정하중" => "ss400",
+        "ss400_반복" => "ss400_fatigue",
+        "sts304" | "sus304_정하중" => "sus304",
+        "sts304_fatigue" | "sus304_반복" => "sus304_fatigue",
         _ => k.as_str(),
     };
-    KEY_MATERIALS.iter().find(|m| m.key.eq_ignore_ascii_case(alias) || m.label.to_ascii_lowercase().starts_with(&k))
+    KEY_MATERIALS.iter().find(|m| material_token(m.key) == alias || material_token(m.label) == k || material_token(m.label) == alias)
 }
 
 /// Standard gear modules (KS B ISO 54 series 1: 1~50 mm, 18 sizes; 0.5 and 0.8 are common
 /// additions for small gears, outside that series).
 pub const GEAR_MODULES: [f64; 20] = [0.5, 0.8, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 16.0, 20.0, 25.0, 32.0, 40.0, 50.0];
 
-/// Gear material allowable bending stress presets (MPa): key, label, σa.
-pub const GEAR_MATERIALS: [(&str, &str, f64); 4] =
-    [("S45C", "S45C (반복)", 76.0), ("S45C_static", "S45C (정하중)", 115.0), ("SCM440", "SCM440 (반복)", 145.0), ("SUS304", "SUS304 (반복)", 45.0)];
+/// Gear material allowable bending stress presets σa (MPa): key, label, σa.
+/// `GC200` 주철과 `MC_NYLON` 수지는 보수적 **참고값**이며 제조사 카탈로그 확인 권장:
+/// - `GC200 주철 (반복)` 40 MPa — 주철 기어의 반복 굽힘을 보수적으로 본 참고값.
+/// - `MC나일론 수지 (참고)` 25 MPa — 수지 기어는 온도·습도·치수에 따라 크게 달라지므로 보수적 참고값.
+pub const GEAR_MATERIALS: [(&str, &str, f64); 6] = [
+    ("S45C", "S45C (반복)", 76.0),
+    ("S45C_static", "S45C (정하중)", 115.0),
+    ("SCM440", "SCM440 (반복)", 145.0),
+    ("SUS304", "SUS304 (반복)", 45.0),
+    ("GC200", "GC200 주철 (반복)", 40.0),
+    ("MC_NYLON", "MC나일론 수지 (참고)", 25.0),
+];
 
-/// Look up a gear material allowable bending stress.
+/// Look up a gear material allowable bending stress by key, alias or label (`S45C`, `SCM440`,
+/// `GC200`, `MC_NYLON`, `MC나일론`, …).
 pub fn gear_material(key: &str) -> Option<(&'static str, &'static str, f64)> {
-    let k = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    let k = material_token(key);
     let alias = match k.as_str() {
-        "s45c" | "sm45c" => "s45c",
-        "sts304" | "sus304" => "sus304",
+        "sm45c" => "s45c",
+        "s45c_정하중" => "s45c_static",
+        "s45c_반복" => "s45c",
+        "sts304" | "sus304_반복" => "sus304",
+        "gc200_주철_반복" | "gc200_주철" | "gc200" => "gc200",
+        "mc_나일론_수지_참고" | "mc_나일론_수지" | "mc_나일론" | "mc나일론" | "mcnylon" | "mc_nylon" => "mc_nylon",
         _ => k.as_str(),
     };
-    GEAR_MATERIALS.iter().find(|(key, _, _)| key.eq_ignore_ascii_case(alias)).copied()
+    GEAR_MATERIALS
+        .iter()
+        .find(|(key, label, _)| material_token(key) == alias || material_token(label) == k || material_token(label) == alias)
+        .copied()
 }
 
 /// V-belt section data (KS M 6535 / JIS K 6323 classical V-belt): key, top width, height, pitch width, min pitch diameter.
@@ -626,7 +718,9 @@ fn parse_key(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
             inp.key_tau_a = km.tau_a;
             inp.key_sigma_a = km.sigma_a;
         } else {
-            return Err(format!("알 수 없는 키 재질 `{m}`: S45C, S45C_fatigue, SS400, SS400_fatigue (또는 `tauA`·`sigmaA` 직접 입력)"));
+            return Err(format!(
+                "알 수 없는 키 재질 `{m}`: S45C, S45C_fatigue, SS400, SS400_fatigue, SUS304, SUS304_fatigue (또는 `tauA`·`sigmaA` 직접 입력)"
+            ));
         }
     }
     if let Some(v) = fval(p, &["tauA", "tau_a", "allowableShear"])? {
@@ -683,7 +777,7 @@ fn parse_gear(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
             inp.gear_sigma_a = sa;
             inp.material = m;
         } else {
-            return Err(format!("알 수 없는 기어 재질 `{m}`: S45C, S45C_static, SCM440, SUS304 (또는 `sigmaA` 직접 입력)"));
+            return Err(format!("알 수 없는 기어 재질 `{m}`: S45C, S45C_static, SCM440, SUS304, GC200, MC_NYLON (또는 `sigmaA` 직접 입력)"));
         }
     }
     if let Some(v) = fval(p, &["sigmaA", "sigma_a", "allowableBending"])? {
@@ -781,7 +875,7 @@ fn not_positive(x: f64) -> bool {
 /// The parts of a result that [`finish_result`] assembles besides the tab.
 struct ResultDraft {
     title: String,
-    subtitle: &'static str,
+    subtitle: String,
     inputs: Vec<CalcRow>,
     results: Vec<CalcRow>,
     checks: Vec<KsCheck>,
@@ -794,7 +888,7 @@ fn finish_result(tab: CalcTab, d: ResultDraft) -> CalcResult {
     CalcResult {
         tab,
         title: d.title,
-        subtitle: d.subtitle.to_string(),
+        subtitle: d.subtitle,
         inputs: d.inputs,
         results: d.results,
         checks: d.checks,
@@ -817,7 +911,10 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
     if !(inp.k > 0.0 && inp.k <= 1.0) {
         return Err(format!("마찰계수 K는 0보다 크고 1 이하여야 합니다 (입력: {})", num(inp.k, 3)));
     }
-    let grade = bolt_grade(&inp.grade).ok_or_else(|| format!("알 수 없는 강도등급 `{}`: 4.8, 8.8, 10.9, 12.9", inp.grade))?;
+    let grade =
+        bolt_grade_for_size(&inp.grade, &size).ok_or_else(|| format!("알 수 없는 강도등급 `{}`: 4.8, 8.8, 10.9, 12.9, A2-70, A4-80", inp.grade))?;
+    // The applied class tag: 8.8 above M16 is marked so the table and summary say which ISO value was used.
+    let grade_tag = if grade.standard.contains("M16 초과") { format!("{} (M16 초과)", grade.key) } else { grade.key.to_string() };
     let as_mm2 = PI / 4.0 * ((d - 0.649519 * p + d - 1.226869 * p) / 2.0).powi(2);
     let (t_nm, f_n) = match (inp.torque_nm, inp.preload_kn) {
         (Some(t), _) => (t, t * 1000.0 / (inp.k * d)),
@@ -870,9 +967,23 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
         format!("von Mises 응력 σvm = {:.1} MPa · 안전율 n = Re/σvm = {:.2} (기준 1.2)", sigma_vm, n)
     };
     checks.push(check("bolt_von_mises", "인장+전단 강도", v, vmsg));
+    // The stainless presets are ISO 3506-1 minimums stated for M20 and below; a larger stainless
+    // bolt needs the standard / maker's catalog checked (reference value — honest range warning).
+    let stainless = grade.key.starts_with("A2") || grade.key.starts_with("A4");
+    if stainless && bolt_nominal_diameter(&size).unwrap_or(d) > 20.0 {
+        checks.push(check(
+            "bolt_grade_range",
+            "강도등급 적용 범위",
+            Verdict::Warn,
+            format!(
+                "{} 참고값(Re {:.0}·Rm {:.0} MPa)은 M20 이하 최소값입니다 — M20 초과는 ISO 3506-1 원문·제조사 카탈로그 확인 권장",
+                grade.key, grade.re, grade.rm
+            ),
+        ));
+    }
     let inputs = vec![
         CalcRow::new("호칭", size.clone(), ""),
-        CalcRow::new("강도등급", grade.key, ""),
+        CalcRow::new("강도등급", grade_tag.clone(), ""),
         CalcRow::new("마찰계수 K", num(inp.k, 3), ""),
         CalcRow::new("체결 토크 T", num(t_nm, 2), "N·m"),
         CalcRow::new("축력 F", num(f_n / 1000.0, 2), "kN"),
@@ -885,6 +996,8 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcRow::new("전단응력 τ", num(tau, 1), "MPa"),
         CalcRow::new("von Mises 응력 σvm", num(sigma_vm, 1), "MPa"),
         CalcRow::new("항복강도 Re", num(grade.re, 0), "MPa"),
+        CalcRow::new("인장강도 Rm", num(grade.rm, 0), "MPa"),
+        CalcRow::new("적용 기준", grade.standard, ""),
         CalcRow::new("안전율 n", num(n, 2), ""),
         CalcRow::new("항복 대비", num(ratio_y * 100.0, 1), "%"),
     ];
@@ -899,35 +1012,33 @@ fn compute_bolt(inp: &CalcInput) -> Result<CalcResult, String> {
         ("tau", tau),
         ("sigmaVm", sigma_vm),
         ("yieldMPa", grade.re),
+        ("tensileMPa", grade.rm),
         ("yieldRatio", ratio_y),
         ("safetyFactor", n),
         ("yieldLoadKN", f_yield / 1000.0),
     ] {
         values.insert(k.into(), json!(v));
     }
-    let title = format!("볼트 체결력 계산 — {size} · {}", grade.key);
+    values.insert("gradeApplied".into(), json!(grade_tag));
+    values.insert("gradeStandard".into(), json!(grade.standard));
+    let title = format!("볼트 체결력 계산 — {size} · {grade_tag}");
     let summary = format!(
-        "{size} {}: T = {} N·m → F = {} kN · σt = {} MPa · σvm = {} MPa · n = {} ({})",
-        grade.key,
+        "{size} {grade_tag}: T = {} N·m → F = {} kN · σt = {} MPa · σvm = {} MPa · Re = {} MPa · n = {} ({})",
         num(t_nm, 2),
         num(f_n / 1000.0, 2),
         num(sigma_t, 1),
         num(sigma_vm, 1),
+        num(grade.re, 0),
         num(n, 2),
         worst(&checks).label()
     );
-    Ok(finish_result(
-        CalcTab::Bolt,
-        ResultDraft {
-            title,
-            subtitle: "KS B 1002 / ISO 898-1 · T = K·F·d · As = π/4·((d2+d3)/2)² · σvm = √(σt²+3τ²)",
-            inputs,
-            results,
-            checks,
-            summary,
-            values,
-        },
-    ))
+    let subtitle = format!(
+        "KS B 1002 / {} · Re {} MPa · Rm {} MPa · T = K·F·d · As = π/4·((d2+d3)/2)² · σvm = √(σt²+3τ²)",
+        grade.standard,
+        num(grade.re, 0),
+        num(grade.rm, 0)
+    );
+    Ok(finish_result(CalcTab::Bolt, ResultDraft { title, subtitle, inputs, results, checks, summary, values }))
 }
 
 // ------------------------------- 2 · Shaft ----------------------------------------------
@@ -945,7 +1056,7 @@ fn compute_shaft(inp: &CalcInput) -> Result<CalcResult, String> {
         None => {
             let mat = shaft_material(&inp.material).ok_or_else(|| {
                 format!(
-                    "알 수 없는 축 재질 `{}`: SM45C, SM45C_fatigue, SCM440, SCM440_fatigue, SUS304, SUS304_fatigue, SS400 (또는 `tauA` 직접 입력)",
+                    "알 수 없는 축 재질 `{}`: SM45C, SM45C_fatigue, SCM440, SCM440_fatigue, SUS304, SUS304_fatigue, SUS316, SUS316_fatigue, SS400, SS400_fatigue (또는 `tauA` 직접 입력)",
                     inp.material
                 )
             })?;
@@ -1021,7 +1132,7 @@ fn compute_shaft(inp: &CalcInput) -> Result<CalcResult, String> {
         ResultDraft {
             title,
             // KS B 0001 is the machine-drawing standard, not a shaft formula, so the subtitle names no KS number.
-            subtitle: "일반 기계설계 공식 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))",
+            subtitle: "일반 기계설계 공식 · T = 9550·P/N · Te = √(T²+M²) · d_min = ∛(16·Te·1000/(π·τa))".to_string(),
             inputs,
             results,
             checks,
@@ -1164,7 +1275,7 @@ fn compute_key(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Key,
         ResultDraft {
             title,
-            subtitle: "KS B 1311 / JIS B 1301 · τ = 2T/(d·b·L) · σb = 4T/(d·h·L) · L_min = max(2T/(d·b·τa), 4T/(d·h·σa))",
+            subtitle: "KS B 1311 / JIS B 1301 · τ = 2T/(d·b·L) · σb = 4T/(d·h·L) · L_min = max(2T/(d·b·τa), 4T/(d·h·σa))".to_string(),
             inputs,
             results,
             checks,
@@ -1321,7 +1432,7 @@ fn compute_bearing(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Bearing,
         ResultDraft {
             title,
-            subtitle: "KS B 2023 / ISO 281 · L10 = (C/Pd)³ · L10h = 10⁶/(60·N)·L10 · P = 0.56·Fr + Y·Fa (Fa/Fr > e)",
+            subtitle: "KS B 2023 / ISO 281 · L10 = (C/Pd)³ · L10h = 10⁶/(60·N)·L10 · P = 0.56·Fr + Y·Fa (Fa/Fr > e)".to_string(),
             inputs,
             results,
             checks,
@@ -1470,7 +1581,8 @@ fn compute_gear(inp: &CalcInput) -> Result<CalcResult, String> {
             title,
             // KS B 1403 is withdrawn (old V-belt standard) and KS B 0204 is metric fine thread; the
             // current gear standards are KS B ISO 54 (modules) and KS B ISO 53 (basic rack profile).
-            subtitle: "KS B ISO 54 / KS B ISO 53 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis 20° 근사 σ = Ft/(b·m·Y)",
+            subtitle: "KS B ISO 54 / KS B ISO 53 · d = m·z · da = m(z+2) · df = m(z−2.5) · a = m(z1+z2)/2 · Lewis 20° 근사 σ = Ft/(b·m·Y)"
+                .to_string(),
             inputs,
             results,
             checks,
@@ -1664,7 +1776,8 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Vbelt,
         ResultDraft {
             title,
-            subtitle: "KS M 6535 / KS B 1400 · L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C) · θ1 = 180° − 2·asin((D2−D1)/(2C)) · v = π·D1·N1/60000",
+            subtitle: "KS M 6535 / KS B 1400 · L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C) · θ1 = 180° − 2·asin((D2−D1)/(2C)) · v = π·D1·N1/60000"
+                .to_string(),
             inputs,
             results,
             checks,
@@ -2080,6 +2193,128 @@ mod tests {
         assert_eq!(GEAR_MODULES.len(), 20);
         assert_eq!(&GEAR_MODULES[..2], &[0.5, 0.8]);
         assert_eq!(GEAR_MODULES.iter().filter(|m| (1.0..=50.0).contains(*m)).count(), 18);
+    }
+
+    #[test]
+    fn bolt_grade_for_size_switches_8_8_above_m16_and_offers_stainless_classes() {
+        assert_eq!(BOLT_GRADES.len(), 6);
+        // 8.8: M16 이하는 Re 640 / Rm 800, M16 초과는 ISO 898-1 의 Re 660 / Rm 830 MPa.
+        let m12 = bolt_grade_for_size("8.8", "M12").unwrap();
+        assert_eq!((m12.re, m12.rm), (640.0, 800.0));
+        assert!(m12.standard.contains("M16 이하"), "{}", m12.standard);
+        let m16 = bolt_grade_for_size("88", "m16").unwrap();
+        assert_eq!((m16.re, m16.rm), (640.0, 800.0), "M16 itself keeps 640/800");
+        let m20 = bolt_grade_for_size("8.8", "M20").unwrap();
+        assert_eq!((m20.re, m20.rm), (660.0, 830.0));
+        assert!(m20.standard.contains("M16 초과"), "{}", m20.standard);
+        let m30 = bolt_grade_for_size("8_8", "M30").unwrap();
+        assert_eq!((m30.re, m30.rm), (660.0, 830.0));
+        // Other classes keep their values for every size.
+        assert_eq!(bolt_grade_for_size("4.8", "M30").unwrap().re, 320.0);
+        assert_eq!(bolt_grade_for_size("10.9", "M30").unwrap().re, 900.0);
+        assert_eq!(bolt_grade_for_size("12.9", "M30").unwrap().re, 1080.0);
+        // ISO 3506-1 stainless presets (reference: M20 이하 최소 Re 450/600, Rm 700/800 MPa).
+        let a2 = bolt_grade("a2-70").expect("A2-70 alias");
+        assert_eq!((a2.key, a2.re, a2.rm), ("A2-70", 450.0, 700.0));
+        assert!(a2.standard.contains("ISO 3506-1"), "{}", a2.standard);
+        assert!(a2.standard.contains("M20 이하"), "{}", a2.standard);
+        let a4 = bolt_grade_for_size("A4_80", "M12").expect("A4-80 alias");
+        assert_eq!((a4.key, a4.re, a4.rm), ("A4-80", 600.0, 800.0));
+        assert!(bolt_grade("A270").is_some() && bolt_grade("a480").is_some());
+        assert!(bolt_grade("6.6").is_none() && bolt_grade("").is_none());
+        assert!(bolt_grade_for_size("6.6", "M12").is_none());
+    }
+
+    #[test]
+    fn bolt_result_and_summary_states_the_applied_re_rm_and_the_m16_basis() {
+        // M20 · 8.8 takes the M16 초과 value Re 660 / Rm 830 MPa; the table, summary and subtitle say so.
+        let r = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M20", "grade": "8.8", "T": 50 })).unwrap()).unwrap();
+        assert_eq!(r.values["yieldMPa"].as_f64(), Some(660.0));
+        assert_eq!(r.values["tensileMPa"].as_f64(), Some(830.0));
+        let row = |label: &str| r.results.iter().find(|c| c.label == label).map(CalcRow::text).unwrap_or_default();
+        assert_eq!(row("항복강도 Re"), "660 MPa");
+        assert_eq!(row("인장강도 Rm"), "830 MPa");
+        assert!(row("적용 기준").contains("M16 초과"), "{}", row("적용 기준"));
+        assert!(r.inputs.iter().any(|c| c.label == "강도등급" && c.value == "8.8 (M16 초과)"), "{:?}", r.inputs);
+        assert!(r.title.contains("8.8 (M16 초과)"), "{}", r.title);
+        assert!(r.summary.contains("8.8 (M16 초과)") && r.summary.contains("Re = 660 MPa"), "{}", r.summary);
+        assert!(
+            r.subtitle.contains("ISO 898-1 · M16 초과") && r.subtitle.contains("Re 660 MPa") && r.subtitle.contains("Rm 830 MPa"),
+            "{}",
+            r.subtitle
+        );
+
+        // M16 and below keep 640 / 800 MPa with no "M16 초과" tag.
+        let r16 = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M16", "grade": "8.8", "T": 50 })).unwrap()).unwrap();
+        assert_eq!(r16.values["yieldMPa"].as_f64(), Some(640.0));
+        assert_eq!(r16.values["tensileMPa"].as_f64(), Some(800.0));
+        assert!(r16.results.iter().any(|c| c.label == "적용 기준" && c.value.contains("M16 이하")), "{:?}", r16.results);
+        assert!(!r16.title.contains("M16 초과") && !r16.summary.contains("M16 초과"));
+        assert!(r16.subtitle.contains("Re 640 MPa") && r16.subtitle.contains("Rm 800 MPa"), "{}", r16.subtitle);
+
+        // A2-70 / A4-80 use ISO 3506-1 and show their own Re/Rm.
+        let a2 = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "A2-70", "T": 30 })).unwrap()).unwrap();
+        assert_eq!(a2.values["yieldMPa"].as_f64(), Some(450.0));
+        assert_eq!(a2.values["tensileMPa"].as_f64(), Some(700.0));
+        assert!(a2.subtitle.contains("ISO 3506-1") && a2.subtitle.contains("Re 450 MPa") && a2.subtitle.contains("Rm 700 MPa"), "{}", a2.subtitle);
+        assert!(a2.results.iter().any(|c| c.label == "적용 기준" && c.value.contains("M20 이하")), "{:?}", a2.results);
+        let a4 = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "A4-80", "T": 30 })).unwrap()).unwrap();
+        assert_eq!((a4.values["yieldMPa"].as_f64(), a4.values["tensileMPa"].as_f64()), (Some(600.0), Some(800.0)));
+        // Above M20 the stainless reference range is flagged honestly (Warn), not silently hidden.
+        let big = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M24", "grade": "A2-70", "T": 30 })).unwrap()).unwrap();
+        assert!(big.checks.iter().any(|c| c.id == "bolt_grade_range" && c.verdict == Verdict::Warn), "{:?}", big.checks);
+        assert_eq!(big.verdict, Verdict::Warn);
+        // Unknown class still refused with the expanded list.
+        let err = compute_calc(&parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "6.6" })).unwrap()).unwrap_err();
+        assert!(err.contains("A2-70") && err.contains("A4-80"), "{err}");
+    }
+
+    #[test]
+    fn added_shaft_key_and_gear_materials_are_reference_values_with_aliases() {
+        // Shaft: SS400(반복) 31.0 = 47.0 × 2/3 와 일관, SUS316 / SUS316(반복) 은 SUS304 와 같은 보수적 참고값.
+        assert_eq!(SHAFT_MATERIALS.len(), 10);
+        assert_eq!(shaft_material("SS400_fatigue").unwrap().tau_a, 31.0);
+        assert_eq!(shaft_material("SS400 (반복)").unwrap().key, "SS400_fatigue");
+        assert_eq!(shaft_material("SUS316").unwrap().tau_a, 39.0);
+        assert_eq!(shaft_material("SUS316_fatigue").unwrap().tau_a, 26.0);
+        assert_eq!(shaft_material("SUS316 (반복)").unwrap().key, "SUS316_fatigue");
+        assert_eq!(shaft_material("sts316").unwrap().key, "SUS316");
+        assert_eq!(shaft_material("SUS304 (반복)").unwrap().key, "SUS304_fatigue");
+        // Existing aliases stay: S45C → SM45C, 스테인리스 SUS304.
+        assert_eq!(shaft_material("S45C").unwrap().tau_a, 66.0);
+        assert_eq!(shaft_material("SM45C_fatigue").unwrap().tau_a, 44.0);
+
+        // Key: SUS304 정하중 39·68 MPa, 반복 26·45 MPa (σa ≈ √3·τa).
+        assert_eq!(KEY_MATERIALS.len(), 6);
+        let k = key_material("SUS304").unwrap();
+        assert_eq!((k.label, k.tau_a, k.sigma_a), ("SUS304 (정하중)", 39.0, 68.0));
+        let kf = key_material("SUS304 (반복)").unwrap();
+        assert_eq!((kf.key, kf.tau_a, kf.sigma_a), ("SUS304_fatigue", 26.0, 45.0));
+        assert_eq!(key_material("sts304").unwrap().key, "SUS304");
+        assert_eq!(key_material("sm45c").unwrap().key, "S45C");
+        assert_eq!(key_material("SS400 (반복)").unwrap().key, "SS400_fatigue");
+
+        // Gear: GC200 주철(반복) 40 MPa, MC나일론 수지(참고) 25 MPa — 보수적 참고값.
+        assert_eq!(GEAR_MATERIALS.len(), 6);
+        let gc = gear_material("GC200").unwrap();
+        assert_eq!((gc.1, gc.2), ("GC200 주철 (반복)", 40.0));
+        assert_eq!(gear_material("gc200 주철").unwrap().0, "GC200");
+        let mc = gear_material("MC_NYLON").unwrap();
+        assert_eq!((mc.1, mc.2), ("MC나일론 수지 (참고)", 25.0));
+        assert_eq!(gear_material("mc나일론").unwrap().0, "MC_NYLON");
+        assert_eq!(gear_material("MC 나일론 수지").unwrap().0, "MC_NYLON");
+        assert_eq!(gear_material("SCM440").unwrap().2, 145.0);
+        assert_eq!(gear_material("S45C (정하중)").unwrap().0, "S45C_static");
+
+        // The presets flow through JSON.
+        let sh = parse_calc_params(&json!({ "tab": "shaft", "P": 5.5, "N": 1450, "material": "SUS316_fatigue" })).unwrap();
+        assert_eq!(compute_calc(&sh).unwrap().values["tauAllowMPa"].as_f64(), Some(26.0));
+        let key = parse_calc_params(&json!({ "tab": "key", "T": 119.4, "d": 40, "L": 40, "material": "SUS304" })).unwrap();
+        assert_eq!((key.key_tau_a, key.key_sigma_a), (39.0, 68.0));
+        assert!(compute_calc(&key).is_ok());
+        let gr = parse_calc_params(&json!({ "tab": "gear", "m": 2, "z1": 20, "z2": 40, "b": 20, "T": 50, "material": "MC_NYLON" })).unwrap();
+        assert_eq!(gr.gear_sigma_a, 25.0);
+        assert!(compute_calc(&gr).is_ok());
     }
 
     #[test]

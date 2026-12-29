@@ -2037,3 +2037,32 @@ menu	Util	유틸
 	The gap between the two pulley centers (C), or the length of the belt you have (L). Type one of them.	두 풀리 중심 사이의 거리(C) 또는 가진 벨트의 길이(L)입니다. 둘 중 하나만 넣으세요.
 	How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it.	구동 풀리가 도는 속도(rpm)입니다. 여기서 벨트 속도 v와 풀리 2의 회전수가 나옵니다.
 	Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.	초록이면 벨트가 작은 풀리를 120도 이상 감고 있고 속도도 25 m/s 이하라는 뜻입니다. 노랑이면 감기는 각도가 작거나 속도가 빠르거나 풀리가 작다는 뜻이니, 축간 거리를 늘리거나 회전수를 줄이세요. 빨강이면 벨트가 미끄러지거나 30 m/s를 넘어 사용할 수 없습니다.
+# KS v5.14 Design Calculator: bolt grades (A2-70/A4-80, 8.8 above M16), material presets, plain-language guide
+	4.8 (mild steel)	4.8 (일반 철)
+	8.8 (machine standard)	8.8 (기계 표준)
+	10.9 (high strength)	10.9 (고장력)
+	12.9 (extra high strength)	12.9 (초고장력)
+	A2-70 (stainless 304)	A2-70 (스텐304)
+	A4-80 (stainless 316)	A4-80 (스텐316)
+	Cast iron or aluminum hub: lower σa (reference value — check the maker's catalog)	허브가 주철·알루미늄이면 σa를 더 낮추세요 (참고값 · 제조사 카탈로그 확인 권장)
+	How to choose material and grade	재질·등급 고르는 법
+	Property class (4.8~12.9, A2-70, A4-80)	강도등급 (4.8~12.9, A2-70, A4-80)
+	How strong the bolt steel is. 8.8 holds 640 MPa up to M16 and 660 MPa above M16; 12.9 holds 1080 MPa. A2-70 and A4-80 are stainless (450 and 600 MPa, reference values).	볼트 재질이 얼마나 강한지 나타냅니다. 8.8은 M16 이하 640 MPa, M16 초과 660 MPa이고 12.9는 1080 MPa입니다. A2-70·A4-80은 스텐(450·600 MPa, 참고값)입니다.
+	Read the marking on the bolt head: 4.8 ordinary steel, 8.8 general machine bolt, 10.9 high strength, 12.9 extra high strength, A2-70 stainless 304, A4-80 stainless 316.	볼트 머리에 찍힌 숫자를 보세요. 4.8은 일반 철, 8.8은 기계용 표준 볼트, 10.9는 고장력, 12.9는 초고장력, A2-70은 스텐304, A4-80은 스텐316입니다.
+	K is the friction of the thread: about 0.20 dry and 0.12 with oil — press Dry or Lubricated to fill it in.	마찰계수 K는 나사산의 미끄러움입니다. 마른 상태는 0.20, 기름을 바르면 0.12이고, '건조'나 '윤활' 버튼을 누르면 바로 들어갑니다.
+	Choose stainless (A2-70, A4-80) for outdoors, water or food areas; it is weaker than a 10.9 steel bolt. An 8.8 bolt above M16 is recalculated automatically with Re 660 MPa and Rm 830 MPa (ISO 898-1).	야외·물·식품 주변에는 스텐(A2-70, A4-80)을 고르세요. 10.9 강철 볼트보다는 약합니다. 8.8 볼트는 M16을 넘으면 ISO 898-1에 따라 Re 660 MPa·Rm 830 MPa로 자동으로 다시 계산됩니다.
+	If the result is Amber or Red, go one size larger first (M12 to M16) or one grade higher, then check the shear load V.	결과가 노란 주의나 빨간 NG면 먼저 한 치수 굵게(M12 → M16) 하거나 한 등급 높이세요. 그다음 전단하중 V가 맞는지 확인하세요.
+	The stainless values (Re 450/600 MPa, Rm 700/800 MPa) are ISO 3506-1 minimums for M20 and below — reference values; check the maker's catalog.	스텐 값(Re 450/600 MPa, Rm 700/800 MPa)은 M20 이하의 ISO 3506-1 최소값을 옮긴 참고값입니다. 제조사 카탈로그로 확인하세요.
+	SM45C is ordinary machine steel, SCM440 is for heavy loads, and SUS304 or SUS316 resists rust.	SM45C는 보통 기계용 강철, SCM440은 무거운 하중용, SUS304·SUS316은 녹이 슬지 않는 스텐입니다.
+	Pick the (반복) preset when the load repeats or changes; use the (정하중) preset for a steady load.	하중이 반복되거나 바뀌면 '(반복)'을, 한 방향으로 꾸준히 걸리면 '(정하중)'을 고르세요.
+	SUS316 and SS400 (반복) are conservative reference values — check the maker's catalog. If the result is Amber or Red, make the shaft thicker or pick a stronger steel.	SUS316과 SS400(반복)은 보수적인 참고값이니 제조사 카탈로그를 확인하세요. 주의·NG면 축을 더 굵게 하거나 더 강한 재질을 고르세요.
+	S45C and SS400 are the usual key steels. SUS304 is for stainless parts — reference values; check the maker's catalog.	S45C·SS400은 보통 키 강철이고, SUS304는 스텐 부품용입니다(참고값 · 제조사 카탈로그 확인 권장).
+	If the hub (the wheel on the shaft) is cast iron or aluminum, lower the bearing stress σa — they are much softer than steel.	허브(축에 끼우는 바퀴)가 주철이나 알루미늄이면 지압 허용응력 σa를 더 낮춰야 합니다. 강철보다 훨씬 무릅니다.
+	If the result is Amber or Red, make the key longer L first, then use the next larger key size for d.	주의·NG면 먼저 키 길이 L을 늘려 보고, 그래도 안 되면 d에 맞는 다음으로 굵은 키 규격으로 올리세요.
+	S45C is the usual gear steel, SCM440 is stronger, SUS304 is stainless, GC200 is cast iron, and MC nylon resin is for light, quiet gears.	S45C는 보통 기어 강철, SCM440은 더 강한 합금강, SUS304는 스텐, GC200은 주철, MC나일론 수지는 가볍고 조용한 기어용입니다.
+	GC200 cast iron and MC nylon resin values are conservative references — check the gear maker's catalog.	GC200 주철과 MC나일론 수지 값은 보수적인 참고값이니 제조사 카탈로그를 확인하세요.
+	If the result is Amber or Red, make the gear wider (b), use a larger module m, or pick a stronger material.	주의·NG면 기어 폭 b를 넓히거나 모듈 m을 키우거나 더 강한 재질을 고르세요.
+	A bearing is picked by its number, not by material: the maker's catalog gives C and C0.	베어링은 재질 대신 번호로 고릅니다. 제조사 카탈로그에 있는 동정격하중 C와 정정격하중 C0를 씁니다.
+	If the result is Amber or Red, choose a bigger bearing number (6204 to 6206), or type the maker's C and C0 directly.	주의·NG면 한 단계 큰 번호(6204 → 6206)를 고르거나, 제조사 카탈로그의 C·C0를 직접 넣으세요.
+	V-belts are rubber: M, A, B and C are sizes from small to large. Pick the section from the pulley maker's catalog.	V벨트는 고무 벨트라서 M, A, B, C가 작은 것부터 큰 것 순서입니다. 풀리 제조사 카탈로그에서 형을 고르세요.
+	If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.	주의·NG면 두 풀리를 더 멀리 벌리거나 회전수를 줄이거나 더 큰 형으로 바꾸세요.

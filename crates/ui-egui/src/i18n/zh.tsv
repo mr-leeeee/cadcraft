@@ -2069,3 +2069,32 @@ menu	Util	实用工具
 	The gap between the two pulley centers (C), or the length of the belt you have (L). Type one of them.	两带轮中心之间的距离（C），或你手上皮带的长（L）。输入其中一个即可。
 	How fast the driving pulley turns (rpm). The belt speed v and the speed of pulley 2 come from it.	主动带轮的转速（rpm）。由此得出带速 v 和带轮 2 的转速。
 	Green: the belt wraps the small pulley 120 degrees or more and runs at 25 m/s or less. Amber: the wrap is short, the speed is high or the pulley is small — move the pulleys apart or slow down. Red: the belt slips or runs over 30 m/s.	绿色：皮带包住小带轮 120 度以上，且带速不超过 25 m/s。黄色：包角偏小、速度偏高或带轮偏小，请拉大中心距或降低转速。红色：皮带会打滑或带速超过 30 m/s。
+# KS v5.14 Design Calculator: bolt grades (A2-70/A4-80, 8.8 above M16), material presets, plain-language guide
+	4.8 (mild steel)	4.8 (普通钢)
+	8.8 (machine standard)	8.8 (机械标准)
+	10.9 (high strength)	10.9 (高强度)
+	12.9 (extra high strength)	12.9 (超高强度)
+	A2-70 (stainless 304)	A2-70 (不锈钢304)
+	A4-80 (stainless 316)	A4-80 (不锈钢316)
+	Cast iron or aluminum hub: lower σa (reference value — check the maker's catalog)	轮毂为铸铁或铝时，请把 σa 调低 (参考值 · 建议查制造商目录)
+	How to choose material and grade	材料·等级怎么选
+	Property class (4.8~12.9, A2-70, A4-80)	强度等级 (4.8~12.9, A2-70, A4-80)
+	How strong the bolt steel is. 8.8 holds 640 MPa up to M16 and 660 MPa above M16; 12.9 holds 1080 MPa. A2-70 and A4-80 are stainless (450 and 600 MPa, reference values).	螺栓材料的强度等级。8.8 在 M16 及以下为 640 MPa、超过 M16 为 660 MPa，12.9 为 1080 MPa。A2-70、A4-80 是不锈钢 (450、600 MPa，参考值)。
+	Read the marking on the bolt head: 4.8 ordinary steel, 8.8 general machine bolt, 10.9 high strength, 12.9 extra high strength, A2-70 stainless 304, A4-80 stainless 316.	看螺栓头顶部的钢印：4.8 是普通钢，8.8 是机械螺栓标准，10.9 是高强度，12.9 是超高强度，A2-70 是不锈钢304，A4-80 是不锈钢316。
+	K is the friction of the thread: about 0.20 dry and 0.12 with oil — press Dry or Lubricated to fill it in.	摩擦系数 K 是螺纹的摩擦程度：干燥约 0.20，涂油约 0.12，按“干燥”或“润滑”按钮即可填入。
+	Choose stainless (A2-70, A4-80) for outdoors, water or food areas; it is weaker than a 10.9 steel bolt. An 8.8 bolt above M16 is recalculated automatically with Re 660 MPa and Rm 830 MPa (ISO 898-1).	户外、潮湿或食品附近请选不锈钢 (A2-70、A4-80)，它比 10.9 钢螺栓弱。8.8 螺栓超过 M16 时按 ISO 898-1 自动改用 Re 660 MPa、Rm 830 MPa 计算。
+	If the result is Amber or Red, go one size larger first (M12 to M16) or one grade higher, then check the shear load V.	结果为黄色注意或红色 NG 时，先把规格加大一档 (M12 → M16) 或把等级提高一级，再检查剪切载荷 V。
+	The stainless values (Re 450/600 MPa, Rm 700/800 MPa) are ISO 3506-1 minimums for M20 and below — reference values; check the maker's catalog.	不锈钢数值 (Re 450/600 MPa、Rm 700/800 MPa) 是 M20 及以下的 ISO 3506-1 最小值参考值，请以制造商目录为准。
+	SM45C is ordinary machine steel, SCM440 is for heavy loads, and SUS304 or SUS316 resists rust.	SM45C 是普通机械钢，SCM440 用于重载，SUS304、SUS316 是不易生锈的不锈钢。
+	Pick the (반복) preset when the load repeats or changes; use the (정하중) preset for a steady load.	载荷反复变化时选“反复”，载荷平稳不变时选“静载”。
+	SUS316 and SS400 (반복) are conservative reference values — check the maker's catalog. If the result is Amber or Red, make the shaft thicker or pick a stronger steel.	SUS316 和 SS400（反复）是偏保守的参考值，请查制造商目录。若为注意或 NG，请加粗轴或换更强材料。
+	S45C and SS400 are the usual key steels. SUS304 is for stainless parts — reference values; check the maker's catalog.	S45C、SS400 是常用键钢，SUS304 用于不锈钢零件（参考值 · 建议查制造商目录）。
+	If the hub (the wheel on the shaft) is cast iron or aluminum, lower the bearing stress σa — they are much softer than steel.	轮毂（装在轴上的轮）是铸铁或铝时，必须把挤压许用应力 σa 调低，它们比钢软得多。
+	If the result is Amber or Red, make the key longer L first, then use the next larger key size for d.	若为注意或 NG，先把键长 L 加长；仍不行就换成轴上大一号的键规格。
+	S45C is the usual gear steel, SCM440 is stronger, SUS304 is stainless, GC200 is cast iron, and MC nylon resin is for light, quiet gears.	S45C 是常用齿轮钢，SCM440 更强，SUS304 是不锈钢，GC200 是铸铁，MC 尼龙树脂用于轻载、安静的齿轮。
+	GC200 cast iron and MC nylon resin values are conservative references — check the gear maker's catalog.	GC200 铸铁和 MC 尼龙树脂数值是偏保守的参考值，请查齿轮制造商目录。
+	If the result is Amber or Red, make the gear wider (b), use a larger module m, or pick a stronger material.	若为注意或 NG，请加宽齿宽 b、加大模数 m 或换更强材料。
+	A bearing is picked by its number, not by material: the maker's catalog gives C and C0.	轴承按编号选而不是按材料：使用制造商目录中的额定动载荷 C 和额定静载荷 C0。
+	If the result is Amber or Red, choose a bigger bearing number (6204 to 6206), or type the maker's C and C0 directly.	若为注意或 NG，请选大一号的编号 (6204 → 6206)，或直接输入制造商目录的 C、C0。
+	V-belts are rubber: M, A, B and C are sizes from small to large. Pick the section from the pulley maker's catalog.	V 带是橡胶带，M、A、B、C 是从小到大的带型，请按带轮制造商目录选型。
+	If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.	若为注意或 NG，请拉大两轮中心距、降低转速或换更大的带型。
