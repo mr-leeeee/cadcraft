@@ -1822,7 +1822,7 @@ menu	Util	实用工具
 	Title text height	标题字高
 	Copies lines, circles and arcs inside the source region, scaled ×S, into the target boundary circle/box on layer KSP_DETAIL. Dimensions drawn afterwards use the detail style with DIMLFAC = 1/S and show true 1:1 mm values.	将源区域内的直线、圆和圆弧放大 S 倍，复制到 KSP_DETAIL 图层的目标边界圆/框内。之后绘制的尺寸使用 DIMLFAC = 1/S 的详图样式，显示实际 1:1 mm 值。
 	Create a magnified detail view with DIMLFAC 1/S compensation	创建放大详图并自动补偿 DIMLFAC = 1/S
-	Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)	打开 6 标签机械设计计算器（螺栓、轴、键、轴承、齿轮、V带）
+	Open the 7-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt, spring)	打开 7 标签机械设计计算器（螺栓、轴、键、轴承、齿轮、V带、弹簧）
 	KS Paper	KS 规格
 	Apply KS paper size	应用 KS 规格纸张·图框·标题栏
 	Switch sheet orientation	切换纸张方向
@@ -1897,7 +1897,7 @@ menu	Util	实用工具
 	Detail view with DIMLFAC compensation...	带 DIMLFAC 补偿的详图...
 	KS BOM (parts list from KS blocks)...	KS BOM（KS 块零件表）...
 	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 零件（螺栓、螺母、型钢、孔、BOM）...
-	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 设计计算器（螺栓、轴、键、轴承、齿轮、V带）...
+	KS design calculator (bolt, shaft, key, bearing, gear, V-belt, spring)...	KS 设计计算器（螺栓、轴、键、轴承、齿轮、V带、弹簧）...
 	KS Title Block...	KS 标题栏...
 	AI Assistant	AI 助手
 	AI Assistant...	AI 助手...
@@ -2098,3 +2098,40 @@ menu	Util	实用工具
 	If the result is Amber or Red, choose a bigger bearing number (6204 to 6206), or type the maker's C and C0 directly.	若为注意或 NG，请选大一号的编号 (6204 → 6206)，或直接输入制造商目录的 C、C0。
 	V-belts are rubber: M, A, B and C are sizes from small to large. Pick the section from the pulley maker's catalog.	V 带是橡胶带，M、A、B、C 是从小到大的带型，请按带轮制造商目录选型。
 	If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.	若为注意或 NG，请拉大两轮中心距、降低转速或换更大的带型。
+	Calc tab spring	弹簧
+	Spring kind	弹簧种类
+	Compression spring	压缩弹簧
+	Tension spring	拉伸弹簧
+	Torsion spring	扭转弹簧
+	Spring material	弹簧材料
+	Wire diameter d	线径 d
+	Mean coil diameter D	平均线圈直径 D
+	Active turns Na	有效圈数 Na
+	Free length L0	自由长度 L0
+	End form	端部形式
+	Closed & ground	两端磨平
+	Closed ends	两端并紧
+	Open ends	两端开口
+	Working deflection δ	工作变形量 δ
+	Detailed compression spring drawing...	绘制压缩弹簧详细图...
+	Open the SPRING dialog for the 1:1 drawing, half section and load stages	打开 SPRING 对话框，查看 1:1 实形图、半剖视图和各载荷阶段
+	Initial tension Fi	初张力 Fi
+	Hook bending and torsion stress is not included — reference values only	未包含挂钩部位的弯曲·扭转应力 — 仅供参考
+	Working angle θ	工作角度 θ
+	Young's modulus E	弹性模量 E
+	E and allowable bending stress are reference values — check the maker's catalog	E 和许用弯曲应力为参考值 — 请查制造商目录
+	A spring stores energy when it is pushed, pulled or turned, then gives it back. This tab checks a coil spring: its spring rate, stress and safety factor.	弹簧在受压、受拉或受扭时储存能量，然后释放出来。本标签计算螺旋弹簧的弹簧常数、应力和安全系数。
+	Pick compression (pushed, like a car suspension), tension (pulled) or torsion (turned, like a clothespin spring).	选择压缩（受压，如汽车悬架）、拉伸（受拉）或扭转（受扭，如晾衣夹弹簧）。
+	The wire the spring is made of. Piano wire SWP-B is the usual choice, SUS304-WPB is stainless, PBW is phosphor bronze.	制作弹簧的线材。常用 SWP-B 琴钢丝，SUS304-WPB 是不锈钢，PBW 是磷青铜。
+	Wire diameter d / Mean coil diameter D	线径 d / 平均线圈直径 D
+	d is the wire thickness (mm). D is the coil diameter through the middle (mm). D ÷ d is the spring index C.	d 是线材粗细 (mm)，D 是过线圈中心的直径 (mm)。D ÷ d 就是弹簧指数 C。
+	How many coils really flex. Closed ends add about 2 end coils that do not flex; open ends add 1.	真正发生变形的圈数。并紧端部大约多出 2 圈不变形的端圈，开口端部多出 1 圈。
+	Free length L0 / End form / Working deflection δ	自由长度 L0 / 端部形式 / 工作变形量 δ
+	L0 is the length with no load (mm). Closed and ground ends are flattened so the spring stands square. δ is how far it is pushed at work (mm).	L0 是无载荷时的长度 (mm)。端部磨平是把两端磨平，使弹簧立得正。δ 是工作时被压缩的距离 (mm)。
+	Initial tension Fi / Working angle θ	初张力 Fi / 工作角度 θ
+	Tension springs start with a built-in pull Fi (N). Torsion springs are turned by an angle θ (degrees), and E is the wire stiffness (GPa).	拉伸弹簧一开始就有预张力 Fi (N)。扭转弹簧被扭转角度 θ（度），E 是线材的弹性模量 (GPa)。
+	Green OK: the safety factor n is 1.2 or more and buckling L0/D is 4 or less. Amber: close to the limit, buckling risk or coils touching. Red NG: stress is over the allowable value, so use a thicker wire or a stronger material.	绿色 OK 表示安全系数 n ≥ 1.2 且 L0/D ≤ 4。黄色表示接近极限、有屈曲风险或线圈接触。红色 NG 表示应力超过许用值，请加粗线径或换更强材料。
+	SWP-B piano wire is the standard spring steel; SUS304-WPB resists rust for wet or outdoor use; PBW phosphor bronze is for electrical or corrosion work.	SWP-B 琴钢丝是标准弹簧钢；SUS304-WPB 耐锈，适合潮湿或户外；PBW 磷青铜用于电气或防腐蚀场合。
+	E values (steel 206, SUS 193, phosphor bronze 110 GPa) and allowable stresses (0.45·σb in shear, 0.50·σb in bending) are reference values — check the spring maker's catalog.	E 值（钢 206、不锈钢 193、磷青铜 110 GPa）和许用应力（剪切 0.45·σb、弯曲 0.50·σb）为参考值，请查弹簧制造商目录。
+	Tension spring hooks bend and twist on top of the body stress, so check them separately. A compression spring with L0/D over 4 needs a rod or bore guide.	拉伸弹簧的挂钩在弹簧体应力之外还受弯曲和扭转，请另行校核。L0/D 超过 4 的压缩弹簧需要导杆或导套。
+	If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.	若为注意或 NG，请加粗线径、减小线圈直径或更换更强材料。按详细图按钮可打开 1:1 SPRING 实形图。

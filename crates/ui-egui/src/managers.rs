@@ -94,7 +94,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
             return Some(Ok(Value::Null));
         }
         "kscalc" | "ks-calc" => {
-            // Docked design-calculator palette (6 tabs); JSON parameters run the engine command.
+            // Docked design-calculator palette (7 tabs: bolt, shaft, key, bearing, gear, V-belt, spring); JSON parameters run the engine command.
             ks_calc::open(app);
             return Some(Ok(Value::Null));
         }

@@ -1796,7 +1796,7 @@ menu	Util	유틸
 	Title text height	표제 문자 높이
 	Copies lines, circles and arcs inside the source region, scaled ×S, into the target boundary circle/box on layer KSP_DETAIL. Dimensions drawn afterwards use the detail style with DIMLFAC = 1/S and show true 1:1 mm values.	원본 영역 안의 선·원·원호를 S배로 확대해 KSP_DETAIL 레이어의 대상 경계 원/상자에 복사합니다. 이후 그리는 치수는 DIMLFAC = 1/S 인 상세 치수 스타일을 써서 실제 1:1 mm 값을 표시합니다.
 	Create a magnified detail view with DIMLFAC 1/S compensation	배율로 확대한 상세도를 만들고 DIMLFAC을 1/S로 자동 보정합니다
-	Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)	6탭 기계설계 계산기(볼트·축·키·베어링·기어·V벨트)를 엽니다
+	Open the 7-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt, spring)	7탭 기계설계 계산기(볼트·축·키·베어링·기어·V벨트·스프링)를 엽니다
 	Pick region on drawing	도면에서 영역 지정
 	Picking... (Esc cancels)	지정 중… (Esc 취소)
 	Click the source center, its edge, then the placement center in the drawing (Esc cancels)	도면에서 원본 중심 → 테두리 → 배치 중심 순서로 클릭합니다 (Esc 취소)
@@ -1867,7 +1867,7 @@ menu	Util	유틸
 	Detail view with DIMLFAC compensation...	DIMLFAC 보정 상세도...
 	KS BOM (parts list from KS blocks)...	KS BOM (KS 블록 부품표)...
 	KS Parts (Bolts, Nuts, Sections, Holes, BOM)...	KS 부품 (볼트·너트·형강·홀·BOM)...
-	KS design calculator (bolt, shaft, key, bearing, gear, V-belt)...	KS 설계 계산기 (볼트·축·키·베어링·기어·V벨트)...
+	KS design calculator (bolt, shaft, key, bearing, gear, V-belt, spring)...	KS 설계 계산기 (볼트·축·키·베어링·기어·V벨트·스프링)...
 	KS Title Block...	KS 표제란...
 	AI Assistant	AI 도우미
 	AI Assistant...	AI 도우미...
@@ -2066,3 +2066,40 @@ menu	Util	유틸
 	If the result is Amber or Red, choose a bigger bearing number (6204 to 6206), or type the maker's C and C0 directly.	주의·NG면 한 단계 큰 번호(6204 → 6206)를 고르거나, 제조사 카탈로그의 C·C0를 직접 넣으세요.
 	V-belts are rubber: M, A, B and C are sizes from small to large. Pick the section from the pulley maker's catalog.	V벨트는 고무 벨트라서 M, A, B, C가 작은 것부터 큰 것 순서입니다. 풀리 제조사 카탈로그에서 형을 고르세요.
 	If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.	주의·NG면 두 풀리를 더 멀리 벌리거나 회전수를 줄이거나 더 큰 형으로 바꾸세요.
+	Calc tab spring	스프링
+	Spring kind	스프링 종류
+	Compression spring	압축 스프링
+	Tension spring	인장 스프링
+	Torsion spring	비틀림 스프링
+	Spring material	스프링 재질
+	Wire diameter d	선경 d
+	Mean coil diameter D	평균코일지름 D
+	Active turns Na	유효권수 Na
+	Free length L0	자유장 L0
+	End form	양단 형식
+	Closed & ground	양단 연마
+	Closed ends	양단 닫힘
+	Open ends	양단 개방
+	Working deflection δ	작동 처짐 δ
+	Detailed compression spring drawing...	압축 코일 상세 도면 그리기...
+	Open the SPRING dialog for the 1:1 drawing, half section and load stages	SPRING 대화상자를 열어 1:1 실형 도면·반단면도·하중 단계를 계산합니다
+	Initial tension Fi	초기장력 Fi
+	Hook bending and torsion stress is not included — reference values only	후크부 굽힘·비틀림 응력은 포함되지 않음 — 참고값만 표시
+	Working angle θ	작동 각도 θ
+	Young's modulus E	탄성계수 E
+	E and allowable bending stress are reference values — check the maker's catalog	E와 허용굽힘응력은 참고값입니다 — 제조사 카탈로그로 확인하세요
+	A spring stores energy when it is pushed, pulled or turned, then gives it back. This tab checks a coil spring: its spring rate, stress and safety factor.	스프링은 누르거나 당기거나 돌릴 때 에너지를 저장했다가 다시 내놓는 부품입니다. 이 탭은 코일 스프링의 스프링 상수, 응력, 안전율을 검토합니다.
+	Pick compression (pushed, like a car suspension), tension (pulled) or torsion (turned, like a clothespin spring).	누르는 압축(자동차 서스펜션), 당기는 인장, 돌리는 비틀림(빨래집게 스프링) 중에서 고르세요.
+	The wire the spring is made of. Piano wire SWP-B is the usual choice, SUS304-WPB is stainless, PBW is phosphor bronze.	스프링을 만드는 선재입니다. 보통 SWP-B 피아노선을 쓰고, SUS304-WPB는 스테인리스, PBW는 인청동입니다.
+	Wire diameter d / Mean coil diameter D	선경 d / 평균코일지름 D
+	d is the wire thickness (mm). D is the coil diameter through the middle (mm). D ÷ d is the spring index C.	d는 선재의 굵기(mm), D는 코일 중앙을 지나는 지름(mm)입니다. D ÷ d 가 스프링 지수 C입니다.
+	How many coils really flex. Closed ends add about 2 end coils that do not flex; open ends add 1.	실제로 휘는 권수입니다. 닫힘 양단은 휘지 않는 끝 권수가 약 2개 붙고, 개방 양단은 1개 붙습니다.
+	Free length L0 / End form / Working deflection δ	자유장 L0 / 양단 형식 / 작동 처짐 δ
+	L0 is the length with no load (mm). Closed and ground ends are flattened so the spring stands square. δ is how far it is pushed at work (mm).	L0는 하중이 없을 때의 길이(mm)입니다. 양단 연마는 끝을 평평하게 갈아 스프링이 반듯하게 서게 합니다. δ는 작동 중 눌리는 거리(mm)입니다.
+	Initial tension Fi / Working angle θ	초기장력 Fi / 작동 각도 θ
+	Tension springs start with a built-in pull Fi (N). Torsion springs are turned by an angle θ (degrees), and E is the wire stiffness (GPa).	인장 스프링은 처음부터 당기는 힘 Fi(N)가 들어 있습니다. 비틀림 스프링은 각도 θ(°)만큼 돌리고, E는 선재의 탄성계수(GPa)입니다.
+	Green OK: the safety factor n is 1.2 or more and buckling L0/D is 4 or less. Amber: close to the limit, buckling risk or coils touching. Red NG: stress is over the allowable value, so use a thicker wire or a stronger material.	초록 OK는 안전율 n이 1.2 이상이고 좌굴 L0/D가 4 이하라는 뜻입니다. 노랑은 한계에 가깝거나 좌굴 위험·코일 밀착이 있고, 빨강 NG는 응력이 허용값을 넘었다는 뜻이니 선경을 굵게 하거나 더 강한 재질을 고르세요.
+	SWP-B piano wire is the standard spring steel; SUS304-WPB resists rust for wet or outdoor use; PBW phosphor bronze is for electrical or corrosion work.	SWP-B 피아노선은 표준 스프링 강선이고, SUS304-WPB는 습기·야외용 스테인리스, PBW 인청동은 전기·부식 환경용입니다.
+	E values (steel 206, SUS 193, phosphor bronze 110 GPa) and allowable stresses (0.45·σb in shear, 0.50·σb in bending) are reference values — check the spring maker's catalog.	E 값(강선 206, 스텐 193, 인청동 110 GPa)과 허용응력(전단 0.45·σb, 굽힘 0.50·σb)은 참고값이니 스프링 제조사 카탈로그를 확인하세요.
+	Tension spring hooks bend and twist on top of the body stress, so check them separately. A compression spring with L0/D over 4 needs a rod or bore guide.	인장 스프링의 후크는 본체 응력 위에 굽힘·비틀림이 더해지니 따로 검토하세요. L0/D가 4를 넘는 압축 스프링은 봉이나 보어 가이드가 필요합니다.
+	If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.	주의·NG면 선경을 굵게 하거나 코일을 작게 하거나 더 강한 재질을 고르세요. 상세 도면 버튼을 누르면 1:1 SPRING 실형 도면을 엽니다.

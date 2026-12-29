@@ -463,10 +463,12 @@ fn ground_ends_flag_changes_the_drawn_hs_label_and_keeps_the_conservative_value(
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn spring_command_is_registered_with_menu_and_alias() {
+fn spring_command_is_registered_with_alias_and_no_util_menu_entry() {
     let spec = crate::find_command("spring").expect("spring command registered");
     assert_eq!(spec.label, "Compression Spring...");
-    assert_eq!(spec.menu, &["Util", "Compression Spring..."]);
+    // v5.15: the Util ▸ Compression Spring... menu entry was removed — the spring calculator is
+    // reached from the KSCALC `스프링` tab (detail button) or by typing SPRING / cspring.
+    assert!(spec.menu.is_empty(), "spring has no menu entry of its own: {:?}", spec.menu);
     assert!(spec.aliases.contains(&"cspring"));
     assert_eq!(crate::cmd::resolve_alias("cspring"), "spring");
     assert_eq!(crate::cmd::resolve_alias("SPRING"), "spring");

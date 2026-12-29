@@ -1,4 +1,6 @@
-//! Compression coil spring design calculator (SPRING, Util ▸ Compression Spring...).
+//! Compression coil spring design calculator (SPRING; entered from the KS design calculator's
+//! `스프링` tab detail button or the SPRING / cspring command — the Util menu entry was removed in
+//! v5.15 so the spring calculator has one home, `KSCALC` ▸ 스프링).
 //!
 //! A clean-room implementation of the standard compression-spring design formulas (KS B 2402
 //! material presets, Wahl stress correction factor, spring index, spring rate, solid height,
@@ -1156,7 +1158,6 @@ pub fn parse_input(p: &Value) -> std::result::Result<SpringInput, String> {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("spring", "Compression Spring...", run)
-            .menu(&["Util", "Compression Spring..."])
             .alias(&["cspring"])
             .params(
                 "{material?: swp_b|swp_a|swc|sus304_wpb|sup9|sup10|pbw|custom (default swp_b), d: wire diameter (mm), D?: mean diameter (mm) or D2?: outer / D1?: inner, Na: effective turns, Nt?: total turns (default Na), L: free length (mm), ground_ends?: true, view_mode?: side|half_section (default side), stress_mode?: static|dynamic|custom, stress_ratio?: ratio, tau_allow?: MPa, G?: GPa, sigma_b?: MPa, B?: [B1..B5] compression lengths (mm), at?: [x, y]} → {title, material, d, D, D2, D1, Na, Nt, L, Hs, p, C, wahlK, k_Nmm, k_kgfmm, viewMode, verdict: ok|warn|ng, checks: [{id, label, verdict, message}], stages: [{index, B, delta, P_N, P_kgf, P_high_N, P_low_N, tau_MPa, tau_kgfmm2, verdict}], tauSolid_MPa, summary: [{symbol, label, text}], notes, bounds, handles}: inserts the 1:1 spring drawing (solid-wire coil view or KS half section, dimensioned with L, Hs, ØD2, ØD1, ØD, d and p) and its summary table on SPRING_OUTLINE, SPRING_DIM, SPRING_CENTER and SPRING_TEXT; without parameters the app opens the Compression Spring dialog",

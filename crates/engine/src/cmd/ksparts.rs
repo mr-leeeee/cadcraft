@@ -29,11 +29,11 @@
 //!   평행 키·키홈(KS B 1311 26종), 리테이닝 링·스냅링(KS B 1336 C형 축용/구멍용 28종).
 //! - 기존 `BLOCK`/`ATTRIB` 8개 · `ksbom` 집계(`CATEGORY` = `기계요소`) · 팔레트/툴바 `기계요소 v` 메뉴를 그대로 씁니다.
 //!
-//! 5차 패치(v5) 범위 — 상세도(DIMLFAC 자동 보정)와 기계요소 설계 계산기 6탭(`calc.rs`, `detail.rs`, `detail_cmd.rs`, `calc_cmd.rs`):
+//! 5차 패치(v5) 범위 — 상세도(DIMLFAC 자동 보정)와 기계요소 설계 계산기 7탭(`calc.rs`, `detail.rs`, `detail_cmd.rs`, `calc_cmd.rs`):
 //! - `detailview`(별칭 `ksdetail`): 원형/직사각형 원본 영역을 S배로 확대해 대상 경계 원/상자 안에
 //!   클리핑·복사하고, 지시 원과 라벨, 표제 `"상세 A (2:1)"` 를 그린다. 치수 스타일 `KS_DETAIL_<라벨>_<S:1>`
 //!   (DIMLFAC = 1/S)을 만들어 현재 치수 스타일로 두므로 상세도에 그리는 치수는 실제 1:1 mm 를 표시한다.
-//! - `kscalc`: 볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 6탭 계산과 도면 삽입용 요약표.
+//! - `kscalc`: 볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 · 스프링(압축·인장·비틀림) 7탭 계산과 도면 삽입용 요약표.
 //!   베어링 동·정정격하중은 `data/bearing_rating.tsv`(NSK 카탈로그, 33종).
 //!
 //! 5.3 패치(v5.3) 범위 — 상세도 마우스 지정 개편(`detail_cmd.rs`):
@@ -107,9 +107,10 @@ pub use mech::{
 mod calc;
 pub use calc::{
     BEARING_RATING_TSV, BOLT_GRADES, BearingRating, BoltGrade, CalcInput, CalcResult, CalcRow, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS,
-    GEAR_MODULES, KEY_MATERIALS, KeyMaterial, SHAFT_MATERIALS, ShaftMaterial, VBELT_SECTIONS, VbeltSection, bearing_rating, bearing_ratings,
-    bearing_sizes, bolt_grade, bolt_grade_for_size, bolt_sizes, calc_json, calc_table_drawing, compute_calc, compute_calc_json, gear_material,
-    key_material, parse_calc_params, parse_magnification, shaft_material, translate_drawing, vbelt_section,
+    GEAR_MODULES, KEY_MATERIALS, KeyMaterial, SHAFT_MATERIALS, ShaftMaterial, SpringEnd, SpringKind, VBELT_SECTIONS, VbeltSection, bearing_rating,
+    bearing_ratings, bearing_sizes, bolt_grade, bolt_grade_for_size, bolt_sizes, calc_json, calc_table_drawing, compute_calc, compute_calc_json,
+    gear_material, key_material, parse_calc_params, parse_magnification, shaft_material, spring_torsion_e_for_key, spring_torsion_e_gpa,
+    translate_drawing, vbelt_section,
 };
 mod detail;
 pub use detail::{

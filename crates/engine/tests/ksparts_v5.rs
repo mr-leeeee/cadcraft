@@ -1,5 +1,5 @@
 //! 5차 패치(v5) 통합 테스트:
-//! - 설계 계산기 6탭(볼트·축·평행 키·베어링·평기어·V벨트)을 교과서 손계산과 대조하고,
+//! - 설계 계산기 7탭(볼트·축·평행 키·베어링·평기어·V벨트·스프링)을 교과서 손계산과 대조하고,
 //!   `kscalc` 명령의 요약표 삽입을 확인한다.
 //! - `detailview`(ksdetail): 클리핑·확대, 지시 원·라벨·표제, `KSP_DETAIL` 레이어,
 //!   DIMLFAC = 1/S 자동 보정(새 치수는 1:1 mm 로 표시, 기존 치수는 그대로).
@@ -33,7 +33,7 @@ fn layer_len(s: &Session, layer: &str) -> usize {
 }
 
 #[test]
-fn calc_six_tabs_match_textbook_hand_calculations() {
+fn calc_tabs_match_textbook_hand_calculations() {
     // 1 · Bolt M12 8.8, K = 0.2, T = 50 N·m: F = 20.833 kN, As = 84.27 mm², σ = 247.2 MPa, n = 2.59.
     let r = compute_calc_json(&json!({ "tab": "bolt", "size": "M12", "grade": "8.8", "K": 0.2, "T": 50 })).unwrap();
     assert_eq!(r.tab, CalcTab::Bolt);
@@ -137,6 +137,38 @@ fn calc_six_tabs_match_textbook_hand_calculations() {
 }
 
 #[test]
+fn calc_spring_tab_matches_hand_calculations() {
+    // 7 · Compression SWP-B d=2, D=20, Na=10, L0=80, closed & ground, δ=15:
+    //     k=1.9625 N/mm, Hs=26, P=29.4375 N, τ=214.6 MPa, n=4.21 (KS B 2402 / Wahl via cmd::spring).
+    let c = compute_calc_json(&json!({ "tab": "spring", "kind": "compression", "d": 2, "D": 20, "Na": 10, "L0": 80, "delta": 15 })).unwrap();
+    assert_eq!(c.tab, CalcTab::Spring);
+    let kw = (4.0 * 10.0 - 1.0) / (4.0 * 10.0 - 4.0) + 0.615 / 10.0;
+    close(c.values["k"].as_f64().unwrap(), 78500.0 * 16.0 / (8.0 * 10.0 * 8000.0), 1e-9);
+    close(c.values["Hs"].as_f64().unwrap(), 26.0, 1e-9);
+    let p = 1.9625 * 15.0;
+    let tau = kw * 8.0 * p * 20.0 / (PI * 8.0);
+    close(c.values["tauMPa"].as_f64().unwrap(), tau, 1e-9);
+    close(c.values["safety"].as_f64().unwrap(), 0.45 * 2010.0 / tau, 1e-9);
+    assert_eq!(c.verdict, Verdict::Ok);
+
+    // Tension: P = Fi + k·δ = 10 + 29.4375 = 39.4375 N; τ=287.4 MPa; n=3.15.
+    let t = compute_calc_json(&json!({ "tab": "spring", "kind": "tension", "d": 2, "D": 20, "Na": 10, "Fi": 10, "delta": 15 })).unwrap();
+    let tp = 10.0 + 1.9625 * 15.0;
+    close(t.values["P"].as_f64().unwrap(), tp, 1e-9);
+    close(t.values["tauMPa"].as_f64().unwrap(), kw * 8.0 * tp * 20.0 / (PI * 8.0), 1e-9);
+    assert_eq!(t.verdict, Verdict::Ok);
+
+    // Torsion: kθ = 206000·16/(64·20·10) = 257.5 N·mm/rad; θ=90° -> M=404.49 N·mm; σ=556.4 MPa; n=1.81.
+    let r = compute_calc_json(&json!({ "tab": "spring", "kind": "torsion", "d": 2, "D": 20, "Na": 10, "theta": 90 })).unwrap();
+    let k_rad = 206_000.0 * 16.0 / (64.0 * 20.0 * 10.0);
+    close(r.values["kRad"].as_f64().unwrap(), k_rad, 1e-9);
+    let m = k_rad * 90.0_f64.to_radians();
+    let ki = (4.0 * 100.0 - 10.0 - 1.0) / (4.0 * 10.0 * 9.0);
+    close(r.values["sigmaMPa"].as_f64().unwrap(), ki * 32.0 * m / (PI * 8.0), 1e-9);
+    assert_eq!(r.verdict, Verdict::Ok);
+}
+
+#[test]
 fn kscalc_command_inserts_a_clean_summary_table_on_the_drawing() {
     let mut s = new_session();
     // Compute only: the drawing is not changed.
@@ -153,7 +185,7 @@ fn kscalc_command_inserts_a_clean_summary_table_on_the_drawing() {
     let r2 = s.execute("kscalc", &json!({ "tab": "bolt", "size": "M12", "grade": "8.8", "T": 50, "at": [0, 0], "textHeight": 3.0 })).unwrap();
     let handles = r2["handles"].as_array().unwrap();
     assert!(handles.len() > 20, "table handles: {}", handles.len());
-    assert_eq!(layer_len(&s, "KSP_OUTLINE") > 0 && layer_len(&s, "KSP_TEXT") > 0, true);
+    assert!(layer_len(&s, "KSP_OUTLINE") > 0 && layer_len(&s, "KSP_TEXT") > 0);
     // The title, column headers, a value and the verdict are on KSP_TEXT.
     let texts: Vec<String> = s
         .doc()
@@ -190,6 +222,7 @@ fn kscalc_command_inserts_a_clean_summary_table_on_the_drawing() {
             CalcTab::Bearing => compute_calc_json(&json!({ "tab": "bearing" })).unwrap(),
             CalcTab::Gear => compute_calc_json(&json!({ "tab": "gear" })).unwrap(),
             CalcTab::Vbelt => compute_calc_json(&json!({ "tab": "vbelt" })).unwrap(),
+            CalcTab::Spring => compute_calc_json(&json!({ "tab": "spring" })).unwrap(),
         };
         let d = calc_table_drawing(&res, 3.0).unwrap();
         assert!(d.check_finite().is_ok(), "{tab:?} table finite");

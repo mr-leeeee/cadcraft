@@ -243,7 +243,9 @@ pub fn toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
                             .min_size(vec2(0.0, 22.0));
                         if ui
                             .add(calc_button)
-                            .on_hover_text(crate::tl!("Open the 6-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt)"))
+                            .on_hover_text(crate::tl!(
+                                "Open the 7-tab mechanical design calculator (bolt, shaft, key, bearing, gear, V-belt, spring)"
+                            ))
                             .clicked()
                         {
                             calc_clicked = true;

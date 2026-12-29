@@ -1,4 +1,4 @@
-//! KS 기계요소 설계 계산기 (`kscalc`) — 6탭(볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트).
+//! KS 기계요소 설계 계산기 (`kscalc`) — 7탭(볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 · 스프링).
 //!
 //! 모든 계산은 순수 함수([`compute_calc`])이고, 이 파일은 입력 파싱([`parse_calc_params`]),
 //! 결과 행(입력·결과·판정), 도면 삽입용 요약표 지오메트리([`calc_table_drawing`])를 만든다.
@@ -17,6 +17,11 @@
 //!   Lewis 굽힘 `σ = Ft/(b·m·Y)`, `Y = 0.484 − 2.87/z` (20° 표준 치형 근사).
 //! - V벨트: `L = 2C + π(D1+D2)/2 + (D2−D1)²/(4C)`, `C = (b + √(b²−2(D2−D1)²))/4` (b = L − π(D1+D2)/2),
 //!   `θ1 = 180° − 2·asin((D2−D1)/(2C))`, `v = π·D1·N1/60000` (m/s), `i = D2/D1`.
+//! - 스프링 (3종): 압축은 `crate::cmd::spring` 의 검증된 KS B 2402 / Wahl 계산을 그대로 호출한다
+//!   (`k = G·d⁴/(8·D³·Na)`, `Hs = (Nt+1)·d`, `K = (4C−1)/(4C−4) + 0.615/C`, `τ = K·8·P·D/(π·d³)`, `n = τa/τ`, `L0/D` 좌굴).
+//!   인장은 KS B 2402 참고식 `k = G·d⁴/(8·D³·Na)`, `P = Fi + k·δ`, `τ = K·8·P·D/(π·d³)`, `n = τa/τ` (후크부 응력은 별도 검토).
+//!   비틀림은 `kθ = E·d⁴/(64·D·Na)` (N·mm/rad), `M = kθ·θ`, `σ = Ki·32·M/(π·d³)`,
+//!   `Ki = (4C²−C−1)/(4C(C−1))`, `n = σa/σ` (E·σa 는 참고값).
 //!
 //! 판정 기준은 공통으로 **안전율 n ≥ 1.2 → OK, 1.0 ≤ n < 1.2 → 주의, n < 1.0 → NG** 다.
 //! 허용응력·정격하중은 설계 기준·제조사 카탈로그에 따라 달라지므로 입력으로 덮어쓸 수 있다.
@@ -34,7 +39,7 @@ use super::{KsCheck, KsDrawing, KsText, PartKind, Series, Verdict, bearings, def
 // Presets / data
 // ---------------------------------------------------------------------------------------------
 
-/// 6개 탭.
+/// 7개 탭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CalcTab {
     /// 볼트 체결력 (토크·강도).
@@ -49,11 +54,13 @@ pub enum CalcTab {
     Gear,
     /// V벨트 (M/A/B/C).
     Vbelt,
+    /// 스프링 (압축·인장·비틀림 코일 스프링).
+    Spring,
 }
 
 impl CalcTab {
     /// Every tab, in tab order.
-    pub const ALL: [CalcTab; 6] = [CalcTab::Bolt, CalcTab::Shaft, CalcTab::Key, CalcTab::Bearing, CalcTab::Gear, CalcTab::Vbelt];
+    pub const ALL: [CalcTab; 7] = [CalcTab::Bolt, CalcTab::Shaft, CalcTab::Key, CalcTab::Bearing, CalcTab::Gear, CalcTab::Vbelt, CalcTab::Spring];
 
     /// JSON `tab` key.
     pub fn key(self) -> &'static str {
@@ -64,6 +71,7 @@ impl CalcTab {
             CalcTab::Bearing => "bearing",
             CalcTab::Gear => "gear",
             CalcTab::Vbelt => "vbelt",
+            CalcTab::Spring => "spring",
         }
     }
 
@@ -77,6 +85,7 @@ impl CalcTab {
             "bearing" | "bearinglife" | "베어링" | "베어링수명" | "수명" => CalcTab::Bearing,
             "gear" | "spurgear" | "spur" | "기어" | "평기어" => CalcTab::Gear,
             "vbelt" | "v벨트" | "벨트" => CalcTab::Vbelt,
+            "spring" | "coilspring" | "스프링" | "용수철" | "압축스프링" | "인장스프링" | "비틀림스프링" => CalcTab::Spring,
             _ => return None,
         })
     }
@@ -90,10 +99,11 @@ impl CalcTab {
             CalcTab::Bearing => "베어링 수명",
             CalcTab::Gear => "평기어",
             CalcTab::Vbelt => "V벨트",
+            CalcTab::Spring => "스프링",
         }
     }
 
-    /// Short tab label for the 6-tab button strip.
+    /// Short tab label for the 7-tab button strip.
     pub fn short_label(self) -> &'static str {
         match self {
             CalcTab::Bolt => "볼트",
@@ -102,6 +112,7 @@ impl CalcTab {
             CalcTab::Bearing => "베어링",
             CalcTab::Gear => "기어",
             CalcTab::Vbelt => "V벨트",
+            CalcTab::Spring => "스프링",
         }
     }
 }
@@ -349,6 +360,126 @@ pub fn vbelt_section(key: &str) -> Option<&'static VbeltSection> {
     VBELT_SECTIONS.iter().find(|s| s.key == k || s.key.eq_ignore_ascii_case(k))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Spring presets (compression / tension / torsion coil spring)
+// ---------------------------------------------------------------------------------------------
+
+/// Kind of coil spring in the `spring` tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpringKind {
+    /// 압축 코일 스프링 (KS B 2402 · Wahl).
+    Compression,
+    /// 인장 코일 스프링 (KS B 2402 참고).
+    Tension,
+    /// 원통 비틀림 코일 스프링.
+    Torsion,
+}
+
+impl SpringKind {
+    /// Every kind, in button order.
+    pub const ALL: [SpringKind; 3] = [SpringKind::Compression, SpringKind::Tension, SpringKind::Torsion];
+
+    /// JSON `kind` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            SpringKind::Compression => "compression",
+            SpringKind::Tension => "tension",
+            SpringKind::Torsion => "torsion",
+        }
+    }
+
+    /// Parse a `kind` key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
+        Some(match k.as_str() {
+            "compression" | "compress" | "coilcompression" | "압축" | "압축코일" | "압축스프링" | "압축코일스프링" => {
+                SpringKind::Compression
+            }
+            "tension" | "extension" | "ext" | "인장" | "인장코일" | "인장스프링" | "인장코일스프링" => SpringKind::Tension,
+            "torsion" | "twist" | "비틀림" | "비틀림코일" | "비틀림스프링" | "비틀림코일스프링" => SpringKind::Torsion,
+            _ => return None,
+        })
+    }
+
+    /// Korean name used in the title and input table.
+    pub fn label(self) -> &'static str {
+        match self {
+            SpringKind::Compression => "압축 코일 스프링",
+            SpringKind::Tension => "인장 코일 스프링",
+            SpringKind::Torsion => "비틀림 코일 스프링",
+        }
+    }
+}
+
+/// End form of a compression coil spring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SpringEnd {
+    /// 양단 연마 (closed & ground): Nt = Na + 2, 이론 Hs = Nt·d.
+    ClosedGround,
+    /// 양단 닫힘 (closed): Nt = Na + 2.
+    Closed,
+    /// 양단 개방 (open): Nt = Na + 1.
+    Open,
+}
+
+impl SpringEnd {
+    /// Every end form, in button order.
+    pub const ALL: [SpringEnd; 3] = [SpringEnd::ClosedGround, SpringEnd::Closed, SpringEnd::Open];
+
+    /// JSON `end` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            SpringEnd::ClosedGround => "closed_ground",
+            SpringEnd::Closed => "closed",
+            SpringEnd::Open => "open",
+        }
+    }
+
+    /// Parse an `end` key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
+        Some(match k.as_str() {
+            "closedground" | "ground" | "grounded" | "연마" | "양단연마" | "닫힘연마" => SpringEnd::ClosedGround,
+            "closed" | "닫힘" | "양단닫힘" => SpringEnd::Closed,
+            "open" | "개방" | "양단개방" => SpringEnd::Open,
+            _ => return None,
+        })
+    }
+
+    /// Korean label of the end form.
+    pub fn label(self) -> &'static str {
+        match self {
+            SpringEnd::ClosedGround => "양단 연마",
+            SpringEnd::Closed => "양단 닫힘",
+            SpringEnd::Open => "양단 개방",
+        }
+    }
+
+    /// Total turns `Nt` for `na` active turns with this end form (KS B 2402 convention).
+    pub fn total_turns(self, na: f64) -> f64 {
+        match self {
+            SpringEnd::ClosedGround | SpringEnd::Closed => na + 2.0,
+            SpringEnd::Open => na + 1.0,
+        }
+    }
+}
+
+/// Young's modulus `E` (GPa) preset for a torsion spring — reference values:
+/// steel spring wire 206, SUS304-WPB 193, phosphor bronze 110.
+pub fn spring_torsion_e_gpa(material: crate::cmd::spring::Material) -> f64 {
+    use crate::cmd::spring::Material;
+    match material {
+        Material::Sus304Wpb => 193.0,
+        Material::Pbw => 110.0,
+        _ => 206.0,
+    }
+}
+
+/// `E` (GPa) preset for a torsion spring material key (`None` when the key is unknown).
+pub fn spring_torsion_e_for_key(key: &str) -> Option<f64> {
+    crate::cmd::spring::Material::from_key(key).map(spring_torsion_e_gpa)
+}
+
 /// Bearing rating row from `bearing_rating.tsv` (Cr, C0r in kN).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BearingRating {
@@ -394,7 +525,7 @@ pub fn bearing_rating(size: &str) -> Option<&'static BearingRating> {
 // Input / result
 // ---------------------------------------------------------------------------------------------
 
-/// Parsed calculator input (all six tabs in one struct; unused fields hold defaults).
+/// Parsed calculator input (all seven tabs in one struct; unused fields hold defaults).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalcInput {
     /// Active tab.
@@ -475,6 +606,40 @@ pub struct CalcInput {
     pub belt_length: Option<f64>,
     /// Pulley 1 speed N1 (rpm).
     pub speed1: f64,
+    /// Spring kind (`compression` / `tension` / `torsion`).
+    pub spring_kind: SpringKind,
+    /// Spring wire material key (`swp_b` … `custom`, the `cmd::spring::Material` keys).
+    pub spring_material: String,
+    /// Spring wire diameter d (mm).
+    pub spring_d: f64,
+    /// Spring mean coil diameter D (mm).
+    pub spring_d_mean: f64,
+    /// Spring active turns Na.
+    pub spring_na: f64,
+    /// Compression spring total turns Nt (when omitted it follows the end form).
+    pub spring_n_total: Option<f64>,
+    /// Compression spring free length L0 (mm).
+    pub spring_l0: f64,
+    /// Compression spring end form key (`closed_ground` / `closed` / `open`).
+    pub spring_end: String,
+    /// Working deflection δ (mm) of a compression / tension spring.
+    pub spring_deflection: Option<f64>,
+    /// Working load P (N) of a compression / tension spring (overrides the deflection when given).
+    pub spring_load: Option<f64>,
+    /// Initial tension Fi (N) of a tension spring.
+    pub spring_fi: f64,
+    /// Working angle θ (degrees) of a torsion spring.
+    pub spring_theta: f64,
+    /// Shear modulus G override (GPa) of a compression / tension spring.
+    pub spring_g: Option<f64>,
+    /// Young's modulus E override (GPa) of a torsion spring.
+    pub spring_e: Option<f64>,
+    /// Tensile strength σb override (MPa).
+    pub spring_sigma_b: Option<f64>,
+    /// Allowable shear stress τa override (MPa).
+    pub spring_tau_a: Option<f64>,
+    /// Allowable bending stress σa override (MPa) of a torsion spring.
+    pub spring_sigma_a: Option<f64>,
 }
 
 impl CalcInput {
@@ -520,6 +685,23 @@ impl CalcInput {
             center: Some(300.0),
             belt_length: None,
             speed1: 1450.0,
+            spring_kind: SpringKind::Compression,
+            spring_material: "swp_b".into(),
+            spring_d: 2.0,
+            spring_d_mean: 20.0,
+            spring_na: 10.0,
+            spring_n_total: None,
+            spring_l0: 80.0,
+            spring_end: "closed_ground".into(),
+            spring_deflection: Some(15.0),
+            spring_load: None,
+            spring_fi: 10.0,
+            spring_theta: 90.0,
+            spring_g: None,
+            spring_e: None,
+            spring_sigma_b: None,
+            spring_tau_a: None,
+            spring_sigma_a: None,
         };
         if tab == CalcTab::Gear {
             inp.torque_nm = None;
@@ -644,7 +826,7 @@ pub fn parse_magnification(s: &str) -> Option<f64> {
 /// Parse `kscalc` JSON parameters into [`CalcInput`].
 pub fn parse_calc_params(p: &Value) -> Result<CalcInput, String> {
     let tab_s = sval(p, &["tab", "type", "calc"]).unwrap_or_else(|| "bolt".to_string());
-    let tab = CalcTab::from_key(&tab_s).ok_or_else(|| format!("알 수 없는 `tab` `{tab_s}`: bolt, shaft, key, bearing, gear, vbelt"))?;
+    let tab = CalcTab::from_key(&tab_s).ok_or_else(|| format!("알 수 없는 `tab` `{tab_s}`: bolt, shaft, key, bearing, gear, vbelt, spring"))?;
     let mut inp = CalcInput::defaults(tab);
     inp.tab = tab;
     match tab {
@@ -654,6 +836,7 @@ pub fn parse_calc_params(p: &Value) -> Result<CalcInput, String> {
         CalcTab::Bearing => parse_bearing(p, &mut inp)?,
         CalcTab::Gear => parse_gear(p, &mut inp)?,
         CalcTab::Vbelt => parse_vbelt(p, &mut inp)?,
+        CalcTab::Spring => parse_spring(p, &mut inp)?,
     }
     Ok(inp)
 }
@@ -811,6 +994,50 @@ fn parse_vbelt(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_spring(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
+    if let Some(k) = sval(p, &["kind", "springKind", "springType", "spring"]) {
+        inp.spring_kind = SpringKind::from_key(&k).ok_or_else(|| format!("알 수 없는 스프링 종류 `{k}`: compression, tension, torsion"))?;
+    }
+    if let Some(m) = sval(p, &["material", "springMaterial", "mat"]) {
+        inp.spring_material = m;
+    }
+    let d = fval(p, &["d", "wire", "wireD"])?;
+    if let Some(d) = d {
+        inp.spring_d = d;
+    }
+    if let Some(v) = fval(p, &["D", "Dm", "meanDia", "meanDiameter", "mean"])? {
+        inp.spring_d_mean = v;
+    } else if let Some(d2) = fval(p, &["D2", "outerDia", "outer"])? {
+        inp.spring_d_mean = d2 - inp.spring_d;
+    } else if let Some(d1) = fval(p, &["D1", "innerDia", "inner"])? {
+        inp.spring_d_mean = d1 + inp.spring_d;
+    }
+    if let Some(v) = fval(p, &["Na", "nActive", "na"])? {
+        inp.spring_na = v;
+    }
+    inp.spring_n_total = fval(p, &["Nt", "nTotal", "nt"])?;
+    if let Some(v) = fval(p, &["L0", "L", "freeLength", "free"])? {
+        inp.spring_l0 = v;
+    }
+    if let Some(e) = sval(p, &["end", "ends", "endType", "endForm"]) {
+        inp.spring_end = e;
+    }
+    inp.spring_deflection = fval(p, &["delta", "deflection", "workingDeflection"])?;
+    inp.spring_load = fval(p, &["P", "load", "F", "workingLoad"])?;
+    if let Some(v) = fval(p, &["Fi", "initialTension", "F0"])? {
+        inp.spring_fi = v;
+    }
+    if let Some(v) = fval(p, &["theta", "angle", "thetaDeg", "workingAngle"])? {
+        inp.spring_theta = v;
+    }
+    inp.spring_g = fval(p, &["G", "gGPa"])?;
+    inp.spring_e = fval(p, &["E", "eGPa"])?;
+    inp.spring_sigma_b = fval(p, &["sigmaB", "sigma_b", "tensile", "tensileStrength"])?;
+    inp.spring_tau_a = fval(p, &["tauA", "tau_a", "allowableShear", "tauAllow"])?;
+    inp.spring_sigma_a = fval(p, &["sigmaA", "sigma_a", "allowableBending", "sigmaAllow"])?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Formatting / check helpers
 // ---------------------------------------------------------------------------------------------
@@ -857,6 +1084,7 @@ pub fn compute_calc(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Bearing => compute_bearing(inp),
         CalcTab::Gear => compute_gear(inp),
         CalcTab::Vbelt => compute_vbelt(inp),
+        CalcTab::Spring => compute_spring(inp),
     }
 }
 
@@ -1787,6 +2015,515 @@ fn compute_vbelt(inp: &CalcInput) -> Result<CalcResult, String> {
     ))
 }
 
+// ------------------------------- 7 · Coil spring -----------------------------------------
+
+/// Wahl stress correction factor `K = (4C−1)/(4C−4) + 0.615/C` (C > 1).
+fn wahl_k(c: f64) -> f64 {
+    (4.0 * c - 1.0) / (4.0 * c - 4.0) + 0.615 / c
+}
+
+/// Bending stress correction factor `Ki = (4C²−C−1)/(4C(C−1))` (C > 1).
+fn ki_bending(c: f64) -> f64 {
+    (4.0 * c * c - c - 1.0) / (4.0 * c * (c - 1.0))
+}
+
+/// Validate `d`, `D` and `Na` and return `(d, D, Na, C, K)`.
+fn spring_geometry(inp: &CalcInput) -> Result<(f64, f64, f64, f64, f64), String> {
+    let (d, dm, na) = (inp.spring_d, inp.spring_d_mean, inp.spring_na);
+    if not_positive(d) || not_positive(dm) || not_positive(na) {
+        return Err("선경 d, 평균코일지름 D, 유효권수 Na는 모두 0보다 커야 합니다".into());
+    }
+    if dm <= d {
+        return Err(format!("평균코일지름 D({})는 선경 d({})보다 커야 합니다 (스프링 지수 C > 1)", num(dm, 2), num(d, 2)));
+    }
+    if na > 1000.0 {
+        return Err(format!("유효권수 Na는 1000 이하여야 합니다 (입력: {})", num(na, 1)));
+    }
+    let c = dm / d;
+    Ok((d, dm, na, c, wahl_k(c)))
+}
+
+/// Spring wire material preset and the `G` (MPa) · `σb` (MPa) to calculate with.
+fn spring_wire_props(inp: &CalcInput, m: crate::cmd::spring::Material, d: f64) -> Result<(f64, f64), String> {
+    let need = || "사용자 지정(custom) 스프링 재질은 `G`(GPa)와 `sigmaB`(MPa)를 입력하세요".to_string();
+    let g_mpa = match inp.spring_g {
+        Some(g) => g * 1000.0,
+        None => m.g_mpa().ok_or_else(need)?,
+    };
+    let sigma_b = match inp.spring_sigma_b {
+        Some(s) => s,
+        None => m.sigma_b_mpa(d).ok_or_else(need)?,
+    };
+    if not_positive(g_mpa) {
+        return Err("횡탄성계수 G(GPa)는 0보다 커야 합니다".into());
+    }
+    if not_positive(sigma_b) {
+        return Err("인장강도 sigmaB(MPa)는 0보다 커야 합니다".into());
+    }
+    Ok((g_mpa, sigma_b))
+}
+
+/// The spring material named by the input (`swp_b`, `swp_a`, `swc`, `sus304_wpb`, `sup9`, `sup10`, `pbw`, `custom`).
+fn spring_material(inp: &CalcInput) -> Result<crate::cmd::spring::Material, String> {
+    crate::cmd::spring::Material::from_key(&inp.spring_material)
+        .ok_or_else(|| format!("알 수 없는 스프링 재질 `{}`: swp_b, swp_a, swc, sus304_wpb, sup9, sup10, pbw, custom", inp.spring_material))
+}
+
+fn compute_spring(inp: &CalcInput) -> Result<CalcResult, String> {
+    let material = spring_material(inp)?;
+    match inp.spring_kind {
+        SpringKind::Compression => compute_spring_compression(inp, material),
+        SpringKind::Tension => compute_spring_tension(inp, material),
+        SpringKind::Torsion => compute_spring_torsion(inp, material),
+    }
+}
+
+fn compute_spring_compression(inp: &CalcInput, material: crate::cmd::spring::Material) -> Result<CalcResult, String> {
+    use crate::cmd::spring::{self as coil, SpringInput, StressMode};
+    let (d, dm, na, c, _kw) = spring_geometry(inp)?;
+    let end =
+        SpringEnd::from_key(&inp.spring_end).ok_or_else(|| format!("알 수 없는 양단 형식 `{}`: closed_ground, closed, open", inp.spring_end))?;
+    let l0 = inp.spring_l0;
+    if not_positive(l0) {
+        return Err("자유장 L0(mm)은 0보다 커야 합니다".into());
+    }
+    let nt = inp.spring_n_total.unwrap_or_else(|| end.total_turns(na));
+    if !nt.is_finite() || nt + 1e-9 < na {
+        return Err(format!("총권수 Nt({})는 유효권수 Na({}) 이상이어야 합니다", num(nt, 2), num(na, 2)));
+    }
+    if nt > 1000.0 {
+        return Err(format!("총권수 Nt는 1000 이하여야 합니다 (입력: {})", num(nt, 1)));
+    }
+    let (g_mpa, sigma_b) = spring_wire_props(inp, material, d)?;
+    let hs = (nt + 1.0) * d;
+    if l0 <= hs {
+        return Err(format!("자유장 L0({})은 밀착높이 Hs({})보다 커야 합니다", num(l0, 1), num(hs, 2)));
+    }
+    let usable = l0 - hs;
+    let k_est = g_mpa * d.powi(4) / (8.0 * na * dm.powi(3));
+    if !(k_est.is_finite() && k_est > 0.0) {
+        return Err("스프링 상수를 계산할 수 없습니다 (입력값을 확인하세요)".into());
+    }
+    let delta = match inp.spring_load {
+        Some(p) => {
+            if not_positive(p) {
+                return Err(format!("작동 하중 P(N)은 0보다 커야 합니다 (입력: {})", num(p, 2)));
+            }
+            p / k_est
+        }
+        None => inp.spring_deflection.unwrap_or_else(|| (0.2 * l0).min(0.5 * usable)),
+    };
+    if not_positive(delta) {
+        return Err(format!("작동 처짐 δ(mm)는 0보다 커야 합니다 (입력: {})", num(delta, 2)));
+    }
+    if delta >= l0 {
+        return Err(format!("작동 처짐 δ({})는 자유장 L0({})보다 작아야 합니다", num(delta, 1), num(l0, 1)));
+    }
+    // Reuse the verified SPRING module calculation (KS B 2402 presets, Wahl K, solid height, check messages).
+    let mut sinp = SpringInput::with_preset(material, d, dm, na, nt, l0);
+    sinp.ground_ends = end == SpringEnd::ClosedGround;
+    sinp.stress_mode = StressMode::Static;
+    sinp.tau_allow_mpa = inp.spring_tau_a;
+    sinp.g_mpa = g_mpa;
+    sinp.sigma_b_mpa = sigma_b;
+    sinp.stages = vec![l0 - delta];
+    let res = coil::compute(&sinp)?;
+    let st = res.stages.first().ok_or_else(|| "스프링 하중 단계 결과가 없습니다".to_string())?;
+    let tau = st.shear_mpa;
+    let tau_allow = res.tau_allow_mpa;
+    let safety = if tau > 0.0 { tau_allow / tau } else { f64::NAN };
+    let slenderness = res.slenderness;
+
+    let mut checks = Vec::new();
+    let c_v = if (4.0..=22.0).contains(&c) { Verdict::Ok } else { Verdict::Warn };
+    checks.push(check(
+        "spring_index",
+        "스프링 지수 C",
+        c_v,
+        if c_v == Verdict::Ok {
+            format!("C = D/d = {} (권장 4~22) — OK", num(c, 2))
+        } else {
+            format!("C = D/d = {} (권장 4~22 벗어남) — 성형·응력 주의", num(c, 2))
+        },
+    ));
+    let b_v = if slenderness <= 4.0 { Verdict::Ok } else { Verdict::Warn };
+    checks.push(check(
+        "spring_buckling",
+        "좌굴 L0/D",
+        b_v,
+        if b_v == Verdict::Ok {
+            format!("L0/D = {} (권장 ≤ 4.0) — 좌굴 여유 OK", num(slenderness, 2))
+        } else {
+            format!("L0/D = {} > 4.0 — 좌굴 주의 (가이드·보스 사용)", num(slenderness, 2))
+        },
+    ));
+    let s_v = n_verdict(safety);
+    checks.push(check(
+        "spring_stress",
+        "전단응력 안전율",
+        s_v,
+        match s_v {
+            Verdict::Ok => format!("τ = {} MPa ≤ 허용 {} MPa · n = τa/τ = {} (≥ 1.2)", num(tau, 1), num(tau_allow, 1), num(safety, 2)),
+            Verdict::Warn => format!("τ = {} MPa, 허용 {} MPa · n = {} (1.0~1.2) — 여유가 작습니다", num(tau, 1), num(tau_allow, 1), num(safety, 2)),
+            Verdict::Ng => format!("τ = {} MPa > 허용 {} MPa · n = {} < 1.0 — 선경·재질을 올리세요", num(tau, 1), num(tau_allow, 1), num(safety, 2)),
+        },
+    ));
+    let solid_v = if delta <= usable + 1e-9 { Verdict::Ok } else { Verdict::Warn };
+    checks.push(check(
+        "spring_solid",
+        "밀착 여유",
+        solid_v,
+        if solid_v == Verdict::Ok {
+            format!("δ = {} mm ≤ 가용 처짐 L0−Hs = {} mm — OK", num(delta, 2), num(usable, 2))
+        } else {
+            format!("δ = {} mm > 가용 처짐 L0−Hs = {} mm — 밀착 간섭", num(delta, 2), num(usable, 2))
+        },
+    ));
+    let verdict = worst(&checks);
+
+    let inputs = vec![
+        CalcRow::new("스프링 종류", SpringKind::Compression.label(), ""),
+        CalcRow::new("재질", material.label(), ""),
+        CalcRow::new("선경 d", num(d, 2), "mm"),
+        CalcRow::new("평균코일지름 D", num(dm, 2), "mm"),
+        CalcRow::new("유효권수 Na", num(na, 2), ""),
+        CalcRow::new("총권수 Nt", num(nt, 2), ""),
+        CalcRow::new("자유장 L0", num(l0, 1), "mm"),
+        CalcRow::new("양단 형식", end.label(), ""),
+        CalcRow::new("작동 처짐 δ", num(delta, 2), "mm"),
+    ];
+    let results = vec![
+        CalcRow::new("스프링 상수 k", num(res.rate_n_mm, 4), "N/mm"),
+        CalcRow::new("밀착높이 Hs", num(res.solid_height, 2), "mm"),
+        CalcRow::new("가용 처짐 L0−Hs", num(usable, 2), "mm"),
+        CalcRow::new("스프링 지수 C", num(c, 2), ""),
+        CalcRow::new("Wahl 응력수정계수 K", num(res.wahl_k, 4), ""),
+        CalcRow::new("작동 하중 P", num(st.load_n, 2), "N"),
+        CalcRow::new("전단응력 τ", num(tau, 1), "MPa"),
+        CalcRow::new("허용전단응력 τa", num(tau_allow, 1), "MPa"),
+        CalcRow::new("안전율 n", num(safety, 2), ""),
+        CalcRow::new("세장비 L0/D", num(slenderness, 2), ""),
+    ];
+    let mut values = Map::new();
+    for (k, v) in [
+        ("d", d),
+        ("D", dm),
+        ("Na", na),
+        ("Nt", nt),
+        ("L0", l0),
+        ("delta", delta),
+        ("k", res.rate_n_mm),
+        ("Hs", res.solid_height),
+        ("HsGround", res.solid_height_ground),
+        ("usableDeflection", usable),
+        ("C", c),
+        ("K", res.wahl_k),
+        ("P", st.load_n),
+        ("tauMPa", tau),
+        ("tauAllowMPa", tau_allow),
+        ("safety", safety),
+        ("slenderness", slenderness),
+        ("G_GPa", g_mpa / 1000.0),
+        ("sigmaB_MPa", sigma_b),
+    ] {
+        values.insert(k.into(), json!(v));
+    }
+    values.insert("kind".into(), json!(SpringKind::Compression.key()));
+    values.insert("end".into(), json!(end.key()));
+    let title = format!("{} 계산 — {} · d {} · D {} · Na {}", SpringKind::Compression.label(), material.label(), num(d, 2), num(dm, 1), num(na, 1));
+    let summary = format!(
+        "압축 d={} D={} Na={} L0={} ({}): k = {} N/mm · Hs = {} mm · P = {} N · τ = {} MPa / 허용 {} MPa · n = {} ({})",
+        num(d, 2),
+        num(dm, 1),
+        num(na, 1),
+        num(l0, 1),
+        end.label(),
+        num(res.rate_n_mm, 4),
+        num(res.solid_height, 2),
+        num(st.load_n, 2),
+        num(tau, 1),
+        num(tau_allow, 1),
+        num(safety, 2),
+        verdict.label()
+    );
+    Ok(finish_result(
+        CalcTab::Spring,
+        ResultDraft {
+            title,
+            subtitle: "KS B 2402 / Wahl · k = G·d⁴/(8·D³·Na) · τ = K·8·P·D/(π·d³) · K = (4C−1)/(4C−4) + 0.615/C · Hs = (Nt+1)·d · 좌굴 L0/D ≤ 4"
+                .to_string(),
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
+    ))
+}
+
+fn compute_spring_tension(inp: &CalcInput, material: crate::cmd::spring::Material) -> Result<CalcResult, String> {
+    let (d, dm, na, c, kw) = spring_geometry(inp)?;
+    let (g_mpa, sigma_b) = spring_wire_props(inp, material, d)?;
+    let fi = inp.spring_fi;
+    if !fi.is_finite() || fi < 0.0 {
+        return Err(format!("초기장력 Fi(N)는 0 이상이어야 합니다 (입력: {})", num(fi, 2)));
+    }
+    let k = g_mpa * d.powi(4) / (8.0 * na * dm.powi(3));
+    if !(k.is_finite() && k > 0.0) {
+        return Err("스프링 상수를 계산할 수 없습니다 (입력값을 확인하세요)".into());
+    }
+    let delta = match inp.spring_load {
+        Some(p) => {
+            if p <= fi {
+                return Err(format!("작동 하중 P({} N)는 초기장력 Fi({} N)보다 커야 합니다", num(p, 2), num(fi, 2)));
+            }
+            (p - fi) / k
+        }
+        None => inp.spring_deflection.unwrap_or(15.0),
+    };
+    if not_positive(delta) {
+        return Err(format!("작동 처짐 δ(mm)는 0보다 커야 합니다 (입력: {})", num(delta, 2)));
+    }
+    let p_load = fi + k * delta;
+    let tau = kw * 8.0 * p_load * dm / (PI * d.powi(3));
+    let tau_allow = match inp.spring_tau_a {
+        Some(t) => t,
+        None => 0.45 * sigma_b,
+    };
+    if not_positive(tau_allow) {
+        return Err("허용전단응력 tauA(MPa)는 0보다 커야 합니다".into());
+    }
+    let safety = if tau > 0.0 { tau_allow / tau } else { f64::NAN };
+
+    let mut checks = Vec::new();
+    let c_v = if (4.0..=22.0).contains(&c) { Verdict::Ok } else { Verdict::Warn };
+    checks.push(check(
+        "spring_index",
+        "스프링 지수 C",
+        c_v,
+        if c_v == Verdict::Ok {
+            format!("C = D/d = {} (권장 4~22) — OK", num(c, 2))
+        } else {
+            format!("C = D/d = {} (권장 4~22 벗어남) — 성형·응력 주의", num(c, 2))
+        },
+    ));
+    let s_v = n_verdict(safety);
+    checks.push(check(
+        "spring_stress",
+        "본체 전단응력 안전율",
+        s_v,
+        match s_v {
+            Verdict::Ok => {
+                format!("본체 τ = {} MPa ≤ 허용 {} MPa · n = τa/τ = {} (≥ 1.2) — 후크부는 별도 검토", num(tau, 1), num(tau_allow, 1), num(safety, 2))
+            }
+            Verdict::Warn => format!(
+                "본체 τ = {} MPa, 허용 {} MPa · n = {} (1.0~1.2) — 여유가 작습니다 (후크부 별도 검토)",
+                num(tau, 1),
+                num(tau_allow, 1),
+                num(safety, 2)
+            ),
+            Verdict::Ng => {
+                format!("본체 τ = {} MPa > 허용 {} MPa · n = {} < 1.0 — 선경·재질을 올리세요", num(tau, 1), num(tau_allow, 1), num(safety, 2))
+            }
+        },
+    ));
+    let verdict = worst(&checks);
+
+    let inputs = vec![
+        CalcRow::new("스프링 종류", SpringKind::Tension.label(), ""),
+        CalcRow::new("재질", material.label(), ""),
+        CalcRow::new("선경 d", num(d, 2), "mm"),
+        CalcRow::new("평균코일지름 D", num(dm, 2), "mm"),
+        CalcRow::new("유효권수 Na", num(na, 2), ""),
+        CalcRow::new("초기장력 Fi", num(fi, 2), "N"),
+        CalcRow::new("작동 처짐 δ", num(delta, 2), "mm"),
+    ];
+    let results = vec![
+        CalcRow::new("스프링 상수 k", num(k, 4), "N/mm"),
+        CalcRow::new("스프링 지수 C", num(c, 2), ""),
+        CalcRow::new("Wahl 응력수정계수 K", num(kw, 4), ""),
+        CalcRow::new("작동 하중 P = Fi+kδ", num(p_load, 2), "N"),
+        CalcRow::new("본체 전단응력 τ", num(tau, 1), "MPa"),
+        CalcRow::new("허용전단응력 τa", num(tau_allow, 1), "MPa"),
+        CalcRow::new("안전율 n", num(safety, 2), ""),
+        CalcRow::new("후크부 응력", "별도 검토 (참고값)", ""),
+    ];
+    let mut values = Map::new();
+    for (k, v) in [
+        ("d", d),
+        ("D", dm),
+        ("Na", na),
+        ("delta", delta),
+        ("Fi", fi),
+        ("k", k),
+        ("C", c),
+        ("K", kw),
+        ("P", p_load),
+        ("tauMPa", tau),
+        ("tauAllowMPa", tau_allow),
+        ("safety", safety),
+        ("G_GPa", g_mpa / 1000.0),
+        ("sigmaB_MPa", sigma_b),
+    ] {
+        values.insert(k.into(), json!(v));
+    }
+    values.insert("kind".into(), json!(SpringKind::Tension.key()));
+    let title = format!("{} 계산 — {} · d {} · D {} · Na {}", SpringKind::Tension.label(), material.label(), num(d, 2), num(dm, 1), num(na, 1));
+    let summary = format!(
+        "인장 d={} D={} Na={} Fi={} N δ={}: k = {} N/mm · P = Fi+kδ = {} N · τ = {} MPa / 허용 {} MPa · n = {} ({}) · 후크부 별도 검토(참고값)",
+        num(d, 2),
+        num(dm, 1),
+        num(na, 1),
+        num(fi, 2),
+        num(delta, 2),
+        num(k, 4),
+        num(p_load, 2),
+        num(tau, 1),
+        num(tau_allow, 1),
+        num(safety, 2),
+        verdict.label()
+    );
+    Ok(finish_result(
+        CalcTab::Spring,
+        ResultDraft {
+            title,
+            subtitle: "KS B 2402 참고 · k = G·d⁴/(8·D³·Na) · P = Fi + k·δ · τ = K·8·P·D/(π·d³) · n = τa/τ · 허용 τa = 0.45·σb(참고) · 후크부 굽힘·비틀림 응력은 별도 검토"
+                .to_string(),
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
+    ))
+}
+
+fn compute_spring_torsion(inp: &CalcInput, material: crate::cmd::spring::Material) -> Result<CalcResult, String> {
+    let (d, dm, na, c, _kw) = spring_geometry(inp)?;
+    let e_gpa = inp.spring_e.unwrap_or_else(|| spring_torsion_e_gpa(material));
+    let e_mpa = e_gpa * 1000.0;
+    if not_positive(e_mpa) {
+        return Err("탄성계수 E(GPa)는 0보다 커야 합니다".into());
+    }
+    let theta = inp.spring_theta;
+    if not_positive(theta) {
+        return Err(format!("작동 각도 theta(°)는 0보다 커야 합니다 (입력: {})", num(theta, 1)));
+    }
+    let sigma_allow = match (inp.spring_sigma_a, inp.spring_sigma_b.or_else(|| material.sigma_b_mpa(d))) {
+        (Some(s), _) => s,
+        (None, Some(sb)) => 0.50 * sb,
+        (None, None) => return Err("사용자 지정(custom) 비틀림 스프링 재질은 `sigmaA`(MPa) 또는 `sigmaB`(MPa)를 입력하세요".into()),
+    };
+    if not_positive(sigma_allow) {
+        return Err("허용굽힘응력 sigmaA(MPa)는 0보다 커야 합니다".into());
+    }
+    let ki = ki_bending(c);
+    let k_rad = e_mpa * d.powi(4) / (64.0 * dm * na);
+    if !(k_rad.is_finite() && k_rad > 0.0) {
+        return Err("스프링 상수를 계산할 수 없습니다 (입력값을 확인하세요)".into());
+    }
+    let k_deg = k_rad * PI / 180.0;
+    let moment = k_rad * theta.to_radians();
+    let sigma = ki * 32.0 * moment / (PI * d.powi(3));
+    let safety = if sigma > 0.0 { sigma_allow / sigma } else { f64::NAN };
+
+    let mut checks = Vec::new();
+    let c_v = if (4.0..=22.0).contains(&c) { Verdict::Ok } else { Verdict::Warn };
+    checks.push(check(
+        "spring_index",
+        "스프링 지수 C",
+        c_v,
+        if c_v == Verdict::Ok {
+            format!("C = D/d = {} (권장 4~22) — OK", num(c, 2))
+        } else {
+            format!("C = D/d = {} (권장 4~22 벗어남) — 성형 응력 주의", num(c, 2))
+        },
+    ));
+    let s_v = n_verdict(safety);
+    checks.push(check(
+        "spring_stress",
+        "굽힘응력 안전율",
+        s_v,
+        match s_v {
+            Verdict::Ok => format!("σ = {} MPa ≤ 허용굽힘 σa {} MPa · n = σa/σ = {} (≥ 1.2)", num(sigma, 1), num(sigma_allow, 1), num(safety, 2)),
+            Verdict::Warn => {
+                format!("σ = {} MPa, 허용굽힘 σa {} MPa · n = {} (1.0~1.2) — 여유가 작습니다", num(sigma, 1), num(sigma_allow, 1), num(safety, 2))
+            }
+            Verdict::Ng => {
+                format!("σ = {} MPa > 허용굽힘 σa {} MPa · n = {} < 1.0 — 선경·재질을 올리세요", num(sigma, 1), num(sigma_allow, 1), num(safety, 2))
+            }
+        },
+    ));
+    let verdict = worst(&checks);
+
+    let inputs = vec![
+        CalcRow::new("스프링 종류", SpringKind::Torsion.label(), ""),
+        CalcRow::new("재질", material.label(), ""),
+        CalcRow::new("선경 d", num(d, 2), "mm"),
+        CalcRow::new("평균코일지름 D", num(dm, 2), "mm"),
+        CalcRow::new("유효권수 Na", num(na, 2), ""),
+        CalcRow::new("작동 각도 θ", num(theta, 1), "°"),
+        CalcRow::new("탄성계수 E", num(e_gpa, 1), "GPa"),
+    ];
+    let results = vec![
+        CalcRow::new("스프링 상수 kθ (/rad)", num(k_rad, 2), "N·mm/rad"),
+        CalcRow::new("스프링 상수 kθ (/°)", num(k_deg, 3), "N·mm/°"),
+        CalcRow::new("스프링 지수 C", num(c, 2), ""),
+        CalcRow::new("굽힘응력수정계수 Ki", num(ki, 4), ""),
+        CalcRow::new("작동 토크 M = kθ·θ", num(moment, 2), "N·mm"),
+        CalcRow::new("굽힘응력 σ", num(sigma, 1), "MPa"),
+        CalcRow::new("허용굽힘응력 σa", num(sigma_allow, 1), "MPa"),
+        CalcRow::new("안전율 n", num(safety, 2), ""),
+    ];
+    let mut values = Map::new();
+    for (k, v) in [
+        ("d", d),
+        ("D", dm),
+        ("Na", na),
+        ("thetaDeg", theta),
+        ("E_GPa", e_gpa),
+        ("kRad", k_rad),
+        ("kDeg", k_deg),
+        ("C", c),
+        ("Ki", ki),
+        ("M", moment),
+        ("sigmaMPa", sigma),
+        ("sigmaAllowMPa", sigma_allow),
+        ("safety", safety),
+    ] {
+        values.insert(k.into(), json!(v));
+    }
+    values.insert("kind".into(), json!(SpringKind::Torsion.key()));
+    let title = format!("{} 계산 — {} · d {} · D {} · Na {}", SpringKind::Torsion.label(), material.label(), num(d, 2), num(dm, 1), num(na, 1));
+    let summary = format!(
+        "비틀림 d={} D={} Na={} θ={}°: kθ = {} N·mm/rad ({} N·mm/°) · M = {} N·mm · σ = {} MPa / 허용 {} MPa · n = {} ({})",
+        num(d, 2),
+        num(dm, 1),
+        num(na, 1),
+        num(theta, 1),
+        num(k_rad, 2),
+        num(k_deg, 3),
+        num(moment, 2),
+        num(sigma, 1),
+        num(sigma_allow, 1),
+        num(safety, 2),
+        verdict.label()
+    );
+    Ok(finish_result(
+        CalcTab::Spring,
+        ResultDraft {
+            title,
+            subtitle: "원통 비틀림 코일 스프링 · kθ = E·d⁴/(64·D·Na) · M = kθ·θ · σ = Ki·32·M/(π·d³) · Ki = (4C²−C−1)/(4C(C−1)) · E(206/193/110 GPa)·σa = 0.50·σb(참고값)"
+                .to_string(),
+            inputs,
+            results,
+            checks,
+            summary,
+            values,
+        },
+    ))
+}
+
 // ---------------------------------------------------------------------------------------------
 // JSON / summary table
 // ---------------------------------------------------------------------------------------------
@@ -2458,6 +3195,197 @@ mod tests {
         assert!(right_texts.contains(&"값"), "the value column header is right-aligned too");
         assert!(left_texts.iter().any(|t| t.contains("볼트 체결력 계산")), "title stays left-aligned: {left_texts:?}");
         assert!(left_texts.contains(&"판정"), "row labels stay left-aligned");
+    }
+
+    #[test]
+    fn spring_compression_hand_calculation_reuses_ks_b_2402() {
+        // SWP-B d=2, D=20, Na=10, L0=80, closed & ground -> Nt=12, Hs=(12+1)·2=26, k=1.9625 N/mm.
+        // δ=15 -> P=29.4375 N; C=10, K=1.144833; τ=K·8·P·D/(π·d³)=214.6 MPa; τa=0.45·2010=904.5; n=4.21.
+        let inp = parse_calc_params(
+            &json!({ "tab": "spring", "kind": "compression", "material": "swp_b", "d": 2, "D": 20, "Na": 10, "L0": 80, "delta": 15 }),
+        )
+        .unwrap();
+        assert_eq!(inp.tab, CalcTab::Spring);
+        assert_eq!(inp.spring_kind, SpringKind::Compression);
+        let r = compute_calc(&inp).unwrap();
+        assert_eq!(r.tab, CalcTab::Spring);
+        close(r.values["Nt"].as_f64().unwrap(), 12.0, 1e-12);
+        close(r.values["k"].as_f64().unwrap(), 1.9625, 1e-9);
+        close(r.values["Hs"].as_f64().unwrap(), 26.0, 1e-9);
+        close(r.values["HsGround"].as_f64().unwrap(), 24.0, 1e-9);
+        close(r.values["C"].as_f64().unwrap(), 10.0, 1e-12);
+        let kw = (4.0 * 10.0 - 1.0) / (4.0 * 10.0 - 4.0) + 0.615 / 10.0;
+        close(r.values["K"].as_f64().unwrap(), kw, 1e-9);
+        let p = 1.9625 * 15.0;
+        close(r.values["P"].as_f64().unwrap(), p, 1e-9);
+        let tau = kw * 8.0 * p * 20.0 / (PI * 8.0);
+        close(r.values["tauMPa"].as_f64().unwrap(), tau, 1e-9);
+        close(r.values["tauAllowMPa"].as_f64().unwrap(), 0.45 * 2010.0, 1e-9);
+        close(r.values["safety"].as_f64().unwrap(), 0.45 * 2010.0 / tau, 1e-9);
+        close(r.values["slenderness"].as_f64().unwrap(), 4.0, 1e-12);
+        assert_eq!(r.verdict, Verdict::Ok);
+        assert!(r.checks.iter().any(|c| c.id == "spring_index" && c.verdict == Verdict::Ok));
+        assert!(r.checks.iter().any(|c| c.id == "spring_buckling" && c.verdict == Verdict::Ok));
+        assert!(r.checks.iter().any(|c| c.id == "spring_stress" && c.verdict == Verdict::Ok));
+        assert!(r.checks.iter().any(|c| c.id == "spring_solid" && c.verdict == Verdict::Ok));
+        assert!(r.results.iter().any(|c| c.label == "스프링 상수 k" && c.text() == "1.9625 N/mm"), "{:?}", r.results);
+        // Working load input is converted to the same deflection.
+        let by_load = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 80, "P": p })).unwrap()).unwrap();
+        close(by_load.values["delta"].as_f64().unwrap(), 15.0, 1e-9);
+        close(by_load.values["P"].as_f64().unwrap(), p, 1e-9);
+        // Open ends: Nt = Na + 1, Hs = 24 mm; ground ends flag off.
+        let open =
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 80, "end": "open", "delta": 15 })).unwrap())
+                .unwrap();
+        close(open.values["Nt"].as_f64().unwrap(), 11.0, 1e-12);
+        close(open.values["Hs"].as_f64().unwrap(), 24.0, 1e-9);
+        // Nt can be given exactly as in the SPRING command.
+        let nt = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "Nt": 14, "L0": 80, "delta": 15 })).unwrap())
+            .unwrap();
+        close(nt.values["Nt"].as_f64().unwrap(), 14.0, 1e-12);
+        close(nt.values["Hs"].as_f64().unwrap(), 30.0, 1e-9);
+        // Buckling warn: L0/D > 4.
+        let long = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 100, "delta": 15 })).unwrap()).unwrap();
+        assert_eq!(long.verdict, Verdict::Warn);
+        assert!(long.checks.iter().any(|c| c.id == "spring_buckling" && c.verdict == Verdict::Warn));
+        // Solid interference: δ > L0 − Hs warns.
+        let interference =
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 80, "delta": 60 })).unwrap()).unwrap();
+        assert!(interference.checks.iter().any(|c| c.id == "spring_solid" && c.verdict == Verdict::Warn));
+        // Overload: γ large enough that τ > τa -> NG.
+        let overload =
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 80, "tauA": 100, "delta": 15 })).unwrap())
+                .unwrap();
+        assert_eq!(overload.verdict, Verdict::Ng);
+        // Guards.
+        assert!(compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 2, "Na": 10, "L0": 80 })).unwrap()).is_err());
+        assert!(compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D": 20, "Na": 10, "L0": 20 })).unwrap()).is_err());
+        assert!(
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "material": "unobtainium", "d": 2, "D": 20, "Na": 10, "L0": 80 })).unwrap())
+                .is_err()
+        );
+        assert!(compute_calc(&parse_calc_params(&json!({ "tab": "spring", "end": "wavy", "d": 2, "D": 20, "Na": 10, "L0": 80 })).unwrap()).is_err());
+        assert!(parse_calc_params(&json!({ "tab": "spring", "kind": "leaf" })).is_err());
+        // D2 / D1 aliases like the SPRING command.
+        let d2 = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D2": 22, "Na": 10, "L0": 80, "delta": 15 })).unwrap()).unwrap();
+        close(d2.values["D"].as_f64().unwrap(), 20.0, 1e-9);
+        let d1 = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "d": 2, "D1": 18, "Na": 10, "L0": 80, "delta": 15 })).unwrap()).unwrap();
+        close(d1.values["D"].as_f64().unwrap(), 20.0, 1e-9);
+    }
+
+    #[test]
+    fn spring_tension_and_torsion_hand_calculations() {
+        // Tension: k=1.9625 N/mm, Fi=10 N, δ=15 -> P=39.4375 N, τ=K·8·P·D/(π·d³)=287.4 MPa, n=3.15.
+        let t = compute_calc(
+            &parse_calc_params(&json!({ "tab": "spring", "kind": "tension", "d": 2, "D": 20, "Na": 10, "Fi": 10, "delta": 15 })).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(t.values["kind"], json!("tension"));
+        close(t.values["k"].as_f64().unwrap(), 1.9625, 1e-9);
+        let p = 10.0 + 1.9625 * 15.0;
+        close(t.values["P"].as_f64().unwrap(), p, 1e-9);
+        let kw = (4.0 * 10.0 - 1.0) / (4.0 * 10.0 - 4.0) + 0.615 / 10.0;
+        let tau = kw * 8.0 * p * 20.0 / (PI * 8.0);
+        close(t.values["tauMPa"].as_f64().unwrap(), tau, 1e-9);
+        close(t.values["safety"].as_f64().unwrap(), 0.45 * 2010.0 / tau, 1e-9);
+        assert_eq!(t.verdict, Verdict::Ok);
+        assert!(t.results.iter().any(|r| r.label == "후크부 응력" && r.value.contains("참고값")), "{:?}", t.results);
+        assert!(t.subtitle.contains("후크부"), "{}", t.subtitle);
+        // Working load input: δ = (P − Fi)/k.
+        let by_p =
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "kind": "tension", "d": 2, "D": 20, "Na": 10, "Fi": 10, "P": p })).unwrap())
+                .unwrap();
+        close(by_p.values["delta"].as_f64().unwrap(), 15.0, 1e-9);
+        assert!(
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "kind": "tension", "d": 2, "D": 20, "Na": 10, "Fi": 50, "P": 20 })).unwrap())
+                .is_err()
+        );
+
+        // Torsion: E=206 GPa, kθ=E·d⁴/(64·D·Na)=257.5 N·mm/rad; θ=90° -> M=404.49 N·mm;
+        // Ki=(4C²−C−1)/(4C(C−1))=1.080556; σ=Ki·32·M/(π·d³)=556.4 MPa; σa=0.50·2010=1005; n=1.81.
+        let r = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "kind": "torsion", "d": 2, "D": 20, "Na": 10, "theta": 90 })).unwrap())
+            .unwrap();
+        assert_eq!(r.values["kind"], json!("torsion"));
+        close(r.values["E_GPa"].as_f64().unwrap(), 206.0, 1e-12);
+        let k_rad = 206_000.0 * 16.0 / (64.0 * 20.0 * 10.0);
+        close(r.values["kRad"].as_f64().unwrap(), k_rad, 1e-9);
+        close(k_rad, 257.5, 1e-9);
+        close(r.values["kDeg"].as_f64().unwrap(), k_rad * PI / 180.0, 1e-9);
+        let m = k_rad * 90.0_f64.to_radians();
+        close(r.values["M"].as_f64().unwrap(), m, 1e-9);
+        let ki = (4.0 * 100.0 - 10.0 - 1.0) / (4.0 * 10.0 * 9.0);
+        close(r.values["Ki"].as_f64().unwrap(), ki, 1e-12);
+        let sigma = ki * 32.0 * m / (PI * 8.0);
+        close(r.values["sigmaMPa"].as_f64().unwrap(), sigma, 1e-9);
+        close(r.values["sigmaAllowMPa"].as_f64().unwrap(), 0.50 * 2010.0, 1e-9);
+        close(r.values["safety"].as_f64().unwrap(), 0.50 * 2010.0 / sigma, 1e-9);
+        assert_eq!(r.verdict, Verdict::Ok);
+        // Material E presets: SUS304-WPB 193 GPa, PBW 110 GPa.
+        assert_eq!(spring_torsion_e_for_key("sus304_wpb"), Some(193.0));
+        assert_eq!(spring_torsion_e_for_key("pbw"), Some(110.0));
+        assert_eq!(spring_torsion_e_for_key("swp_b"), Some(206.0));
+        assert_eq!(spring_torsion_e_for_key("nope"), None);
+        let sus = compute_calc(
+            &parse_calc_params(&json!({ "tab": "spring", "kind": "torsion", "material": "sus304_wpb", "d": 2, "D": 20, "Na": 10, "theta": 90 }))
+                .unwrap(),
+        )
+        .unwrap();
+        close(sus.values["kRad"].as_f64().unwrap(), 193_000.0 * 16.0 / (64.0 * 20.0 * 10.0), 1e-9);
+        // E and sigmaA overrides, and overload -> NG.
+        let over = compute_calc(
+            &parse_calc_params(&json!({ "tab": "spring", "kind": "torsion", "d": 2, "D": 20, "Na": 10, "theta": 90, "sigmaA": 300 })).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(over.verdict, Verdict::Ng);
+        let custom = compute_calc(
+            &parse_calc_params(
+                &json!({ "tab": "spring", "kind": "torsion", "material": "custom", "d": 2, "D": 20, "Na": 10, "theta": 90, "E": 200, "sigmaA": 800 }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        close(custom.values["E_GPa"].as_f64().unwrap(), 200.0, 1e-12);
+        assert_eq!(custom.verdict, Verdict::Ok);
+        assert!(
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "kind": "torsion", "d": 2, "D": 20, "Na": 10, "theta": 0 })).unwrap()).is_err()
+        );
+        // Compression/tension custom material needs G and sigmaB; overrides work.
+        assert!(
+            compute_calc(&parse_calc_params(&json!({ "tab": "spring", "material": "custom", "d": 2, "D": 20, "Na": 10, "L0": 80 })).unwrap())
+                .is_err()
+        );
+        let cust = compute_calc(
+            &parse_calc_params(
+                &json!({ "tab": "spring", "material": "custom", "d": 2, "D": 20, "Na": 10, "L0": 80, "delta": 15, "G": 80, "sigmaB": 1800 }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        close(cust.values["k"].as_f64().unwrap(), 80_000.0 * 16.0 / (8.0 * 10.0 * 8000.0), 1e-9);
+        assert_eq!(cust.verdict, Verdict::Ok);
+    }
+
+    #[test]
+    fn spring_tab_is_in_the_calculator_and_builds_a_summary_table() {
+        assert_eq!(CalcTab::ALL.len(), 7);
+        assert_eq!(CalcTab::ALL[6], CalcTab::Spring);
+        assert_eq!(CalcTab::from_key("spring"), Some(CalcTab::Spring));
+        assert_eq!(CalcTab::from_key("스프링"), Some(CalcTab::Spring));
+        for kind in SpringKind::ALL {
+            assert_eq!(SpringKind::from_key(kind.key()), Some(kind));
+            let r = compute_calc(&parse_calc_params(&json!({ "tab": "spring", "kind": kind.key() })).unwrap()).unwrap();
+            assert_eq!(r.tab, CalcTab::Spring);
+            assert!(!r.results.is_empty() && r.checks.len() >= 2);
+            let d = calc_table_drawing(&r, 3.0).unwrap();
+            assert!(d.check_finite().is_ok(), "{kind:?} table finite");
+            assert!(d.labels.iter().any(|t| t.text.contains(r.verdict.label())), "{kind:?} verdict row");
+        }
+        for e in SpringEnd::ALL {
+            assert_eq!(SpringEnd::from_key(e.key()), Some(e));
+        }
+        assert_eq!(SpringEnd::ClosedGround.total_turns(10.0), 12.0);
+        assert_eq!(SpringEnd::Closed.total_turns(10.0), 12.0);
+        assert_eq!(SpringEnd::Open.total_turns(10.0), 11.0);
     }
 
     #[test]

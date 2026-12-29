@@ -234,12 +234,19 @@ fn every_verdict_renders_in_the_dialog() {
 }
 
 #[test]
-fn spring_menu_and_korean_labels_are_translated() {
+fn spring_menu_was_removed_from_util_and_korean_labels_are_translated() {
     let app = app_new();
     let util = crate::menus::tree(&app).into_iter().find(|(m, _)| m == "Util").expect("Util menu").1;
+    // v5.15: the spring calculator now lives in the KSCALC `스프링` tab (with the `상세 도면` button
+    // that opens this SPRING dialog); the duplicate Util ▸ Compression Spring... entry was removed.
     assert!(
-        util.iter().any(|e| matches!(e, crate::menus::Entry::Item { label, id, .. } if label == "Compression Spring..." && id == "spring")),
-        "Util has Compression Spring..."
+        !util.iter().any(|e| matches!(e, crate::menus::Entry::Item { label, id, .. } if label == "Compression Spring..." || id == "spring")),
+        "Util no longer lists Compression Spring..."
+    );
+    let calc = crate::menus::tree(&app);
+    assert!(
+        calc.iter().all(|(_, entries)| !entries.iter().any(|e| matches!(e, crate::menus::Entry::Item { id, .. } if id == "spring"))),
+        "no top-level menu lists the spring command"
     );
     assert_eq!(crate::i18n::tr_menu("ko", "Util"), "유틸");
     assert_eq!(crate::i18n::tr("ko", "Compression Spring..."), "압축 스프링 설계·계산기...");

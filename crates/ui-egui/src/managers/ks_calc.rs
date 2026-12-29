@@ -1,5 +1,5 @@
-//! 설계 계산기 팔레트 (`kscalc`): right-dock palette with 6 tabs — 볼트 체결력 · 축 설계 · 평행 키 ·
-//! 베어링 수명 · 평기어 · V벨트. Every calculation lives in the engine's pure `cmd::ksparts::calc`;
+//! 설계 계산기 팔레트 (`kscalc`): right-dock palette with 7 tabs — 볼트 체결력 · 축 설계 · 평행 키 ·
+//! 베어링 수명 · 평기어 · V벨트 · 스프링(압축·인장·비틀림). Every calculation lives in the engine's pure `cmd::ksparts::calc`;
 //! this file holds the palette state, input widgets, the result/verdict box and the
 //! "Insert Summary to Drawing" placement (a formatted 2-column table on the KSP layers).
 
@@ -7,9 +7,11 @@ use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_8, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
-    BOLT_GRADES, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, VBELT_SECTIONS, Verdict,
-    bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length, find_key, keyways, vbelt_section,
+    BOLT_GRADES, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, SpringEnd, SpringKind,
+    VBELT_SECTIONS, Verdict, bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length, find_key,
+    keyways, spring_torsion_e_for_key, vbelt_section,
 };
+use cadcraft_engine::cmd::spring::{MATERIALS as SPRING_MATERIALS, Material as SpringMaterial};
 use egui::{Color32, RichText, Stroke, vec2};
 use serde_json::{Value, json};
 
@@ -33,6 +35,7 @@ pub(crate) fn tab_label_key(tab: CalcTab) -> &'static str {
         CalcTab::Bearing => "Calc tab bearing",
         CalcTab::Gear => "Calc tab gear",
         CalcTab::Vbelt => "Calc tab vbelt",
+        CalcTab::Spring => "Calc tab spring",
     }
 }
 
@@ -53,6 +56,28 @@ fn bolt_grade_text(key: &str) -> String {
         _ => return key.to_string(),
     };
     crate::i18n::t(src).to_string()
+}
+
+/// English UI names of the spring wire materials (translated through the i18n catalog; the
+/// material keys are the engine's `cmd::spring::Material` keys).
+fn spring_material_src(m: SpringMaterial) -> &'static str {
+    match m {
+        SpringMaterial::SwpB => "SWP-B (Piano wire B)",
+        SpringMaterial::SwpA => "SWP-A (Piano wire A)",
+        SpringMaterial::Swc => "SWC (Hard-drawn wire)",
+        SpringMaterial::Sus304Wpb => "SUS304-WPB (Stainless spring wire)",
+        SpringMaterial::Sup9 => "SUP9 (Alloy spring steel)",
+        SpringMaterial::Sup10 => "SUP10 (Alloy spring steel)",
+        SpringMaterial::Pbw => "PBW (Phosphor bronze)",
+        SpringMaterial::Custom => "User defined",
+    }
+}
+
+fn spring_material_name(key: &str) -> String {
+    SPRING_MATERIALS
+        .iter()
+        .find(|m| m.key().eq_ignore_ascii_case(key))
+        .map_or_else(|| key.to_string(), |m| crate::i18n::t(spring_material_src(*m)).to_string())
 }
 
 /// Whether the calculator palette is open (for the toolbar button highlight).
@@ -118,6 +143,20 @@ struct State {
     vb_c: f64,
     vb_l: f64,
     vb_n1: f64,
+    // Spring
+    spring_kind: SpringKind,
+    spring_material: String,
+    spring_d: f64,
+    spring_dm: f64,
+    spring_na: f64,
+    spring_l0: f64,
+    spring_end: SpringEnd,
+    spring_delta: f64,
+    spring_fi: f64,
+    spring_theta: f64,
+    spring_e: f64,
+    /// Set by the `상세 도면` button: the palette opens the SPRING dialog after the panel.
+    open_spring_detail: bool,
     // UI
     error: Option<String>,
     picking: bool,
@@ -182,6 +221,18 @@ impl State {
             vb_c: 300.0,
             vb_l: 1079.6,
             vb_n1: 1450.0,
+            spring_kind: SpringKind::Compression,
+            spring_material: "swp_b".into(),
+            spring_d: 2.0,
+            spring_dm: 20.0,
+            spring_na: 10.0,
+            spring_l0: 80.0,
+            spring_end: SpringEnd::ClosedGround,
+            spring_delta: 15.0,
+            spring_fi: 10.0,
+            spring_theta: 90.0,
+            spring_e: 206.0,
+            open_spring_detail: false,
             error: None,
             picking: false,
             active_params: None,
@@ -243,6 +294,28 @@ impl State {
                     v["L"] = json!(self.vb_l);
                 } else {
                     v["C"] = json!(self.vb_c);
+                }
+                v
+            }
+            CalcTab::Spring => {
+                let mut v = json!({
+                    "tab": "spring", "kind": self.spring_kind.key(), "material": self.spring_material,
+                    "d": self.spring_d, "D": self.spring_dm, "Na": self.spring_na,
+                });
+                match self.spring_kind {
+                    SpringKind::Compression => {
+                        v["L0"] = json!(self.spring_l0);
+                        v["end"] = json!(self.spring_end.key());
+                        v["delta"] = json!(self.spring_delta);
+                    }
+                    SpringKind::Tension => {
+                        v["Fi"] = json!(self.spring_fi);
+                        v["delta"] = json!(self.spring_delta);
+                    }
+                    SpringKind::Torsion => {
+                        v["theta"] = json!(self.spring_theta);
+                        v["E"] = json!(self.spring_e);
+                    }
                 }
                 v
             }
@@ -566,6 +639,79 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             }
             num_row(ui, crate::i18n::t("Pulley 1 speed N1"), &mut st.vb_n1, 1.0..=100000.0, 50.0, " rpm", 0);
         }
+        CalcTab::Spring => {
+            ui.label(RichText::new(crate::i18n::t("Spring kind")).weak());
+            ui.horizontal(|ui| {
+                for kind in SpringKind::ALL {
+                    let label = match kind {
+                        SpringKind::Compression => "Compression spring",
+                        SpringKind::Tension => "Tension spring",
+                        SpringKind::Torsion => "Torsion spring",
+                    };
+                    if selectable(ui, st.spring_kind == kind, crate::i18n::t(label)).clicked() && st.spring_kind != kind {
+                        st.spring_kind = kind;
+                        st.error = None;
+                    }
+                }
+            });
+            let mats: Vec<String> = SPRING_MATERIALS.iter().map(|m| format!("{}|{}", m.key(), spring_material_name(m.key()))).collect();
+            let disp =
+                mats.iter().find(|s| s.starts_with(&format!("{}|", st.spring_material))).cloned().unwrap_or_else(|| st.spring_material.clone());
+            if let Some(pick) = combo_row(ui, "ksc_spring_mat", crate::i18n::t("Spring material"), &disp, &mats)
+                && let Some((key, _)) = pick.split_once('|')
+            {
+                st.spring_material = key.to_string();
+                if let Some(e) = spring_torsion_e_for_key(key) {
+                    st.spring_e = e;
+                }
+                st.error = None;
+            }
+            num_row(ui, crate::i18n::t("Wire diameter d"), &mut st.spring_d, 0.05..=60.0, 0.1, " mm", 2);
+            num_row(ui, crate::i18n::t("Mean coil diameter D"), &mut st.spring_dm, 0.5..=1000.0, 0.5, " mm", 2);
+            num_row(ui, crate::i18n::t("Active turns Na"), &mut st.spring_na, 0.5..=500.0, 0.5, "", 2);
+            match st.spring_kind {
+                SpringKind::Compression => {
+                    num_row(ui, crate::i18n::t("Free length L0"), &mut st.spring_l0, 1.0..=5000.0, 1.0, " mm", 1);
+                    ui.label(RichText::new(crate::i18n::t("End form")).weak());
+                    ui.horizontal(|ui| {
+                        for end in SpringEnd::ALL {
+                            let label = match end {
+                                SpringEnd::ClosedGround => "Closed & ground",
+                                SpringEnd::Closed => "Closed ends",
+                                SpringEnd::Open => "Open ends",
+                            };
+                            if selectable(ui, st.spring_end == end, crate::i18n::t(label)).clicked() && st.spring_end != end {
+                                st.spring_end = end;
+                                st.error = None;
+                            }
+                        }
+                    });
+                    num_row(ui, crate::i18n::t("Working deflection δ"), &mut st.spring_delta, 0.1..=5000.0, 0.5, " mm", 2);
+                    ui.add_space(4.0);
+                    if ui
+                        .button(crate::i18n::t("Detailed compression spring drawing..."))
+                        .on_hover_text(crate::i18n::t("Open the SPRING dialog for the 1:1 drawing, half section and load stages"))
+                        .clicked()
+                    {
+                        st.open_spring_detail = true;
+                    }
+                }
+                SpringKind::Tension => {
+                    num_row(ui, crate::i18n::t("Initial tension Fi"), &mut st.spring_fi, 0.0..=100000.0, 0.5, " N", 2);
+                    num_row(ui, crate::i18n::t("Working deflection δ"), &mut st.spring_delta, 0.1..=5000.0, 0.5, " mm", 2);
+                    ui.label(RichText::new(crate::i18n::t("Hook bending and torsion stress is not included — reference values only")).weak().small());
+                }
+                SpringKind::Torsion => {
+                    num_row(ui, crate::i18n::t("Working angle θ"), &mut st.spring_theta, 0.1..=1080.0, 5.0, " °", 1);
+                    num_row(ui, crate::i18n::t("Young's modulus E"), &mut st.spring_e, 50.0..=250.0, 1.0, " GPa", 1);
+                    ui.label(
+                        RichText::new(crate::i18n::t("E and allowable bending stress are reference values — check the maker's catalog"))
+                            .weak()
+                            .small(),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -760,7 +906,137 @@ fn reference_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagr
         CalcTab::Bearing => bearing_diagram(st, computed),
         CalcTab::Gear => gear_diagram(st, computed),
         CalcTab::Vbelt => vbelt_diagram(st, computed),
+        CalcTab::Spring => spring_diagram(st, computed),
     }
+}
+
+/// 7 · Coil spring — the compression / tension / torsion spring chosen in the spring tab,
+/// with its live wire diameter, mean diameter and the calculated rate drawn on it.
+fn spring_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    match st.spring_kind {
+        SpringKind::Compression => compression_spring_diagram(st, computed),
+        SpringKind::Tension => tension_spring_diagram(st, computed),
+        SpringKind::Torsion => torsion_spring_diagram(st, computed),
+    }
+}
+
+/// A side-view coil wave from `top` to `bottom` between `cx ± r` with `coils` visible turns.
+fn coil_wave(cx: f32, r: f32, top: f32, bottom: f32, coils: f32) -> Vec<[f32; 2]> {
+    let steps = (coils * 24.0).max(24.0) as usize;
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            [cx - r * (t * coils * TAU).sin(), top + (bottom - top) * t]
+        })
+        .collect()
+}
+
+/// Compression spring: vertical coil with ground end faces, push arrows, and the L0 / D / d / k labels.
+fn compression_spring_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let d = cv(computed, "d").unwrap_or(st.spring_d);
+    let dm = cv(computed, "D").unwrap_or(st.spring_dm);
+    let na = cv(computed, "Na").unwrap_or(st.spring_na);
+    let l0 = cv(computed, "L0").unwrap_or(st.spring_l0);
+    let delta = cv(computed, "delta").unwrap_or(st.spring_delta);
+    let k = cv(computed, "k").unwrap_or(f64::NAN);
+    let hs = cv(computed, "Hs").unwrap_or(f64::NAN);
+    let p = cv(computed, "P").unwrap_or(f64::NAN);
+    let cx = 150.0_f32;
+    let r = 32.0_f32;
+    let top = 22.0_f32;
+    let bottom = 92.0_f32;
+    let coils = (na.round() as i32).clamp(3, 6) as f32;
+    dg.path(coil_wave(cx, r, top, bottom, coils), false, DiagStroke::Outline);
+    // Ground end faces and the axis.
+    dg.line([cx - r - 5.0, top], [cx + r + 5.0, top], DiagStroke::Outline);
+    dg.line([cx - r - 5.0, bottom], [cx + r + 5.0, bottom], DiagStroke::Outline);
+    dg.line([cx, top - 9.0], [cx, bottom + 6.0], DiagStroke::Center);
+    // The working push arrows on the top face.
+    dg.arrow([cx - r * 0.55, top - 10.0], [cx - r * 0.55, top - 1.0], DiagStroke::Load);
+    dg.arrow([cx + r * 0.55, top - 10.0], [cx + r * 0.55, top - 1.0], DiagStroke::Load);
+    // L0 on the left, D below.
+    dg.dim_v(top, bottom, 98.0, &format!("L0 = {} mm", fnum(l0, 1)), [92.0, 57.0], egui::Align2::RIGHT_CENTER);
+    dg.dim_h(cx - r, cx + r, 106.0, &format!("D = {} mm", fnum(dm, 1)), 3.0);
+    dg.label([8.0, 12.0], egui::Align2::LEFT_CENTER, format!("k = {} N/mm", fnum(k, 4)), true);
+    dg.label([292.0, 12.0], egui::Align2::RIGHT_CENTER, format!("δ = {} mm", fnum(delta, 1)), true);
+    dg.label([196.0, 34.0], egui::Align2::LEFT_CENTER, format!("d = {} mm", fnum(d, 2)), true);
+    dg.label([196.0, 56.0], egui::Align2::LEFT_CENTER, format!("Hs = {} mm", fnum(hs, 1)), true);
+    dg.label([196.0, 78.0], egui::Align2::LEFT_CENTER, format!("P = {} N", fnum(p, 1)), true);
+    dg
+}
+
+/// Tension spring: vertical coil body with the hook loops at both ends, a pull arrow and the Fi / P labels.
+fn tension_spring_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let d = cv(computed, "d").unwrap_or(st.spring_d);
+    let dm = cv(computed, "D").unwrap_or(st.spring_dm);
+    let na = cv(computed, "Na").unwrap_or(st.spring_na);
+    let delta = cv(computed, "delta").unwrap_or(st.spring_delta);
+    let fi = cv(computed, "Fi").unwrap_or(st.spring_fi);
+    let k = cv(computed, "k").unwrap_or(f64::NAN);
+    let p = cv(computed, "P").unwrap_or(f64::NAN);
+    let cx = 150.0_f32;
+    let r = 30.0_f32;
+    let top = 36.0_f32;
+    let bottom = 88.0_f32;
+    let coils = (na.round() as i32).clamp(3, 6) as f32;
+    dg.path(coil_wave(cx, r, top, bottom, coils), false, DiagStroke::Outline);
+    // Hook loops (top and bottom) joined to the coil body by short ends.
+    dg.circle([cx, 21.0], 9.0, DiagStroke::Outline);
+    dg.circle([cx, 103.0], 9.0, DiagStroke::Outline);
+    dg.line([cx, 30.0], [cx, top], DiagStroke::Outline);
+    dg.line([cx, bottom], [cx, 94.0], DiagStroke::Outline);
+    dg.line([cx, 6.0], [cx, 114.0], DiagStroke::Center);
+    // The pull arrows (outward) at the hooks.
+    dg.arrow([cx - 18.0, 10.0], [cx - 18.0, 2.0], DiagStroke::Load);
+    dg.arrow([cx + 18.0, 114.0], [cx + 18.0, 122.0], DiagStroke::Load);
+    dg.label([8.0, 12.0], egui::Align2::LEFT_CENTER, format!("k = {} N/mm", fnum(k, 4)), true);
+    dg.label([292.0, 12.0], egui::Align2::RIGHT_CENTER, format!("Fi = {} N", fnum(fi, 1)), true);
+    dg.label([198.0, 34.0], egui::Align2::LEFT_CENTER, format!("d = {} mm", fnum(d, 2)), true);
+    dg.label([198.0, 56.0], egui::Align2::LEFT_CENTER, format!("D = {} mm", fnum(dm, 1)), true);
+    dg.label([198.0, 78.0], egui::Align2::LEFT_CENTER, format!("P = {} N", fnum(p, 1)), true);
+    dg.label([8.0, 112.0], egui::Align2::LEFT_CENTER, format!("δ = {} mm", fnum(delta, 1)), true);
+    dg
+}
+
+/// Torsion spring: horizontal coil body with the two arms, a turning arrow and the θ / M / σ labels.
+fn torsion_spring_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let d = cv(computed, "d").unwrap_or(st.spring_d);
+    let dm = cv(computed, "D").unwrap_or(st.spring_dm);
+    let na = cv(computed, "Na").unwrap_or(st.spring_na);
+    let theta = cv(computed, "thetaDeg").unwrap_or(st.spring_theta);
+    let k_rad = cv(computed, "kRad").unwrap_or(f64::NAN);
+    let m = cv(computed, "M").unwrap_or(f64::NAN);
+    let sigma = cv(computed, "sigmaMPa").unwrap_or(f64::NAN);
+    let cx = 132.0_f32;
+    let cy = 58.0_f32;
+    let r = 20.0_f32;
+    let left = 64.0_f32;
+    let right = 200.0_f32;
+    let coils = (na.round() as i32).clamp(3, 6) as f32;
+    let steps = (coils * 24.0).max(24.0) as usize;
+    let pts: Vec<[f32; 2]> = (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            [left + (right - left) * t, cy + r * (t * coils * TAU).sin()]
+        })
+        .collect();
+    dg.path(pts, false, DiagStroke::Outline);
+    dg.line([left - 10.0, cy], [right + 10.0, cy], DiagStroke::Center);
+    // The two arms of the torsion spring.
+    dg.line([left, cy - 12.0], [left - 24.0, cy - 32.0], DiagStroke::Outline);
+    dg.line([right, cy + 12.0], [right + 20.0, cy + 30.0], DiagStroke::Outline);
+    // The winding torque arrow above the coil.
+    dg.arrow([cx - 22.0, 24.0], [cx + 22.0, 24.0], DiagStroke::Load);
+    dg.label([8.0, 12.0], egui::Align2::LEFT_CENTER, format!("kθ = {} N·mm/rad", fnum(k_rad, 1)), true);
+    dg.label([292.0, 12.0], egui::Align2::RIGHT_CENTER, format!("θ = {}°", fnum(theta, 1)), true);
+    dg.label([292.0, 34.0], egui::Align2::RIGHT_CENTER, format!("d = {} mm", fnum(d, 2)), true);
+    dg.label([292.0, 56.0], egui::Align2::RIGHT_CENTER, format!("D = {} mm", fnum(dm, 1)), true);
+    dg.label([292.0, 78.0], egui::Align2::RIGHT_CENTER, format!("M = {} N·mm", fnum(m, 1)), true);
+    dg.label([8.0, 118.0], egui::Align2::LEFT_CENTER, format!("σ = {} MPa", fnum(sigma, 1)), true);
+    dg
 }
 
 /// 1 · Bolt — side view of the head and threaded shank with the axial preload arrows.
@@ -1346,6 +1622,36 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 "If the result is Amber or Red, move the pulleys farther apart, slow them down or use a bigger section.",
             ],
         },
+        CalcTab::Spring => TabHelp {
+            uses: "A spring stores energy when it is pushed, pulled or turned, then gives it back. This tab checks a coil spring: its spring rate, stress and safety factor.",
+            inputs: &[
+                ("Spring kind", "Pick compression (pushed, like a car suspension), tension (pulled) or torsion (turned, like a clothespin spring)."),
+                (
+                    "Spring material",
+                    "The wire the spring is made of. Piano wire SWP-B is the usual choice, SUS304-WPB is stainless, PBW is phosphor bronze.",
+                ),
+                (
+                    "Wire diameter d / Mean coil diameter D",
+                    "d is the wire thickness (mm). D is the coil diameter through the middle (mm). D ÷ d is the spring index C.",
+                ),
+                ("Active turns Na", "How many coils really flex. Closed ends add about 2 end coils that do not flex; open ends add 1."),
+                (
+                    "Free length L0 / End form / Working deflection δ",
+                    "L0 is the length with no load (mm). Closed and ground ends are flattened so the spring stands square. δ is how far it is pushed at work (mm).",
+                ),
+                (
+                    "Initial tension Fi / Working angle θ",
+                    "Tension springs start with a built-in pull Fi (N). Torsion springs are turned by an angle θ (degrees), and E is the wire stiffness (GPa).",
+                ),
+            ],
+            result: "Green OK: the safety factor n is 1.2 or more and buckling L0/D is 4 or less. Amber: close to the limit, buckling risk or coils touching. Red NG: stress is over the allowable value, so use a thicker wire or a stronger material.",
+            materials: &[
+                "SWP-B piano wire is the standard spring steel; SUS304-WPB resists rust for wet or outdoor use; PBW phosphor bronze is for electrical or corrosion work.",
+                "E values (steel 206, SUS 193, phosphor bronze 110 GPa) and allowable stresses (0.45·σb in shear, 0.50·σb in bending) are reference values — check the spring maker's catalog.",
+                "Tension spring hooks bend and twist on top of the body stress, so check them separately. A compression spring with L0/D over 4 needs a rod or bore guide.",
+                "If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.",
+            ],
+        },
     }
 }
 
@@ -1456,10 +1762,10 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
             });
             ui.separator();
-            // 6 tabs in two rows of three.
+            // 7 tabs in two rows: 4 on top (볼트 · 축 · 키 · 베어링), 3 below (기어 · V벨트 · 스프링).
             let spacing = ui.spacing().item_spacing.x;
-            let w = ((ui.available_width() - 2.0 * spacing) / 3.0).max(60.0);
-            for row in CalcTab::ALL.chunks(3) {
+            let w = ((ui.available_width() - 3.0 * spacing) / 4.0).max(60.0);
+            for row in [&CalcTab::ALL[..4], &CalcTab::ALL[4..]] {
                 ui.horizontal(|ui| {
                     for tab in row {
                         let active = st.tab == *tab;
@@ -1533,6 +1839,11 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
             start_placement(app, &mut st);
         }
     }
+    // `상세 도면` button: open the existing SPRING dialog (1:1 drawing, half section, load stages).
+    if st.open_spring_detail {
+        st.open_spring_detail = false;
+        super::spring::open(app);
+    }
     // Remember nothing across frames except the placement flag.
     set_temp(&ctx, STATE_KEY, st);
 }
@@ -1551,7 +1862,7 @@ mod tests {
     }
 
     #[test]
-    fn calc_state_params_cover_six_tabs_and_compute() {
+    fn calc_state_params_cover_seven_tabs_and_compute() {
         let st = State::new(1, None);
         assert_eq!(st.params()["tab"], json!("bolt"));
         for tab in CalcTab::ALL {
@@ -1583,7 +1894,7 @@ mod tests {
     }
 
     #[test]
-    fn kscalc_palette_renders_six_tab_switching_and_starts_table_placement() {
+    fn kscalc_palette_renders_seven_tab_switching_and_starts_table_placement() {
         use egui_kittest::Harness;
         use egui_kittest::kittest::Queryable as _;
         let _palette = lock_palette_open();
@@ -1596,7 +1907,7 @@ mod tests {
             .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
         h.run_steps(2);
         assert!(is_open(&h.ctx), "kscalc opened the palette");
-        // Switch through all 6 tabs by clicking the tab buttons.
+        // Switch through all 7 tabs by clicking the tab buttons.
         for tab in CalcTab::ALL {
             let label = crate::i18n::t(tab_label_key(tab));
             h.get_by_label(label).click();
@@ -1665,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn reference_diagrams_six_tabs_show_live_symbols_and_values() {
+    fn reference_diagrams_seven_tabs_show_live_symbols_and_values() {
         let mut st = State::new(1, None);
         for tab in CalcTab::ALL {
             st.tab = tab;
@@ -1681,6 +1992,7 @@ mod tests {
                 CalcTab::Bearing => &["6204", "C = ", "C0 = ", "Fr = ", "Fa = ", "L10h = "],
                 CalcTab::Gear => &["m = 2", "z1 = 20", "z2 = 40", "d1 = 40 mm", "d2 = 80 mm", "a = 60 mm"],
                 CalcTab::Vbelt => &["D1 = 100 mm", "D2 = 200 mm", "N1 = 1450 rpm", "C = 300 mm", "L = 1079.6 mm"],
+                CalcTab::Spring => &["d = 2 mm", "D = 20 mm", "L0 = 80 mm", "k = 1.9625 N/mm", "Hs = 26 mm", "δ = 15 mm"],
             };
             for needle in needles {
                 assert!(texts.iter().any(|t| t.contains(needle)), "{what}: missing {needle:?} in {joined}");
@@ -1906,7 +2218,7 @@ mod tests {
 
     /// Every tab has its own plain-word guide: a one-line use, the input terms and how to read the verdict.
     #[test]
-    fn help_guide_covers_all_six_tabs_and_differs_per_tab() {
+    fn help_guide_covers_all_seven_tabs_and_differs_per_tab() {
         let mut seen_uses = std::collections::BTreeSet::new();
         for tab in CalcTab::ALL {
             let help = tab_help(tab);
@@ -1951,6 +2263,135 @@ mod tests {
         assert_eq!(seen_uses.len(), CalcTab::ALL.len());
         // The guide starts closed so the card takes no room until `? Help` is pressed.
         assert!(!State::new(1, None).help_open);
+    }
+
+    #[test]
+    fn spring_tab_params_cover_three_kinds_and_compute() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Spring;
+        for kind in SpringKind::ALL {
+            st.spring_kind = kind;
+            let p = st.params();
+            assert_eq!(p["tab"], json!("spring"));
+            assert_eq!(p["kind"], json!(kind.key()));
+            let r = compute_state(&st).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+            assert_eq!(r.tab, CalcTab::Spring);
+            assert!(!r.results.is_empty());
+            assert!(r.checks.len() >= 2);
+        }
+        // Compression passes L0/end/delta; tension passes Fi/delta; torsion passes theta/E.
+        st.spring_kind = SpringKind::Compression;
+        let p = st.params();
+        assert_eq!(p["L0"], json!(80.0));
+        assert_eq!(p["end"], json!("closed_ground"));
+        st.spring_kind = SpringKind::Tension;
+        let p = st.params();
+        assert_eq!(p["Fi"], json!(10.0));
+        assert!(p.get("L0").is_none());
+        st.spring_kind = SpringKind::Torsion;
+        let p = st.params();
+        assert_eq!(p["theta"], json!(90.0));
+        assert_eq!(p["E"], json!(206.0));
+        // Changing the material follows the torsion E preset (SUS304-WPB 193, PBW 110).
+        st.spring_material = "sus304_wpb".into();
+        st.spring_e = spring_torsion_e_for_key(&st.spring_material).unwrap_or(st.spring_e);
+        assert_eq!(st.spring_e, 193.0);
+        assert_eq!(spring_material_name("swp_b"), crate::i18n::t("SWP-B (Piano wire B)"));
+    }
+
+    #[test]
+    fn spring_tab_detail_flag_opens_the_existing_spring_dialog() {
+        let _palette = lock_palette_open();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("new", &json!({})).unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        let mut out = ctx.run_ui(input.clone(), |ui| palette(&mut app, ui));
+        out.textures_delta.clear();
+        assert!(is_open(&ctx), "palette open");
+        assert!(app.ui.dialog.is_none(), "no dialog yet");
+        let uid = drawing_uid(&app);
+        let generation = CALC_GEN.load(Ordering::Relaxed);
+        let mut st = State::new(generation, uid);
+        st.open = true;
+        st.tab = CalcTab::Spring;
+        st.open_spring_detail = true;
+        set_temp(&ctx, STATE_KEY, st);
+        let mut out = ctx.run_ui(input.clone(), |ui| palette(&mut app, ui));
+        out.textures_delta.clear();
+        assert_eq!(app.ui.dialog.as_deref(), Some("spring"), "the 상세 도면 button opens the SPRING dialog");
+        let st = temp::<State>(&ctx, STATE_KEY).expect("state");
+        assert!(!st.open_spring_detail, "the one-shot flag is cleared");
+        assert!(st.open, "the design calculator palette stays open");
+        assert_eq!(st.tab, CalcTab::Spring);
+    }
+
+    #[test]
+    fn spring_diagrams_of_all_three_kinds_stay_finite_and_inside_the_box() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        crate::theme::install_fonts(&ctx, "en");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 420.0));
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Spring;
+        for kind in SpringKind::ALL {
+            st.spring_kind = kind;
+            let computed = compute_state(&st);
+            let dg = reference_diagram(&st, &computed);
+            assert_finite_diagram(&dg, &format!("{kind:?}"));
+            let joined = dg.texts().join(" | ");
+            for needle in ["d = 2 mm", "D = 20 mm", "k = "] {
+                if kind != SpringKind::Torsion || needle != "k = " {
+                    assert!(joined.contains(needle), "{kind:?}: missing {needle:?} in {joined}");
+                }
+            }
+            match kind {
+                SpringKind::Compression => assert!(joined.contains("L0 = 80 mm") && joined.contains("δ = 15 mm"), "{joined}"),
+                SpringKind::Tension => assert!(joined.contains("Fi = 10 N") && joined.contains("δ = 15 mm"), "{joined}"),
+                SpringKind::Torsion => assert!(joined.contains("θ = 90°") && joined.contains("M = ") && joined.contains("kθ = "), "{joined}"),
+            }
+            for item in &dg.items {
+                match item {
+                    DiagItem::Path { pts, .. } => {
+                        for p in pts {
+                            assert!(p[0] >= 0.0 && p[0] <= DIAG_W && p[1] >= 0.0 && p[1] <= DIAG_H, "{kind:?}: point {p:?} outside the box");
+                        }
+                    }
+                    DiagItem::Arrow { from, to, .. } | DiagItem::Head { from, tip: to, .. } => {
+                        for p in [from, to] {
+                            assert!(p[0] >= 0.0 && p[0] <= DIAG_W && p[1] >= 0.0 && p[1] <= DIAG_H, "{kind:?}: arrow {p:?} outside the box");
+                        }
+                    }
+                    DiagItem::Label { at, text, .. } => {
+                        assert!(at[0] >= 6.0 && at[0] <= DIAG_W - 6.0, "{kind:?}: label {text:?} at {at:?} hugs the side");
+                        assert!(at[1] >= 10.0 && at[1] <= DIAG_H - 10.0, "{kind:?}: label {text:?} at {at:?} leaves the top/bottom margin");
+                    }
+                }
+            }
+            // Painted labels stay in the box and never overlap (300 px wide palette box).
+            let texts = run_diagram_pass(&ctx, &st, &computed, 300.0, screen);
+            assert!(!texts.is_empty(), "{kind:?}: no diagram text painted");
+            for (text, rect, clip) in &texts {
+                assert!(clip.contains_rect(rect.expand(0.5)), "{kind:?}: label {text:?} {rect:?} is clipped by {clip:?}");
+            }
+            for (i, (ta, ra, _)) in texts.iter().enumerate() {
+                for (tb, rb, _) in texts.iter().skip(i + 1) {
+                    assert!(!ra.intersects(*rb), "{kind:?}: label {ta:?} {ra:?} overlaps {tb:?} {rb:?}");
+                }
+            }
+        }
+        // The diagram also stays finite when the spring inputs do not compute (D ≤ d).
+        st.spring_kind = SpringKind::Compression;
+        st.spring_dm = 1.0;
+        let computed = compute_state(&st);
+        assert!(computed.is_err());
+        let dg = reference_diagram(&st, &computed);
+        assert_finite_diagram(&dg, "spring without a compute");
+        assert!(dg.texts().join(" | ").contains("D = 1 mm"));
     }
 
     /// The help card paints inside the palette width with all four sections (use, inputs, result,
