@@ -217,6 +217,44 @@ fn set_mode_toggle_plate_thickness_and_missing_parts_behaviour() {
 }
 
 #[test]
+fn set_grip_change_recomputes_the_recommended_length_in_params() {
+    let _g = lock();
+    let app = app_with_drawing();
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid_of(&app));
+    assert_eq!((st.kind, st.size.as_str()), (PartKind::HexBoltPartial, "M12"));
+    st.mode = InsertMode::Set;
+    st.apply_set_grip();
+    assert_eq!(st.length, 40.0, "T=20 → L = ceil5(38.5) = 40");
+    // T changed by the user: L follows the recommended 5 mm step at once, and params carry both.
+    st.plate_t = 30.0;
+    st.apply_set_grip();
+    assert_eq!(st.length, 50.0, "T=30 → L = ceil5(48.5) = 50");
+    let p = st.params();
+    assert_eq!(p["T"], json!(30.0));
+    assert_eq!(p["L"], json!(50.0));
+    assert_eq!(p["mode"], json!("set"));
+    st.plate_t = 21.5;
+    st.apply_set_grip();
+    assert_eq!(st.length, 40.0, "T=21.5 → min 40.0 exactly → 40");
+    // The preview block the palette hands to the engine matches the new T and L.
+    let ok = compute_state(&st).unwrap();
+    assert_eq!(preview_verdict(&ok), Verdict::Ok, "T=21.5 with L=40 is the exact 2P protrusion (Ok)");
+    // Single mode is untouched: L stays as the user typed it.
+    st.mode = InsertMode::Single;
+    st.length = 55.0;
+    st.apply_set_grip();
+    assert_eq!(st.length, 55.0);
+    // A size with no complete set leaves the length alone.
+    st.mode = InsertMode::Set;
+    st.plate_t = 20.0;
+    st.apply_set_grip();
+    assert_eq!(st.length, 40.0);
+    st.size = "M42".into();
+    st.apply_set_grip();
+    assert_eq!(st.length, 40.0, "M42 has no plain washer → no recommended length");
+}
+
+#[test]
 fn view_and_option_choices_flow_into_the_engine_params() {
     let _g = lock();
     let app = app_with_drawing();
@@ -236,7 +274,7 @@ fn view_and_option_choices_flow_into_the_engine_params() {
     st.rotation_deg = 90.0;
     assert_eq!(st.params()["rotation"], json!(90.0));
     let rot = compute_state(&st).unwrap();
-    assert!(preview_parts(&rot).1.bounds.max.y > 57.0, "rotation turned the bolt up the +y axis");
+    assert!(preview_parts(&rot).1.bounds.max.y > 49.0, "rotation turned the bolt up the +y axis");
 
     st.rotation_deg = 0.0;
     st.category = Category::HBeam;

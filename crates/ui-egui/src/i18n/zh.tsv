@@ -2141,3 +2141,6 @@ menu	Util	实用工具
 	Recommended spec (fix NG)	💡 推荐规格（修正 NG）
 	No recommendation found for these inputs	用当前输入找不到可直接通过的推荐 — 请检查输入值
 	Fill this recommended value into the input box	将此推荐值填入上方输入框
+	Grip length T (mm)	夹紧长度 T (mm)
+	Clamped grip length T, from the bolt head bearing face to the clamped plate face; changing it updates the bolt length L	从螺栓头承压面到被夹板外表面的夹紧长度 T；修改后自动更新螺栓长度 L
+	On the drawing: drag direction = angle, drag distance = grip length T	在图面上拖动：方向 = 旋转角度，距离 = 夹紧长度 T

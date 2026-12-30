@@ -757,6 +757,15 @@ pub fn min_set_length(kind: PartKind, series: Series, size: &str, plate_t: f64) 
     Some(plate_t + plain.h? + spring.h? + nut.k? + 2.0 * bolt.p?)
 }
 
+/// Recommended bolt length `L` for a set assembly with grip length `T`: [`min_set_length`]
+/// (`T + h(평와샤) + h(스프링와샤) + m(너트) + 2P`) rounded up to a 5 mm step — the same step KS bolt
+/// lengths and the palette's length box use. `None` when the size has no complete set.
+/// Used by the palette (changing `T`) and the canvas grip drag, so the placed block's attributes
+/// (`SPEC`, `LENGTH`, `UNIT_MASS`, `MASS`) and the BOM always match the resulting `L`.
+pub fn set_length_for_grip(kind: PartKind, series: Series, size: &str, plate_t: f64) -> Option<f64> {
+    min_set_length(kind, series, size, plate_t).map(|m| (m / 5.0).ceil() * 5.0)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------------------------
@@ -1905,6 +1914,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 /// Angle step (degrees) of the Shift snap while setting the insertion angle by dragging.
 pub const DRAG_ANGLE_SNAP_DEG: f64 = 15.0;
 
+/// Step (mm) of the grip length `T` dragged on the canvas for a set assembly.
+pub const DRAG_GRIP_STEP_MM: f64 = 0.5;
+/// Step (mm) of the dragged grip length `T` while Shift is held (together with the 15° angle snap).
+pub const DRAG_GRIP_SHIFT_STEP_MM: f64 = 1.0;
+/// Smallest grip length `T` (mm) a drag gives; the engine refuses `T <= 0`.
+pub const MIN_GRIP_MM: f64 = 1.0;
+/// Largest grip length `T` (mm) a drag gives (the engine's plate thickness limit).
+pub const MAX_GRIP_MM: f64 = 1000.0;
+
 /// Normalize an angle in degrees to [0, 360); a non-finite value reads as 0°.
 pub fn normalize_angle_deg(deg: f64) -> f64 {
     if !deg.is_finite() {
@@ -1943,14 +1961,32 @@ pub fn format_angle_deg(deg: f64) -> String {
     if (r - r.round()).abs() < 1e-9 { format!("{}°", r.round() as i64) } else { format!("{r:.1}°") }
 }
 
+/// Grip length `T` (mm) for a drag from `anchor` to `cursor`: their distance, rounded to
+/// [`DRAG_GRIP_STEP_MM`] (1 mm steps while Shift is held) and clamped to
+/// [`MIN_GRIP_MM`]..=[`MAX_GRIP_MM`].
+pub fn drag_grip_mm(anchor: Vec2, cursor: Vec2, shift: bool) -> f64 {
+    let step = if shift { DRAG_GRIP_SHIFT_STEP_MM } else { DRAG_GRIP_STEP_MM };
+    let d = (cursor - anchor).len();
+    if !d.is_finite() {
+        return MIN_GRIP_MM;
+    }
+    ((d / step).round() * step).clamp(MIN_GRIP_MM, MAX_GRIP_MM)
+}
+
+/// The drag readout of a set assembly: grip length, the bolt length it gives, and the angle
+/// (`T=20 · L=40 · 180°`).
+pub fn format_grip_label(t: f64, l: f64, deg: f64) -> String {
+    format!("T={} · L={} · {}", format_number(t), format_number(l), format_angle_deg(deg))
+}
+
 /// The palette's fixed rotation (`rotation` / `rotation_deg` / `rot`) of a placement's parameters.
 fn rotation_param(p: &Value) -> f64 {
     ["rotation", "rotation_deg", "rot"].iter().find_map(|k| p.get(*k).and_then(Value::as_f64)).map(normalize_angle_deg).unwrap_or(0.0)
 }
 
-/// The dashed reference line from the fixed point toward the cursor and the angle readout beside
-/// it, drawn over the drag-rotation preview.
-fn rotation_overlay(s: &Session, draw: &KsDrawing, anchor: Vec2, cursor: Vec2, deg: f64) -> Vec<EntityKind> {
+/// The dashed reference line from the fixed point toward the cursor and the readout beside it
+/// (`label`: the angle, or `T=20 · L=40 · 180°` for a set assembly), drawn over the drag preview.
+fn drag_overlay(s: &Session, draw: &KsDrawing, anchor: Vec2, cursor: Vec2, deg: f64, label: &str) -> Vec<EntityKind> {
     let span = {
         let w = (draw.bounds.max.x - draw.bounds.min.x).abs();
         let h = (draw.bounds.max.y - draw.bounds.min.y).abs();
@@ -1969,15 +2005,48 @@ fn rotation_overlay(s: &Session, draw: &KsDrawing, anchor: Vec2, cursor: Vec2, d
         out.push(EntityKind::Line(DocLine { a: (anchor + dir * t).to3(0.0), b: (anchor + dir * e).to3(0.0) }));
         t += dash * 2.0;
     }
-    // The angle readout just past the cursor, on the left of the line.
+    // The readout just past the cursor, on the left of the line.
     let h = (span * 0.07).clamp(2.5, 40.0);
     let at = anchor + dir * (len + h * 0.35) + dir.perp() * (h * 0.3);
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
-    out.push(make_text(s, &style, at, &format_angle_deg(deg), h, 0.0, (HAlign::Left, VAlign::Baseline)));
+    out.push(make_text(s, &style, at, label, h, 0.0, (HAlign::Left, VAlign::Baseline)));
     out
 }
 
+/// Set assembly whose grip length `T` the mouse drag also sets: the bolt kind, series and size the
+/// recommended length [`set_length_for_grip`] is computed for.
+#[derive(Clone, Debug, PartialEq)]
+struct GripDrag {
+    kind: PartKind,
+    series: Series,
+    size: String,
+}
+
+impl GripDrag {
+    /// The recommended bolt length `L` (5 mm step) for grip length `t`.
+    fn length_at(&self, t: f64) -> Option<f64> {
+        set_length_for_grip(self.kind, self.series, &self.size, t)
+    }
+
+    /// Rebuild the set assembly at rotation `deg`, grip length `t` and its recommended length `L`
+    /// from the placement's palette `params`: drawing, attributes (`SPEC`, `LENGTH`, `UNIT_MASS`,
+    /// `MASS`) and title — the same `prepare` path as the palette and the `ksparts` command.
+    fn prepared_at(&self, params: &Value, deg: f64, t: f64) -> std::result::Result<Prepared, String> {
+        let l = self.length_at(t).ok_or_else(|| format!("{} {} 세트 조립의 권장 길이를 계산할 수 없습니다", self.series.label(), self.size))?;
+        let mut p = params.clone();
+        if let Some(o) = p.as_object_mut() {
+            o.insert("T".into(), json!(t));
+            o.insert("L".into(), json!(l));
+            o.insert("rotation".into(), json!(normalize_angle_deg(deg)));
+        }
+        prepare(&p)
+    }
+}
+
 struct KsPartsM {
+    /// The palette parameters the placement started from (without `at`): the template a grip
+    /// length drag rebuilds the set assembly from.
+    params: Value,
     /// The drawing at the palette's fixed rotation (`fixed_rotation`), as `prepare` built it.
     drawing: KsDrawing,
     attribs: KsAttribs,
@@ -1989,7 +2058,13 @@ struct KsPartsM {
     /// Drag the angle after the insertion point click: 1st click fixes the point, the mouse sets
     /// the angle, the 2nd click places; off keeps the single-click placement of v5.16.
     rotate_drag: bool,
-    /// The insertion point fixed by the first click while the angle is being set.
+    /// Set assembly whose grip length `T` the drag also sets (palette `mode: set`); `None` keeps
+    /// the angle-only drag of v5.17.
+    grip: Option<GripDrag>,
+    /// The palette's fixed grip length `T` and bolt length `L` (mm): what Enter places.
+    fixed_t: f64,
+    fixed_l: f64,
+    /// The insertion point fixed by the first click while the angle (and grip) is being set.
     anchor: Option<Vec2>,
 }
 
@@ -2006,7 +2081,22 @@ impl KsPartsM {
         if (cursor - anchor).len() <= 1e-9 { self.fixed_rotation } else { drag_rotation_deg(anchor, cursor, shift) }
     }
 
-    /// Insert the drawing at `at`, turned to `deg` degrees CCW.
+    /// The set assembly the drag at `cursor` gives: `(drawing, label)`. Without a grip drag the
+    /// palette drawing is only turned to the dragged angle.
+    fn drag_drawing(&self, anchor: Vec2, cursor: Vec2, shift: bool) -> (KsDrawing, String) {
+        let deg = self.angle_at(anchor, cursor, shift);
+        if let Some(grip) = &self.grip {
+            let t = drag_grip_mm(anchor, cursor, shift);
+            if let Some(l) = grip.length_at(t)
+                && let Ok(prep) = grip.prepared_at(&self.params, deg, t)
+            {
+                return (prep.drawing, format_grip_label(t, l, deg));
+            }
+        }
+        (self.drawing_at(deg), format_angle_deg(deg))
+    }
+
+    /// Insert the palette drawing at `at`, turned to `deg` degrees CCW.
     fn place(&self, s: &mut Session, at: Vec2, deg: f64) -> Result<()> {
         let draw = self.drawing_at(deg);
         if self.block {
@@ -2015,6 +2105,22 @@ impl KsPartsM {
         } else {
             let handles = insert_ksparts(s, &draw, at)?;
             s.echo(format!("{}: 객체 {}개를 삽입했습니다. (Esc 종료)", self.title, handles.len()));
+        }
+        Ok(())
+    }
+
+    /// Insert the set assembly rebuilt at `at`, turned to `deg` with grip length `t` and its
+    /// recommended length `L`: the block's attributes and the BOM follow the dragged `T` and `L`.
+    fn place_grip(&self, s: &mut Session, at: Vec2, deg: f64, t: f64) -> Result<()> {
+        let Some(grip) = &self.grip else { return self.place(s, at, deg) };
+        let prep = grip.prepared_at(&self.params, deg, t).map_err(|m| bad("ksparts", m))?;
+        let label = format_grip_label(t, grip.length_at(t).unwrap_or(0.0), deg);
+        if prep.block {
+            block::insert_ksparts_block(s, &prep.drawing, &prep.attribs, at)?;
+            s.echo(format!("{} ({label}): 블록 1개(속성 포함)를 삽입했습니다. (Esc 종료)", prep.title));
+        } else {
+            let handles = insert_ksparts(s, &prep.drawing, at)?;
+            s.echo(format!("{} ({label}): 객체 {}개를 삽입했습니다. (Esc 종료)", prep.title, handles.len()));
         }
         Ok(())
     }
@@ -2038,6 +2144,8 @@ impl Interactive for KsPartsM {
     /// running for the next point; Esc (or Enter) ends it. With drag rotation (`rotate_drag`), the
     /// first click fixes the point, the mouse sets the angle (Shift = 15° steps), and the second
     /// click places it; Enter places at the fixed angle; a typed number is an angle in degrees.
+    /// For a set assembly the distance from the fixed point is also the grip length `T` (0.5 mm
+    /// steps, 1 mm with Shift) and the bolt length `L` follows from it.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Cancel => Ok(Step::Cancel),
@@ -2053,10 +2161,20 @@ impl Interactive for KsPartsM {
             Input::Point(p) => match self.anchor {
                 None if self.rotate_drag => {
                     self.anchor = Some(p);
-                    s.echo(format!(
-                        "삽입점 고정: 마우스로 각도를 지정하세요 — 클릭 확정 · Shift 15° 스냅 · Enter 고정 {}° · Esc 취소",
-                        format_angle_deg(self.fixed_rotation)
-                    ));
+                    if self.grip.is_some() {
+                        s.echo(format!(
+                            "기준점 고정: 마우스로 각도·체결 길이 T를 지정하세요 — 클릭 확정 · Shift 15°·{}mm 스냅 · Enter 고정 T={} L={} ({}°) · Esc 취소",
+                            fmt_len(DRAG_GRIP_SHIFT_STEP_MM),
+                            fmt_len(self.fixed_t),
+                            fmt_len(self.fixed_l),
+                            format_angle_deg(self.fixed_rotation)
+                        ));
+                    } else {
+                        s.echo(format!(
+                            "삽입점 고정: 마우스로 각도를 지정하세요 — 클릭 확정 · Shift 15° 스냅 · Enter 고정 {}° · Esc 취소",
+                            format_angle_deg(self.fixed_rotation)
+                        ));
+                    }
                     Ok(Step::Continue)
                 }
                 None => {
@@ -2065,7 +2183,12 @@ impl Interactive for KsPartsM {
                 }
                 Some(a) => {
                     let deg = self.angle_at(a, p, s.shift_down);
-                    self.place(s, a, deg)?;
+                    if self.grip.is_some() {
+                        let t = drag_grip_mm(a, p, s.shift_down);
+                        self.place_grip(s, a, deg, t)?;
+                    } else {
+                        self.place(s, a, deg)?;
+                    }
                     self.anchor = None;
                     Ok(Step::Continue)
                 }
@@ -2093,19 +2216,20 @@ impl Interactive for KsPartsM {
         match self.anchor {
             None => drawing_entities(s, &self.drawing, cursor).into_iter().map(|(k, _)| k).collect(),
             Some(a) => {
+                let (draw, label) = self.drag_drawing(a, cursor, s.shift_down);
                 let deg = self.angle_at(a, cursor, s.shift_down);
-                let draw = self.drawing_at(deg);
                 let mut out: Vec<EntityKind> = drawing_entities(s, &draw, a).into_iter().map(|(k, _)| k).collect();
-                out.extend(rotation_overlay(s, &draw, a, cursor, deg));
+                out.extend(drag_overlay(s, &draw, a, cursor, deg, &label));
                 out
             }
         }
     }
 
-    /// The angle the cursor gives while the angle is being set (the Dynamic Input angle box).
+    /// What the angle box shows while the drag is being set: the dragged angle, or
+    /// `T=20 · L=40 · 180°` when the drag also sets the grip length.
     fn live_value(&self, s: &Session, cursor: Vec2) -> Option<String> {
         let a = self.anchor?;
-        Some(format_angle_deg(self.angle_at(a, cursor, s.shift_down)))
+        Some(self.drag_drawing(a, cursor, s.shift_down).1)
     }
 }
 
@@ -2113,22 +2237,38 @@ impl Session {
     /// Start interactive placement of the KSPARTS drawing described by `params` (the `ksparts`
     /// JSON parameters without `at`): the drawing is computed now, follows the cursor and is
     /// placed at each clicked point 1:1 until Esc ends the command. With `rotate_drag: true` the
-    /// first click fixes the point and the mouse drags the angle (see [`KsPartsM`]).
+    /// first click fixes the point and the mouse drags the angle (see [`KsPartsM`]); for a hex
+    /// bolt set assembly (`mode: set`) the distance dragged is the grip length `T` and the bolt
+    /// length `L` is the recommended 5 mm step for it ([`set_length_for_grip`]).
     pub fn start_ksparts_placement(&mut self, params: &Value) -> Result<()> {
         let prep = prepare(params).map_err(|m| bad("ksparts", m))?;
         let fixed_rotation = rotation_param(params);
         let rotate_drag = params.get("rotate_drag").and_then(Value::as_bool).unwrap_or(false);
+        // A hex bolt set assembly with a complete set drags its grip length T as well: the drag's
+        // distance sets T and the recommended L = ceil_5mm(T + washers + nut + 2P), so the placed
+        // block's attributes (SPEC, LENGTH, UNIT_MASS, MASS) and the BOM follow the drag.
+        let fastener = if rotate_drag { parse_fastener_params(params).ok() } else { None };
+        let (grip, fixed_t, fixed_l) = match fastener {
+            Some(f) if f.mode == InsertMode::Set && f.kind.supports_set() && set_length_for_grip(f.kind, f.series, &f.size, f.plate_t).is_some() => {
+                (Some(GripDrag { kind: f.kind, series: f.series, size: f.size }), f.plate_t, f.length)
+            }
+            _ => (None, 0.0, 0.0),
+        };
         let enabled = crate::find_command("ksparts").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
         self.launch_interactive(
             "ksparts",
             enabled,
             Box::new(KsPartsM {
+                params: params.clone(),
                 drawing: prep.drawing,
                 attribs: prep.attribs,
                 block: prep.block,
                 title: prep.title,
                 fixed_rotation,
                 rotate_drag,
+                grip,
+                fixed_t,
+                fixed_l,
                 anchor: None,
             }),
         )

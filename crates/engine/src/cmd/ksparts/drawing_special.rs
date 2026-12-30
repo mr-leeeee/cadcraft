@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 
 use cadcraft_geom::Vec2;
 
-use super::drawing::{Draw, Layer, centre_axis, centre_axis_v, centre_line_h, fmt, hex_nut_elevation, title_block};
+use super::drawing::{Draw, Layer, centre_axis, centre_axis_v, centre_line_h, fmt, hex_nut_elevation, title_block, translated};
 use super::{KsDrawing, Special, SpecialKind, SpecialResult};
 
 /// Build the 1:1 drawing of a special bolt or nut.
@@ -33,7 +33,15 @@ pub(super) fn build_special(res: &SpecialResult) -> KsDrawing {
     let mut lines = vec![res.title.clone()];
     lines.extend(res.summary.iter().skip(1).cloned());
     title_block(&mut g, &lines);
-    g.finish()
+    let draw = g.finish();
+    // Basepoint `[0, 0]` = the bearing/seating face on the centreline. The round head bolt was drawn
+    // from its crown (bearing face at x = k) and the flange nut from the top of its hexagon (flange
+    // seating face at x = m), so those two shift left to put that face on the insertion point.
+    match part.kind {
+        SpecialKind::RoundHead => translated(&draw, -part.k.unwrap_or(0.6 * part.d), 0.0),
+        SpecialKind::FlangeNut => translated(&draw, -part.m.unwrap_or(part.d), 0.0),
+        _ => draw,
+    }
 }
 
 /// Shank rectangle from `x0` to `x1`, half diameter `r`, with a small end chamfer at `x1`.

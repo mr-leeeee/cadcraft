@@ -2109,3 +2109,6 @@ menu	Util	유틸
 	Recommended spec (fix NG)	💡 추천 사양 (NG 고치기)
 	No recommendation found for these inputs	이 입력값에서는 바로 통과하는 추천을 찾지 못했습니다 — 입력값을 확인하세요
 	Fill this recommended value into the input box	이 추천값을 위 입력칸에 채웁니다
+	Grip length T (mm)	체결 길이 T (mm)
+	Clamped grip length T, from the bolt head bearing face to the clamped plate face; changing it updates the bolt length L	볼트 머리 아래 착좌면에서 판 바깥면까지의 체결 길이 T입니다. 바꾸면 볼트 길이 L이 자동으로 다시 계산됩니다
+	On the drawing: drag direction = angle, drag distance = grip length T	도면 드래그: 방향 = 회전 각도, 거리 = 체결 길이 T

@@ -22,7 +22,7 @@ use cadcraft_engine::cmd::ksparts::{
     default_bolt_length, default_channel_name, default_flatbar_name, default_hole_thickness, default_key_length, default_mech_size,
     default_pipe_name, default_roundbar_name, default_snapring_size, default_special_length, default_tap_depth, default_tube_name, find_fastener,
     find_hole, find_key, find_special, flatbar_names, hbeam_names, hole_sizes, mech_sizes, min_set_length, oring_series_sizes, pipe_names,
-    roundbar_names, set_missing, sizes_of, snapring_sizes, special_sizes, tube_names,
+    roundbar_names, set_length_for_grip, set_missing, sizes_of, snapring_sizes, special_sizes, tube_names,
 };
 use cadcraft_geom::Vec2;
 use egui::{Color32, RichText, Stroke, vec2};
@@ -916,7 +916,7 @@ impl State {
             self.mode = InsertMode::Single;
         }
         if self.mode == InsertMode::Set {
-            self.bump_length_for_set();
+            self.apply_set_grip();
         }
     }
 
@@ -924,10 +924,21 @@ impl State {
     /// above the minimum recommended length `T + washers + nut + 2P` (the user can shorten it again
     /// and see the warning).
     fn bump_length_for_set(&mut self) {
-        if let Some(min_l) = min_set_length(self.kind, self.series, &self.size, self.plate_t)
-            && self.length + 1e-9 < min_l
+        if let Some(l) = set_length_for_grip(self.kind, self.series, &self.size, self.plate_t)
+            && self.length + 1e-9 < l
         {
-            self.length = (min_l / 5.0).ceil() * 5.0;
+            self.length = l;
+        }
+    }
+
+    /// Set-mode grip length `T` → the recommended bolt length `L` (5 mm step of
+    /// `T + h(평와샤) + h(스프링와샤) + m(너트) + 2P`), so the drawn set, the block attributes
+    /// (`SPEC`, `LENGTH`, `UNIT_MASS`, `MASS`) and the BOM follow the changed `T`.
+    fn apply_set_grip(&mut self) {
+        if self.mode == InsertMode::Set
+            && let Some(l) = set_length_for_grip(self.kind, self.series, &self.size, self.plate_t)
+        {
+            self.length = l;
         }
     }
 
@@ -1449,8 +1460,15 @@ fn draw_fastener_inputs(ui: &mut egui::Ui, st: &mut State) {
     ui.horizontal(|ui| {
         if st.mode == InsertMode::Set && st.kind.supports_set() {
             ui.vertical(|ui| {
-                ui.label(RichText::new(crate::i18n::t("Plate thickness T (mm)")).weak());
-                ui.add(egui::DragValue::new(&mut st.plate_t).speed(0.5).range(0.1..=1000.0).max_decimals(2));
+                ui.label(RichText::new(crate::i18n::t("Grip length T (mm)")).weak());
+                let t_resp =
+                    ui.add(egui::DragValue::new(&mut st.plate_t).speed(0.5).range(0.1..=1000.0).max_decimals(2)).on_hover_text(crate::i18n::t(
+                        "Clamped grip length T, from the bolt head bearing face to the clamped plate face; changing it updates the bolt length L",
+                    ));
+                if t_resp.changed() {
+                    st.apply_set_grip();
+                    st.error = None;
+                }
             });
         }
         ui.vertical(|ui| {
@@ -1470,6 +1488,9 @@ fn draw_fastener_inputs(ui: &mut egui::Ui, st: &mut State) {
         && let Some(min_l) = min_set_length(st.kind, st.series, &st.size, st.plate_t)
     {
         ui.label(RichText::new(crate::tf!("Min recommended L = {l} mm", l = ks_parts_number(min_l))).monospace().weak());
+        if st.rotate_drag {
+            ui.label(RichText::new(crate::i18n::t("On the drawing: drag direction = angle, drag distance = grip length T")).weak());
+        }
     }
     ui.label(RichText::new(crate::i18n::t("Thread: KS simple line")).weak());
 }

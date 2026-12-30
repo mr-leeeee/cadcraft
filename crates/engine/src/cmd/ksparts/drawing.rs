@@ -357,6 +357,40 @@ pub(super) fn rotated(d: &KsDrawing, deg: f64) -> KsDrawing {
     KsDrawing { outline, thin, center, dims, labels, bounds: b, preview_bounds: b }
 }
 
+/// Translate a drawing by `(dx, dy)` about the origin: shifts the geometry and its text so the part's
+/// basepoint (e.g. a bolt head's bearing face on the centreline) sits at the insertion point `[0, 0]`.
+pub(super) fn translated(d: &KsDrawing, dx: f64, dy: f64) -> KsDrawing {
+    if !(dx.is_finite() && dy.is_finite()) || (dx.abs() < 1e-12 && dy.abs() < 1e-12) {
+        return d.clone();
+    }
+    let mv = |p: Vec2| Vec2::new(p.x + dx, p.y + dy);
+    let lines = |ls: &[Vec<Vec2>]| ls.iter().map(|l| l.iter().map(|p| mv(*p)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let outline = lines(&d.outline);
+    let thin = lines(&d.thin);
+    let center = lines(&d.center);
+    let dims = lines(&d.dims);
+    let labels: Vec<KsText> =
+        d.labels.iter().map(|t| KsText { at: mv(t.at), text: t.text.clone(), height: t.height, rotation: t.rotation, right: t.right }).collect();
+    let mut min = Vec2::new(f64::INFINITY, f64::INFINITY);
+    let mut max = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for list in [&outline, &thin, &center, &dims] {
+        for l in list {
+            for p in l {
+                grow(&mut min, &mut max, *p);
+            }
+        }
+    }
+    for t in &labels {
+        for c in text_corners(t) {
+            grow(&mut min, &mut max, c);
+        }
+    }
+    let (min, max) =
+        if !(min.x.is_finite() && min.y.is_finite() && max.x.is_finite() && max.y.is_finite()) { (Vec2::ZERO, Vec2::ZERO) } else { (min, max) };
+    let b = Bounds2 { min, max };
+    KsDrawing { outline, thin, center, dims, labels, bounds: b, preview_bounds: b }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shared fastener geometry
 // ---------------------------------------------------------------------------------------------
@@ -584,7 +618,10 @@ fn build_bolt_single(res: &FastenerResult) -> KsDrawing {
         }
     }
     title_block(&mut g, &[res.title.clone(), res.subtitle.clone()]);
-    g.finish()
+    let draw = g.finish();
+    // Basepoint: the head underside bearing face (head span 0..k) on the centreline is `[0, 0]`.
+    // The end view looks along the axis and stays centred on the origin.
+    if res.input.view == FastenerView::Side { draw } else { translated(&draw, -k, 0.0) }
 }
 
 fn build_nut_single(res: &FastenerResult) -> KsDrawing {
@@ -752,7 +789,10 @@ fn build_socket_single(res: &FastenerResult) -> KsDrawing {
         }
     }
     title_block(&mut g, &[res.title.clone(), res.subtitle.clone()]);
-    g.finish()
+    let draw = g.finish();
+    // Basepoint: the head underside bearing face (head span 0..k) on the centreline is `[0, 0]`;
+    // the end view stays centred on the origin.
+    if res.input.view == FastenerView::Side { draw } else { translated(&draw, -k, 0.0) }
 }
 
 /// Socket head cap screw end view centred at `c`: head circle `dk`, hex socket, thread circles.
@@ -948,7 +988,11 @@ fn build_bolt_set(res: &FastenerResult, set: &SetParts) -> KsDrawing {
     ];
     lines.extend(warning_lines(&res.checks));
     title_block(&mut g, &lines);
-    g.finish()
+    let draw = g.finish();
+    // Basepoint: the bolt head underside bearing face (where the clamped plate starts, x = k) on
+    // the centreline is `[0, 0]`, so the shank runs along +X from the insertion point. The end view
+    // looks along the axis and stays centred on the origin.
+    if res.input.view == FastenerView::Side { draw } else { translated(&draw, -k, 0.0) }
 }
 
 // ---------------------------------------------------------------------------------------------

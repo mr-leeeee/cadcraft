@@ -165,10 +165,11 @@ fn washer_width_difference_reaches_the_geometry_of_a_set() {
     let iso = bolt(PartKind::HexBoltPartial, Series::Iso, "M10", 50.0, InsertMode::Set, 20.0);
     let nut_top = |r: &FastenerResult| -> f64 {
         // Top flat edge of the nut: a horizontal outline line at y = s/2 spanning the nut's x range.
-        let k = r.part.k.unwrap();
+        // The set basepoint is the bolt head bearing face on the centreline, so x = 0 is the head
+        // underside (the plate spans 0..T).
         let t = r.input.plate_t;
         let sp = r.set_parts.as_ref().unwrap();
-        let x_n0 = k + t + sp.plain.h.unwrap() + sp.spring.h.unwrap();
+        let x_n0 = t + sp.plain.h.unwrap() + sp.spring.h.unwrap();
         let s = r.part.s.unwrap();
         let found = r
             .drawing
@@ -190,26 +191,27 @@ fn default_drawing_is_the_clean_part_geometry_only() {
     assert!(d.dims.is_empty(), "no dimension lines by default");
     assert!(d.labels.is_empty(), "no title or dimension text by default");
     assert!(!d.outline.is_empty() && !d.thin.is_empty() && !d.center.is_empty(), "outer, thin and centre lines drawn");
-    assert!(d.bounds.min.x > -5.0, "no end view beside the front view: {:?}", d.bounds);
-    assert!(d.bounds.max.x > 57.0 && d.bounds.max.x < 62.0, "front view spans the bolt length: {:?}", d.bounds);
+    assert!(d.bounds.min.x < -7.0 && d.bounds.min.x > -11.0, "head top face at x = -k (k = 7.5) with the centre line just past it: {:?}", d.bounds);
+    assert!(
+        d.bounds.max.x > 50.0 && d.bounds.max.x < 55.0,
+        "front view spans the bolt length from the head underside (x = 0) to x = L: {:?}",
+        d.bounds
+    );
 
     // Set assembly, default: the plate is not drawn, its thickness only spaces the washers and nut.
     let s = bolt(PartKind::HexBoltPartial, Series::Ks, "12", 50.0, InsertMode::Set, 20.0);
     let sd = &s.drawing;
     assert!(sd.dims.is_empty() && sd.labels.is_empty());
-    assert!(
-        !sd.outline.iter().any(|l| l.iter().any(|p| (p.x - 7.5).abs() < 1e-9 && (p.y.abs() - 19.0).abs() < 1e-9)),
-        "no plate corner at the head face"
-    );
-    // The visible shank bridges the T gap between the head (x=7.5) and the plain washer (x=27.5).
-    assert!(has_segment(sd, (7.5, 6.0), (27.5, 6.0), 1e-6), "shank top line across the T gap");
-    assert!(has_segment(sd, (7.5, -6.0), (27.5, -6.0), 1e-6), "shank bottom line across the T gap");
+    assert!(!sd.outline.iter().any(|l| l.iter().any(|p| p.x.abs() < 1e-9 && (p.y.abs() - 19.0).abs() < 1e-9)), "no plate corner at the head face");
+    // The visible shank bridges the T gap between the head underside (x=0) and the plain washer (x=20).
+    assert!(has_segment(sd, (0.0, 6.0), (20.0, 6.0), 1e-6), "shank top line across the T gap");
+    assert!(has_segment(sd, (0.0, -6.0), (20.0, -6.0), 1e-6), "shank bottom line across the T gap");
     // No hatch (45° thin lines) without include_plate.
     assert!(!sd.thin.iter().any(|l| l.len() == 2 && ((l[1].y - l[0].y) - (l[1].x - l[0].x)).abs() < 1e-6), "no plate hatch by default");
-    // Washers and nut keep their T-based positions (plain washer 27.5..30, spring 30..32.5, nut 32.5..42.5).
-    assert!(has_segment(sd, (27.5, -12.0), (30.0, -12.0), 1e-6));
-    assert!(has_segment(sd, (32.5, -9.5), (32.5, 9.5), 1e-6));
-    assert!(has_segment(sd, (42.5, -9.5), (42.5, 9.5), 1e-6));
+    // Washers and nut keep their T-based positions (plain washer 20..22.5, spring 22.5..25, nut 25..35).
+    assert!(has_segment(sd, (20.0, -12.0), (22.5, -12.0), 1e-6));
+    assert!(has_segment(sd, (25.0, -9.5), (25.0, 9.5), 1e-6));
+    assert!(has_segment(sd, (35.0, -9.5), (35.0, 9.5), 1e-6));
 
     // H-beam, default: section only, no dimensions, no title, centre cross on.
     let h = hb("H-200×200×8×12", 1000.0, BeamView::Section, clean());
@@ -233,23 +235,23 @@ fn single_bolt_draws_views_dims_and_thread_simple_lines() {
     let d = &r.drawing;
     assert!(d.outline.len() > 10 && d.thin.len() >= 2 && !d.center.is_empty());
     // Thread simple line: thin root lines at ±d3/2 running along the threaded 30 mm of the shank
-    // (from the thread start x = 57.5 − 30 = 27.5 to the chamfer start x = 57.5 − 1.2 = 56.3).
+    // (from the thread start x = 50 − 30 = 20 to the chamfer start x = 50 − 1.2 = 48.8).
     let root = r.minor_d / 2.0;
     for sign in [1.0_f64, -1.0] {
         let found = d.thin.iter().any(|l| {
             l.len() == 2
                 && (l[0].y - sign * root).abs() < 1e-9
                 && (l[1].y - sign * root).abs() < 1e-9
-                && l.iter().all(|p| (p.x - 27.5).abs() < 1e-9 || (p.x - 56.3).abs() < 1e-6)
+                && l.iter().all(|p| (p.x - 20.0).abs() < 1e-9 || (p.x - 48.8).abs() < 1e-6)
         });
         assert!(found, "thread root line at y={sign}*{root} missing");
     }
-    // Outer shank outline at ±d/2 and the thread start line (thick) at x = 27.5.
-    assert!(has_segment(d, (7.5, 6.0), (56.3, 6.0), 1e-6));
-    assert!(has_segment(d, (27.5, -6.0), (27.5, 6.0), 1e-6));
+    // Outer shank outline at ±d/2 and the thread start line (thick) at x = 20.
+    assert!(has_segment(d, (0.0, 6.0), (48.8, 6.0), 1e-6));
+    assert!(has_segment(d, (20.0, -6.0), (20.0, 6.0), 1e-6));
     // Centre line on the centre layer along the axis (drawn as dashes spanning the drawing).
     let axis_x: Vec<f64> = d.center.iter().filter(|l| l.iter().all(|p| p.y.abs() < 1e-9)).flatten().map(|p| p.x).collect();
-    assert!(axis_x.iter().any(|x| *x < 0.0) && axis_x.iter().any(|x| *x > 57.0), "axis centre line spans the view: {axis_x:?}");
+    assert!(axis_x.iter().any(|x| *x < 0.0) && axis_x.iter().any(|x| *x > 49.0), "axis centre line spans the view: {axis_x:?}");
 
     // Front + dimensions + title: all labels present.
     let ann = bolt_with(PartKind::HexBoltPartial, Series::Ks, "M12", 50.0, InsertMode::Single, 0.0, FastenerView::Front, annot(true, true));
@@ -346,12 +348,12 @@ fn set_assembly_stack_protrusion_and_warning_verdicts() {
     assert_eq!(ok.min_length, Some(38.5));
     assert_eq!(ok.protrusion, Some(15.0));
     assert_eq!(ok.verdict, Verdict::Ok, "{:?}", ok.checks);
-    // The nut elevation sits at x = k + T + plain h + spring h = 7.5 + 20 + 2.5 + 2.5 = 32.5 (s/2 = 9.5 lines).
-    assert!(has_segment(&ok.drawing, (32.5, -9.5), (32.5, 9.5), 1e-6), "nut left face at 32.5");
-    assert!(has_segment(&ok.drawing, (42.5, -9.5), (42.5, 9.5), 1e-6), "nut right face at 42.5");
-    // The plain washer spans 27.5..30.0 at its outside diameter 24.
-    assert!(has_segment(&ok.drawing, (27.5, -12.0), (30.0, -12.0), 1e-6));
-    assert!(has_segment(&ok.drawing, (30.0, -10.55), (32.5, -10.55), 1e-6), "spring washer od 21.1");
+    // The nut elevation sits at x = T + plain h + spring h = 20 + 2.5 + 2.5 = 25 (s/2 = 9.5 lines).
+    assert!(has_segment(&ok.drawing, (25.0, -9.5), (25.0, 9.5), 1e-6), "nut left face at 25");
+    assert!(has_segment(&ok.drawing, (35.0, -9.5), (35.0, 9.5), 1e-6), "nut right face at 35");
+    // The plain washer spans 20..22.5 at its outside diameter 24.
+    assert!(has_segment(&ok.drawing, (20.0, -12.0), (22.5, -12.0), 1e-6));
+    assert!(has_segment(&ok.drawing, (22.5, -10.55), (25.0, -10.55), 1e-6), "spring washer od 21.1");
     assert!(ok.checks.iter().all(|c| !c.message.is_empty()));
 
     // Exactly two pitches of protrusion is OK; one tenth less is a warning.
@@ -382,7 +384,7 @@ fn set_annotation_plate_and_side_views() {
     assert!(ann.drawing.labels.iter().any(|l| l.text.contains("평와샤 M12") && l.text.contains("스프링와샤 M12") && l.text.contains("너트 M12")));
     // Plate hatch (thin 45° lines) and the plate outline exist with include_plate.
     assert!(ann.drawing.thin.iter().any(|l| l.len() == 2 && ((l[1].y - l[0].y) - (l[1].x - l[0].x)).abs() < 1e-6));
-    assert!(has_segment(&ann.drawing, (7.5, -23.605), (27.5, -23.605), 1e-3), "plate bottom edge");
+    assert!(has_segment(&ann.drawing, (0.0, -23.605), (20.0, -23.605), 1e-3), "plate bottom edge");
     // Without the plate option, include_dims still adds L and 돌출 but not the T dimension.
     let dims_only = bolt_with(PartKind::HexBoltPartial, Series::Ks, "12", 50.0, InsertMode::Set, 20.0, FastenerView::Front, annot(true, false));
     assert!(has_h_label(&dims_only.drawing, "L=50") && has_h_label(&dims_only.drawing, "돌출=15"));
@@ -395,7 +397,7 @@ fn set_annotation_plate_and_side_views() {
     assert!(side.drawing.outline.iter().any(|l| l.len() == 7 && l.first() == l.last()), "nut hexagon");
     assert!(side.drawing.bounds.max.x <= 14.3 && side.drawing.bounds.min.x >= -14.3, "side view only around the origin: {:?}", side.drawing.bounds);
     let both = bolt_with(PartKind::HexBoltPartial, Series::Ks, "M12", 50.0, InsertMode::Set, 20.0, FastenerView::Both, annot(true, true));
-    assert!(both.drawing.bounds.min.x < -25.0 && both.drawing.bounds.max.x > 57.0, "front and side views: {:?}", both.drawing.bounds);
+    assert!(both.drawing.bounds.min.x < -25.0 && both.drawing.bounds.max.x > 49.0, "front and side views: {:?}", both.drawing.bounds);
     for label in ["L=50", "돌출=15", "s=19"] {
         assert!(has_h_label(&both.drawing, label), "missing {label}");
     }
@@ -554,10 +556,14 @@ fn rotation_turns_the_drawing_about_the_insertion_point() {
     let rot90 =
         compute_fastener(&FastenerInput { rotation_deg: 90.0, ..fin(PartKind::HexBoltPartial, Series::Ks, "M12", 50.0, InsertMode::Single, 0.0) })
             .unwrap();
-    // (x, y) → (−y, x): the shank now runs up the +y axis.
-    assert!(has_segment(&rot90.drawing, (-6.0, 7.5), (-6.0, 56.3), 1e-6), "shank top line rotated to the left side");
-    assert!(has_segment(&rot90.drawing, (6.0, 7.5), (6.0, 56.3), 1e-6), "shank bottom line rotated to the right side");
-    assert!(rot90.drawing.bounds.max.y > 57.0 && rot90.drawing.bounds.min.y > -4.0, "{:?}", rot90.drawing.bounds);
+    // (x, y) → (−y, x): the shank now runs up the +y axis from the bearing face at the origin.
+    assert!(has_segment(&rot90.drawing, (-6.0, 0.0), (-6.0, 48.8), 1e-6), "shank top line rotated to the left side");
+    assert!(has_segment(&rot90.drawing, (6.0, 0.0), (6.0, 48.8), 1e-6), "shank bottom line rotated to the right side");
+    assert!(
+        rot90.drawing.bounds.max.y > 49.0 && rot90.drawing.bounds.min.y < -7.0 && rot90.drawing.bounds.min.y > -12.0,
+        "{:?}",
+        rot90.drawing.bounds
+    );
     assert!((rot90.drawing.bounds.max.x - base.drawing.bounds.max.y).abs() < 1e-9);
     // Rotating four times by 90° returns to the start.
     let r270 =
@@ -1085,6 +1091,267 @@ impl DashedCount for KsDrawing {
     fn dashed_count_like(&self) -> usize {
         self.thin.iter().filter(|l| l.len() == 2 && (l[1].x - l[0].x).abs() > (l[1].y - l[0].y).abs()).count()
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// v5.18: basepoints (bearing / seating face on the centreline) and the grip length T drag
+// ---------------------------------------------------------------------------------------------
+
+/// Minimum and maximum x of the outline polylines (ignores centre lines, dimensions and text).
+fn outline_x(d: &KsDrawing) -> (f64, f64) {
+    let xs = d.outline.iter().flatten().map(|p| p.x);
+    (xs.clone().fold(f64::INFINITY, f64::min), xs.fold(f64::NEG_INFINITY, f64::max))
+}
+
+/// Whether the centre lines run along the horizontal centreline (`y = 0`) on both sides of the origin.
+fn centreline_through_origin(d: &KsDrawing) -> bool {
+    let left = d.center.iter().any(|l| l.iter().any(|p| p.y.abs() < 1e-9 && p.x < 0.0));
+    let right = d.center.iter().any(|l| l.iter().any(|p| p.y.abs() < 1e-9 && p.x > 0.0));
+    left && right
+}
+
+fn special(kind: SpecialKind, size: &str, length: f64) -> SpecialResult {
+    compute_special(&SpecialInput { kind, size: size.into(), length, options: clean(), rotation_deg: 0.0 }).expect("special computes")
+}
+
+#[test]
+fn roundhead_screw_basepoint_is_the_head_bearing_face_on_the_centreline() {
+    // Every call size: the square neck starts at the bearing face x = 0 (spanning ±v/2), the domed
+    // head reaches left to its crown at x = −k, and the shank tip sits at L − k (L measured from the crown).
+    for size in special_sizes(SpecialKind::RoundHead) {
+        let r = special(SpecialKind::RoundHead, size, 40.0);
+        let p = &r.part;
+        let (k, v, l) = (p.k.unwrap(), p.s.unwrap(), r.length);
+        let dr = &r.drawing;
+        assert!(has_segment(dr, (0.0, -v / 2.0), (0.0, v / 2.0), 1e-6), "{size}: bearing face at x = 0: {:?}", outline_x(dr));
+        let (min_x, max_x) = outline_x(dr);
+        assert!((min_x + k).abs() < 1e-6, "{size}: crown at -k ({min_x} vs -{k})");
+        assert!((max_x - (l - k)).abs() < 1e-6, "{size}: shank tip at L - k ({max_x} vs {})", l - k);
+        assert!(centreline_through_origin(dr), "{size}: centre line on y = 0 through the origin");
+        assert!(dr.outline.iter().all(|l| l.iter().all(|q| q.x >= -k - 1e-6)), "{size}: nothing left of the crown");
+    }
+    // M10: k = 5.38, square neck 6.6 tall (f) → the bearing face sits at x = 0, the crown at -5.38.
+    let m10 = special(SpecialKind::RoundHead, "M10", 40.0);
+    let (k, f, v) = (m10.part.k.unwrap(), m10.part.t.unwrap(), m10.part.s.unwrap());
+    assert!(has_segment(&m10.drawing, (0.0, v / 2.0), (f, v / 2.0), 1e-6), "neck top edge from the bearing face");
+    assert_eq!(k, 5.38);
+    assert_eq!(f, 6.6);
+}
+
+#[test]
+fn flangenut_basepoint_is_the_flange_seating_face_on_the_centreline() {
+    // Every call size: the flange bottom face sits at x = 0 spanning ±dc/2, the hexagon reaches left
+    // to x = −m; nothing of the outline is right of the seating face.
+    for size in special_sizes(SpecialKind::FlangeNut) {
+        let r = special(SpecialKind::FlangeNut, size, 0.0);
+        let p = &r.part;
+        let (m, dc) = (p.m.unwrap(), p.dk.unwrap());
+        let dr = &r.drawing;
+        assert!(has_segment(dr, (0.0, -dc / 2.0), (0.0, dc / 2.0), 1e-6), "{size}: flange seating face at x = 0: {:?}", outline_x(dr));
+        let (min_x, max_x) = outline_x(dr);
+        assert!((min_x + m).abs() < 1e-6, "{size}: hexagon top at -m ({min_x} vs -{m})");
+        assert!(max_x.abs() < 1e-6, "{size}: nothing right of the seating face ({max_x})");
+        assert!(centreline_through_origin(dr), "{size}: centre line on y = 0 through the origin");
+    }
+    // M10: m = 10, flange thickness c = 1.5, dc = 21.8 → flange spans -1.5..0, hexagon -10..-1.5.
+    let m10 = special(SpecialKind::FlangeNut, "M10", 0.0);
+    let c = m10.part.t.unwrap();
+    assert_eq!((m10.part.m.unwrap(), c, m10.part.dk.unwrap()), (10.0, 1.5, 21.8));
+    assert!(has_segment(&m10.drawing, (-c, -21.8 / 2.0), (-c, 21.8 / 2.0), 1e-6), "flange top edge at -c");
+}
+
+#[test]
+fn hex_bolt_set_single_and_socket_screw_basepoints_are_the_head_bearing_face() {
+    // Single hex bolt and set assembly M12 (k = 7.5): head spans −k..0, the shank starts at x = 0
+    // on the centreline and the bolt ends at x = L.
+    for (mode, plate_t, length) in [(InsertMode::Single, 0.0, 50.0), (InsertMode::Set, 20.0, 40.0)] {
+        let r = bolt(PartKind::HexBoltPartial, Series::Ks, "M12", length, mode, plate_t);
+        let k = r.part.k.unwrap();
+        let s = r.part.s.unwrap();
+        let d = &r.drawing;
+        assert!(has_segment(d, (0.0, -s / 2.0), (0.0, s / 2.0), 1e-6), "{mode:?}: head face at the bearing plane x = 0");
+        let (min_x, max_x) = outline_x(d);
+        assert!((min_x + k).abs() < 1e-6, "{mode:?}: head top at -k ({min_x} vs -{k})");
+        assert!((max_x - length).abs() < 1e-6, "{mode:?}: bolt end at L ({max_x} vs {length})");
+        assert!(centreline_through_origin(d), "{mode:?}: centre line on y = 0 through the origin");
+    }
+    // Set: the visible shank starts right at the basepoint (no plate drawn, T = 20 gap) and the head
+    // face spans ±s/2 at x = 0.
+    let set = bolt(PartKind::HexBoltPartial, Series::Ks, "M12", 40.0, InsertMode::Set, 20.0);
+    assert!(has_segment(&set.drawing, (0.0, 6.0), (20.0, 6.0), 1e-6), "shank from the bearing face across T");
+    assert!(has_segment(&set.drawing, (20.0, -12.0), (22.5, -12.0), 1e-6), "plain washer at T = 20");
+    // Every hex bolt / socket screw size (KS and ISO): outline min = −k, max = L on the front view.
+    for series in [Series::Ks, Series::Iso] {
+        for kind in [PartKind::HexBoltPartial, PartKind::HexBoltFull, PartKind::SocketScrew] {
+            for size in sizes_of(kind, series) {
+                let r = bolt(kind, series, size, 50.0, InsertMode::Single, 0.0);
+                let k = r.part.k.unwrap();
+                let (min_x, max_x) = outline_x(&r.drawing);
+                assert!((min_x + k).abs() < 1e-6 && (max_x - 50.0).abs() < 1e-6, "{kind:?} {series:?} {size}: {min_x}..{max_x}");
+            }
+        }
+    }
+    // The end view looks along the axis and stays centred on the origin.
+    let side = bolt_with(PartKind::HexBoltPartial, Series::Ks, "M12", 50.0, InsertMode::Single, 0.0, FastenerView::Side, clean());
+    assert!(side.drawing.bounds.min.x >= -13.0 && side.drawing.bounds.max.x <= 13.0, "side view at the origin: {:?}", side.drawing.bounds);
+}
+
+#[test]
+fn grip_length_helpers_round_clamp_and_give_the_recommended_five_mm_length() {
+    // M12 KS set: plain 2.5 + spring 2.5 + nut 10 + 2P (3.5) = 18.5 over T.
+    assert_eq!(min_set_length(PartKind::HexBoltPartial, Series::Ks, "M12", 20.0), Some(38.5));
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M12", 20.0), Some(40.0));
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M12", 21.5), Some(40.0), "40.0 exactly stays 40");
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M12", 22.0), Some(45.0), "40.5 rounds up to the next 5 mm step");
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M12", 30.0), Some(50.0));
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M42", 20.0), None, "M42 has no set");
+    assert_eq!(set_length_for_grip(PartKind::HexNut, Series::Ks, "M12", 20.0), None);
+    assert_eq!(set_length_for_grip(PartKind::HexBoltPartial, Series::Ks, "M12", 0.0), None);
+
+    let o = Vec2::new(5.0, 5.0);
+    let at = |len: f64, deg: f64| o + Vec2::from_angle(deg.to_radians()) * len;
+    assert!((drag_grip_mm(o, at(20.0, 180.0), false) - 20.0).abs() < 1e-9);
+    assert!((drag_grip_mm(o, at(20.4, 30.0), false) - 20.5).abs() < 1e-9, "0.5 mm steps");
+    assert!((drag_grip_mm(o, at(20.4, 30.0), true) - 20.0).abs() < 1e-9, "Shift snaps T to 1 mm");
+    assert!((drag_grip_mm(o, at(20.6, 30.0), true) - 21.0).abs() < 1e-9);
+    assert_eq!(drag_grip_mm(o, o, false), MIN_GRIP_MM, "zero distance clamps to the minimum");
+    assert_eq!(drag_grip_mm(o, at(0.2, 45.0), false), MIN_GRIP_MM);
+    assert_eq!(drag_grip_mm(o, at(5000.0, 0.0), false), MAX_GRIP_MM);
+    assert_eq!(format_grip_label(20.0, 40.0, 180.0), "T=20 · L=40 · 180°");
+    assert_eq!(format_grip_label(20.5, 45.0, 22.5), "T=20.5 · L=45 · 22.5°");
+}
+
+#[test]
+fn set_grip_drag_sets_t_the_bolt_length_geometry_and_all_eight_attributes() {
+    use cadcraft_doc::EntityKind;
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    // Palette set assembly: M12×40 at T = 20 (recommended), rotation 0, drag on.
+    let params = json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 40, "T": 20, "mode": "set", "rotation": 0, "rotate_drag": true });
+    s.start_ksparts_placement(&params).unwrap();
+    let anchor = Vec2::new(100.0, 50.0);
+    s.input(Input::Point(anchor)).unwrap();
+    assert_eq!(insert_count(&s), 0, "the first click only fixes the basepoint (bolt head bearing face)");
+    assert!(s.running.is_some());
+    // Drag 30.2 mm to 180° (left): T rounds to 30.0 and L = ceil_5(30 + 2.5 + 2.5 + 10 + 3.5) = 50.
+    let cursor = anchor + Vec2::from_angle(std::f64::consts::PI) * 30.2;
+    let m = &s.running.as_ref().unwrap().machine;
+    let pv = m.preview(&s, cursor);
+    let texts: Vec<&str> = pv.iter().filter_map(|k| if let EntityKind::Text(t) = k { Some(t.value.as_str()) } else { None }).collect();
+    assert!(texts.contains(&"T=30 · L=50 · 180°"), "drag readout: {texts:?}");
+    assert_eq!(m.live_value(&s, cursor).as_deref(), Some("T=30 · L=50 · 180°"), "the value box shows T, L and the angle");
+    let pv_polys = polys(&pv, anchor);
+    // Shift: the angle snaps to 15° steps and T to 1 mm (30.4 mm at 179° → T=30, 180°).
+    s.shift_down = true;
+    let off = anchor + Vec2::from_angle(179f64.to_radians()) * 30.4;
+    let pv_snap = s.running.as_ref().unwrap().machine.preview(&s, off);
+    assert!(pv_snap.iter().any(|k| matches!(k, EntityKind::Text(t) if t.value == "T=30 · L=50 · 180°")), "Shift snapped to T=30, 180°");
+    assert!(same_polys(&pv_polys, &polys(&pv_snap, anchor)), "Shift keeps the snapped set assembly");
+    s.shift_down = false;
+    // Second click places exactly the previewed geometry at the anchor (180° set, bolt end 50 mm to the left).
+    s.input(Input::Point(cursor)).unwrap();
+    assert_eq!(insert_count(&s), 1);
+    assert!(same_polys(&pv_polys, &inserted_block_polys(&s, 0)), "the placed block is the dragged T=30 / L=50 assembly");
+    let doc = s.doc().unwrap();
+    let ins = doc
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let attr = |tag: &str| ins.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+    assert!((ins.insert.x - anchor.x).abs() < 1e-9 && (ins.insert.y - anchor.y).abs() < 1e-9, "inserted at the basepoint");
+    let dragged = compute_fastener(&FastenerInput {
+        kind: PartKind::HexBoltPartial,
+        series: Series::Ks,
+        size: "M12".into(),
+        length: 50.0,
+        mode: InsertMode::Set,
+        plate_t: 30.0,
+        view: FastenerView::Front,
+        options: clean(),
+        rotation_deg: 0.0,
+    })
+    .unwrap();
+    assert_eq!(attr("SPEC"), "M12×50");
+    assert_eq!(attr("LENGTH"), "50");
+    assert_eq!(attr("UNIT_MASS"), fmt_mass_attr(dragged.mass_kg));
+    assert_eq!(attr("MASS"), fmt_mass_attr(dragged.mass_kg));
+    assert_eq!(attr("PART_NAME"), "육각볼트 (부분나사) 세트 조립");
+    // The BOM follows the dragged T and L.
+    let table = scan_bom(s.doc().unwrap());
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!((table.rows[0].spec.as_str(), table.rows[0].length.as_str()), ("M12×50", "50"));
+    // The palette's fixed L = 40 gives a different mass: the drag really changed the attributes.
+    let fixed = compute_fastener(&FastenerInput {
+        kind: PartKind::HexBoltPartial,
+        series: Series::Ks,
+        size: "M12".into(),
+        length: 40.0,
+        mode: InsertMode::Set,
+        plate_t: 20.0,
+        view: FastenerView::Front,
+        options: clean(),
+        rotation_deg: 0.0,
+    })
+    .unwrap();
+    assert_ne!(attr("MASS"), fmt_mass_attr(fixed.mass_kg));
+    assert!(s.running.is_some(), "continuous placement goes back to the basepoint");
+    // Enter places the palette's fixed T=20 / L=40 set at its fixed angle (0°), attributes included.
+    s.input(Input::Point(Vec2::new(300.0, 50.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert_eq!(insert_count(&s), 2);
+    let doc = s.doc().unwrap();
+    let ins2 = doc
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.clone()),
+            _ => None,
+        })
+        .nth(1)
+        .unwrap();
+    let attr2 = |tag: &str| ins2.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+    assert_eq!(attr2("SPEC"), "M12×40");
+    assert_eq!(attr2("LENGTH"), "40");
+    assert_eq!(attr2("MASS"), fmt_mass_attr(fixed.mass_kg));
+    // Esc cancels without inserting.
+    s.input(Input::Point(Vec2::new(400.0, 50.0))).unwrap();
+    s.input(Input::Cancel).unwrap();
+    assert_eq!(insert_count(&s), 2, "Esc inserted nothing");
+    assert!(s.running.is_none(), "Esc ends the placement");
+}
+
+#[test]
+fn single_part_drag_stays_angle_only_without_a_grip_length() {
+    use cadcraft_doc::EntityKind;
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    // A single (non-set) hex bolt with drag on: the distance dragged is not a grip length.
+    let params = json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 50, "mode": "single", "rotation": 0, "rotate_drag": true });
+    s.start_ksparts_placement(&params).unwrap();
+    let anchor = Vec2::new(10.0, 10.0);
+    s.input(Input::Point(anchor)).unwrap();
+    let m = &s.running.as_ref().unwrap().machine;
+    let cursor = anchor + Vec2::new(30.0, 0.0);
+    let pv = m.preview(&s, cursor);
+    assert!(pv.iter().any(|k| matches!(k, EntityKind::Text(t) if t.value == "0°")), "angle-only readout");
+    assert_eq!(m.live_value(&s, cursor).as_deref(), Some("0°"));
+    s.input(Input::Point(cursor)).unwrap();
+    assert_eq!(insert_count(&s), 1);
+    let doc = s.doc().unwrap();
+    let ins = doc
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let attr = |tag: &str| ins.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+    assert_eq!((attr("SPEC"), attr("LENGTH")), ("M12×50", "50"), "single bolt keeps the palette length L = 50");
 }
 
 /// Writes the actual engine geometry of the clean default blocks to
