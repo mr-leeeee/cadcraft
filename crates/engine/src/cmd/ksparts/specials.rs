@@ -400,7 +400,7 @@ pub fn special_mass(part: &Special, length: f64) -> f64 {
         SpecialKind::FlangeNut => {
             let s = part.s.unwrap_or(1.6 * d);
             let e = part.e.unwrap_or(2.0 * d);
-            let dc = part.dk.unwrap_or(2.2 * d);
+            let dc = part.dc.unwrap_or(2.2 * d);
             let m = part.m.unwrap_or(d);
             let c = part.t.unwrap_or(0.15 * d);
             let hex = hex_prism(s, (m - c).max(0.0));
@@ -595,7 +595,7 @@ fn special_subtitle(part: &Special) -> String {
             fmt(part.p),
             opt(part.s),
             opt(part.e),
-            opt(part.dk),
+            opt(part.dc),
             opt(part.dw),
             opt(part.m),
             opt(part.t)

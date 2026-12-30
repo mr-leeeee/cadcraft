@@ -1145,7 +1145,7 @@ fn flangenut_basepoint_is_the_flange_seating_face_on_the_centreline() {
     for size in special_sizes(SpecialKind::FlangeNut) {
         let r = special(SpecialKind::FlangeNut, size, 0.0);
         let p = &r.part;
-        let (m, dc) = (p.m.unwrap(), p.dk.unwrap());
+        let (m, dc) = (p.m.unwrap(), p.dc.unwrap());
         let dr = &r.drawing;
         assert!(has_segment(dr, (0.0, -dc / 2.0), (0.0, dc / 2.0), 1e-6), "{size}: flange seating face at x = 0: {:?}", outline_x(dr));
         let (min_x, max_x) = outline_x(dr);
@@ -1156,7 +1156,7 @@ fn flangenut_basepoint_is_the_flange_seating_face_on_the_centreline() {
     // M10: m = 10, flange thickness c = 1.5, dc = 21.8 → flange spans -1.5..0, hexagon -10..-1.5.
     let m10 = special(SpecialKind::FlangeNut, "M10", 0.0);
     let c = m10.part.t.unwrap();
-    assert_eq!((m10.part.m.unwrap(), c, m10.part.dk.unwrap()), (10.0, 1.5, 21.8));
+    assert_eq!((m10.part.m.unwrap(), c, m10.part.dc.unwrap()), (10.0, 1.5, 21.8));
     assert!(has_segment(&m10.drawing, (-c, -21.8 / 2.0), (-c, 21.8 / 2.0), 1e-6), "flange top edge at -c");
 }
 

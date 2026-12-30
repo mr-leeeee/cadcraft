@@ -203,7 +203,7 @@ fn flangenut(g: &mut Draw, part: &Special, th: f64) {
     let d = part.d;
     let s = part.s.unwrap_or(1.6 * d);
     let e = part.e.unwrap_or(s * 1.16);
-    let dc = part.dk.unwrap_or(2.2 * d);
+    let dc = part.dc.unwrap_or(2.2 * d);
     let m = part.m.unwrap_or(d);
     let c = part.t.unwrap_or(0.15 * d);
     let hex_h = (m - c).max(0.0);
