@@ -1,0 +1,31 @@
+# feat/multiplot-v2 전용 KS 테스트: 포크 브랜치 push·수동 실행에서만 돈다.
+name: KS tests (feat/multiplot-v2)
+on:
+  push: {branches: [feat/multiplot-v2]}
+  workflow_dispatch:
+permissions: {contents: read}
+concurrency:
+  group: ks-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ks-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: {CARGO_PROFILE_DEV_DEBUG: line-tables-only}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with: {persist-credentials: false}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers libgl1-mesa-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with: {components: rustfmt}
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: ".", cache-on-failure: true}
+      - name: KS checks (fmt + 6 suites, all run)
+        run: |
+          rc=0
+          cargo fmt --all -- --check || rc=1
+          for s in cmd::ksparts:: cmd::spring::; do echo "== $s"; cargo test --locked --no-fail-fast -p cadcraft-engine --lib -- "$s" || rc=1; done
+          for s in managers::ks_parts managers::ks_calc managers::spring i18n::; do echo "== $s"; cargo test --locked --no-fail-fast -p cadcraft-ui-egui --lib -- "$s" || rc=1; done
+          exit $rc
