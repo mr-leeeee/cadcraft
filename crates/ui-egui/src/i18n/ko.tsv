@@ -2103,3 +2103,6 @@ menu	Util	유틸
 	E values (steel 206, SUS 193, phosphor bronze 110 GPa) and allowable stresses (0.45·σb in shear, 0.50·σb in bending) are reference values — check the spring maker's catalog.	E 값(강선 206, 스텐 193, 인청동 110 GPa)과 허용응력(전단 0.45·σb, 굽힘 0.50·σb)은 참고값이니 스프링 제조사 카탈로그를 확인하세요.
 	Tension spring hooks bend and twist on top of the body stress, so check them separately. A compression spring with L0/D over 4 needs a rod or bore guide.	인장 스프링의 후크는 본체 응력 위에 굽힘·비틀림이 더해지니 따로 검토하세요. L0/D가 4를 넘는 압축 스프링은 봉이나 보어 가이드가 필요합니다.
 	If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.	주의·NG면 선경을 굵게 하거나 코일을 작게 하거나 더 강한 재질을 고르세요. 상세 도면 버튼을 누르면 1:1 SPRING 실형 도면을 엽니다.
+	Recommended spec (fix NG)	💡 추천 사양 (NG 고치기)
+	No recommendation found for these inputs	이 입력값에서는 바로 통과하는 추천을 찾지 못했습니다 — 입력값을 확인하세요
+	Fill this recommended value into the input box	이 추천값을 위 입력칸에 채웁니다

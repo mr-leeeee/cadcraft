@@ -33,7 +33,9 @@ use cadcraft_geom::Vec2;
 use serde_json::{Map, Value, json};
 
 use super::super::sheetmetal::Bounds2;
-use super::{KsCheck, KsDrawing, KsText, PartKind, Series, Verdict, bearings, default_key_length, find_bearing, find_fastener, find_key, keyways};
+use super::{
+    KEY_LENGTHS, KsCheck, KsDrawing, KsText, PartKind, Series, Verdict, bearings, default_key_length, find_bearing, find_fastener, find_key, keyways,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Presets / data
@@ -2729,6 +2731,818 @@ pub fn bearing_sizes() -> Vec<&'static str> {
     v
 }
 
+// ---------------------------------------------------------------------------------------------
+// NG recommendations — verified fixes
+// ---------------------------------------------------------------------------------------------
+
+/// One verified fix for an NG result: the input changes to apply (JSON keys of this tab's `kscalc`
+/// parameters) and the recomputed numbers that show why the change passes.
+///
+/// Every recommendation with changes was recomputed with [`compute_calc`] and has
+/// `verdict == Verdict::Ok` — nothing is recommended from an estimate alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalcRecommendation {
+    /// Short Korean heading that names the change, e.g. `강도등급 10.9로 올리기`.
+    pub title: String,
+    /// `(parameter key, new value)` pairs for the `kscalc` params of this tab (`"grade"` → `"10.9"`).
+    /// Empty for a text-only hint that no single input change can apply.
+    pub changes: Vec<(String, Value)>,
+    /// Plain-language reason with the recomputed values, e.g. `안전율 n = 1.45 (1.2 이상이면 OK)`.
+    pub detail: String,
+    /// The recomputed result after the change (always `Verdict::Ok`); `None` for a text-only hint.
+    pub result: Option<CalcResult>,
+}
+
+/// A numeric entry of a result's `values` map.
+fn value_of(res: &CalcResult, key: &str) -> Option<f64> {
+    res.values.get(key).and_then(Value::as_f64)
+}
+
+/// Text value of a JSON change, when it is a string.
+fn text_value(value: &Value) -> Option<&str> {
+    value.as_str()
+}
+
+/// Positive finite number of a JSON change.
+fn positive_value(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// Apply one parameter change onto `inp` with the same JSON keys the `kscalc` params use.
+/// Returns `false` when the key does not belong to this tab or the value has the wrong type.
+fn apply_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match inp.tab {
+        CalcTab::Bolt => apply_bolt_change(inp, key, value),
+        CalcTab::Shaft => apply_shaft_change(inp, key, value),
+        CalcTab::Key => apply_key_change(inp, key, value),
+        CalcTab::Bearing => apply_bearing_change(inp, key, value),
+        CalcTab::Gear => apply_gear_change(inp, key, value),
+        CalcTab::Vbelt => apply_vbelt_change(inp, key, value),
+        CalcTab::Spring => apply_spring_change(inp, key, value),
+    }
+}
+
+/// Bolt: `size` (call size) and `grade` (property class).
+fn apply_bolt_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match (key, text_value(value)) {
+        ("size", Some(v)) => {
+            inp.size = v.to_string();
+            true
+        }
+        ("grade", Some(v)) => {
+            inp.grade = v.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Shaft: `d` (chosen diameter), `material` (also sets its τa) and `tauA`.
+fn apply_shaft_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "material" => match text_value(value).and_then(shaft_material) {
+            Some(m) => {
+                inp.material = m.key.to_string();
+                inp.tau_a = Some(m.tau_a);
+                true
+            }
+            None => false,
+        },
+        "d" => match positive_value(value) {
+            Some(v) => {
+                inp.diameter = Some(v);
+                true
+            }
+            None => false,
+        },
+        "tauA" => match positive_value(value) {
+            Some(v) => {
+                inp.tau_a = Some(v);
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Key: `size`, `d` (shaft diameter), `L` (key length), `tauA` and `sigmaA`.
+fn apply_key_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "size" => match text_value(value) {
+            Some(v) => {
+                inp.key_size = Some(v.to_string());
+                true
+            }
+            None => false,
+        },
+        "d" => match positive_value(value) {
+            Some(v) => {
+                inp.shaft_d = v;
+                true
+            }
+            None => false,
+        },
+        "L" => match positive_value(value) {
+            Some(v) => {
+                inp.key_length = Some(v);
+                true
+            }
+            None => false,
+        },
+        "tauA" => match positive_value(value) {
+            Some(v) => {
+                inp.key_tau_a = v;
+                true
+            }
+            None => false,
+        },
+        "sigmaA" => match positive_value(value) {
+            Some(v) => {
+                inp.key_sigma_a = v;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Bearing: `bearing` (designation), `C` and `C0` (catalog ratings).
+fn apply_bearing_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "bearing" => match text_value(value) {
+            Some(v) => {
+                inp.bearing = v.to_string();
+                true
+            }
+            None => false,
+        },
+        "C" => match positive_value(value) {
+            Some(v) => {
+                inp.c_dyn = Some(v);
+                true
+            }
+            None => false,
+        },
+        "C0" => match positive_value(value) {
+            Some(v) => {
+                inp.c_static = Some(v);
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Gear: `m` (module), `b` (face width), `material` (also sets its σa) and `sigmaA`.
+fn apply_gear_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "m" => match positive_value(value) {
+            Some(v) => {
+                inp.module = v;
+                true
+            }
+            None => false,
+        },
+        "b" => match positive_value(value) {
+            Some(v) => {
+                inp.face_width = Some(v);
+                true
+            }
+            None => false,
+        },
+        "material" => match text_value(value).and_then(gear_material) {
+            Some((key, _, sigma_a)) => {
+                inp.material = key.to_string();
+                inp.gear_sigma_a = sigma_a;
+                true
+            }
+            None => false,
+        },
+        "sigmaA" => match positive_value(value) {
+            Some(v) => {
+                inp.gear_sigma_a = v;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// V-belt: `section`, `D1`, `D2`, `N1`, `C` (center distance) and `L` (belt length).
+fn apply_vbelt_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "section" => match text_value(value).and_then(vbelt_section) {
+            Some(sec) => {
+                inp.section = sec.key.to_string();
+                true
+            }
+            None => false,
+        },
+        "D1" => match positive_value(value) {
+            Some(v) => {
+                inp.d1 = v;
+                true
+            }
+            None => false,
+        },
+        "D2" => match positive_value(value) {
+            Some(v) => {
+                inp.d2 = v;
+                true
+            }
+            None => false,
+        },
+        "N1" => match positive_value(value) {
+            Some(v) => {
+                inp.speed1 = v;
+                true
+            }
+            None => false,
+        },
+        "C" => match positive_value(value) {
+            Some(v) => {
+                inp.center = Some(v);
+                true
+            }
+            None => false,
+        },
+        "L" => match positive_value(value) {
+            Some(v) => {
+                inp.center = None;
+                inp.belt_length = Some(v);
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Spring: `material` (a torsion spring also takes its E), `E`, `d`, `D` and `Na`.
+fn apply_spring_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "material" => match text_value(value).and_then(crate::cmd::spring::Material::from_key) {
+            Some(m) => {
+                inp.spring_material = m.key().to_string();
+                if inp.spring_kind == SpringKind::Torsion {
+                    inp.spring_e = Some(spring_torsion_e_gpa(m));
+                }
+                true
+            }
+            None => false,
+        },
+        "E" => match positive_value(value) {
+            Some(v) => {
+                inp.spring_e = Some(v);
+                true
+            }
+            None => false,
+        },
+        "d" => match positive_value(value) {
+            Some(v) => {
+                inp.spring_d = v;
+                true
+            }
+            None => false,
+        },
+        "D" => match positive_value(value) {
+            Some(v) => {
+                inp.spring_d_mean = v;
+                true
+            }
+            None => false,
+        },
+        "Na" => match positive_value(value) {
+            Some(v) => {
+                inp.spring_na = v;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
+/// Recompute `inp` with `changes` applied. The recommendation is kept only when the recomputed
+/// verdict is really `Verdict::Ok`, and `detail` describes the passing numbers.
+fn verified(inp: &CalcInput, title: String, changes: &[(&str, Value)], detail: fn(&CalcResult) -> String) -> Option<CalcRecommendation> {
+    let mut candidate = inp.clone();
+    for (key, value) in changes {
+        if !apply_change(&mut candidate, key, value) {
+            return None;
+        }
+    }
+    if candidate == *inp {
+        return None;
+    }
+    let result = compute_calc(&candidate).ok()?;
+    if result.verdict != Verdict::Ok {
+        return None;
+    }
+    let detail = detail(&result);
+    Some(CalcRecommendation {
+        title,
+        changes: changes.iter().map(|(key, value)| ((*key).to_string(), value.clone())).collect(),
+        detail,
+        result: Some(result),
+    })
+}
+
+/// Recommend up to two verified fixes when the active tab of `inp` comes out `NG`.
+///
+/// Only changes whose recomputed result is `Verdict::Ok` are returned; an `OK` or `주의(Warn)`
+/// result returns an empty list.
+pub fn recommend_calc(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let Ok(result) = compute_calc(inp) else { return Vec::new() };
+    if result.verdict != Verdict::Ng {
+        return Vec::new();
+    }
+    let mut out = match inp.tab {
+        CalcTab::Bolt => recommend_bolt(inp),
+        CalcTab::Shaft => recommend_shaft(inp),
+        CalcTab::Key => recommend_key(inp),
+        CalcTab::Bearing => recommend_bearing(inp),
+        CalcTab::Gear => recommend_gear(inp),
+        CalcTab::Vbelt => recommend_vbelt(inp),
+        CalcTab::Spring => recommend_spring(inp),
+    };
+    out.truncate(2);
+    out
+}
+
+/// Convenience: parse `kscalc` JSON params and recommend fixes for an NG result.
+pub fn recommend_calc_json(p: &Value) -> Result<Vec<CalcRecommendation>, String> {
+    Ok(recommend_calc(&parse_calc_params(p)?))
+}
+
+/// `M12` style call size from a user size (`12` → `M12`).
+fn bolt_call_size(size: &str) -> String {
+    let t = size.trim().to_ascii_uppercase();
+    if t.starts_with('M') { t } else { format!("M{t}") }
+}
+
+/// Property classes offered as upgrades from `current`, weakest first (`4.8 → 8.8 → 10.9 → 12.9`;
+/// stainless `A2-70 → A4-80`, then high-strength `10.9`, `12.9`).
+fn bolt_ladder(current: &str) -> Vec<&'static str> {
+    let t = grade_token(current);
+    if t == grade_token("A2-70") {
+        return vec!["A2-70", "A4-80", "10.9", "12.9"];
+    }
+    if t == grade_token("A4-80") {
+        return vec!["A4-80", "10.9", "12.9"];
+    }
+    const CARBON: [&str; 4] = ["4.8", "8.8", "10.9", "12.9"];
+    CARBON.iter().position(|g| grade_token(g) == t).map_or_else(Vec::new, |i| CARBON[i..].to_vec())
+}
+
+fn bolt_detail(r: &CalcResult) -> String {
+    let n = value_of(r, "safetyFactor").unwrap_or(f64::NAN);
+    let ratio = value_of(r, "yieldRatio").unwrap_or(f64::NAN);
+    format!("안전율 n = {} (1.2 이상이면 OK) · 체결력이 항복하중의 {}% (75% 이하면 좋음)", num(n, 2), num(ratio * 100.0, 0))
+}
+
+fn recommend_bolt(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let size = bolt_call_size(&inp.size);
+    let ladder = bolt_ladder(&inp.grade);
+    // A) keep the call size and raise the property class to the lowest class that passes.
+    for grade in ladder.iter().skip(1) {
+        if let Some(rec) = verified(inp, format!("{size} 유지 · 강도등급 {grade}로 올리기"), &[("grade", json!(grade))], bolt_detail) {
+            out.push(rec);
+            break;
+        }
+    }
+    // B) raise the call size; at each size take the lowest class at or above the current one.
+    let sizes = bolt_sizes();
+    let Some(pos) = sizes.iter().position(|s| s.eq_ignore_ascii_case(&size)) else { return out };
+    'sizes: for next in sizes.iter().skip(pos + 1) {
+        for grade in &ladder {
+            let changes = [("size", json!(next)), ("grade", json!(grade))];
+            let title = if ladder.first() == Some(grade) {
+                format!("호칭 {next}로 올리기")
+            } else {
+                format!("호칭 {next} · 등급 {grade}로 올리기")
+            };
+            if let Some(rec) = verified(inp, title, &changes, bolt_detail) {
+                out.push(rec);
+                break 'sizes;
+            }
+        }
+    }
+    out
+}
+
+fn shaft_detail(r: &CalcResult) -> String {
+    let tau = value_of(r, "tauActualMPa").unwrap_or(f64::NAN);
+    let n = value_of(r, "safetyFactor").unwrap_or(f64::NAN);
+    let tau_a = value_of(r, "tauAllowMPa").unwrap_or(f64::NAN);
+    format!("비틀림 응력 τ = {} MPa ≤ 허용 τa = {} MPa · 안전율 n = {} (1.2 이상이면 OK)", num(tau, 1), num(tau_a, 1), num(n, 2))
+}
+
+fn recommend_shaft(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let Some(d) = inp.diameter.filter(|d| d.is_finite() && *d > 0.0) else { return Vec::new() };
+    let mut out = Vec::new();
+    // A) a stronger shaft steel at the same diameter.
+    if let Some(tau_now) = inp.tau_a.or_else(|| shaft_material(&inp.material).map(|m| m.tau_a)) {
+        let mut mats: Vec<&ShaftMaterial> = SHAFT_MATERIALS.iter().filter(|m| m.tau_a > tau_now + 1e-9).collect();
+        mats.sort_by(|a, b| a.tau_a.total_cmp(&b.tau_a));
+        for m in mats {
+            // The UI sends τa explicitly, so the recommendation carries the new material's τa too.
+            let changes = [("material", json!(m.key)), ("tauA", json!(m.tau_a))];
+            if let Some(rec) = verified(inp, format!("재질 {}로 바꾸기", m.label), &changes, shaft_detail) {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    // B) a thicker shaft in the same steel: the smallest whole millimetre that passes.
+    let start = d.floor() as i64 + 1;
+    let end = ((d * 4.0).ceil() as i64).clamp(start, 5000);
+    for di in start..=end {
+        if let Some(rec) = verified(inp, format!("축 지름 d = {di} mm로 올리기"), &[("d", json!(di as f64))], shaft_detail) {
+            out.push(rec);
+            break;
+        }
+    }
+    out
+}
+
+fn key_detail(r: &CalcResult) -> String {
+    let ns = value_of(r, "safetyShear").unwrap_or(f64::NAN);
+    let nb = value_of(r, "safetyBearing").unwrap_or(f64::NAN);
+    let lmin = value_of(r, "lMinMm").unwrap_or(f64::NAN);
+    format!("전단 안전율 {} · 지압 안전율 {} (둘 다 1.2 이상이면 OK) · 필요 최소 길이 L_min = {} mm", num(ns, 2), num(nb, 2), num(lmin, 1))
+}
+
+fn recommend_key(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let Ok(row) = find_key_row(inp) else { return out };
+    let l_now = match inp.key_length {
+        Some(l) if l > 0.0 => l,
+        _ => default_key_length(row),
+    };
+    // A) a longer standard key inside the recommended length range.
+    for l in KEY_LENGTHS {
+        if l > l_now + 1e-9
+            && l >= row.l_min - 1e-9
+            && l <= row.l_max + 1e-9
+            && let Some(rec) = verified(inp, format!("키 길이 L = {} mm로 늘리기", num(l, 0)), &[("L", json!(l))], key_detail)
+        {
+            out.push(rec);
+            break;
+        }
+    }
+    // B) a stronger key steel (both allowables at least the current ones).
+    if out.len() < 2 {
+        let mut mats: Vec<&KeyMaterial> = KEY_MATERIALS
+            .iter()
+            .filter(|m| {
+                m.tau_a >= inp.key_tau_a - 1e-9
+                    && m.sigma_a >= inp.key_sigma_a - 1e-9
+                    && (m.tau_a > inp.key_tau_a + 1e-9 || m.sigma_a > inp.key_sigma_a + 1e-9)
+            })
+            .collect();
+        mats.sort_by(|a, b| a.tau_a.total_cmp(&b.tau_a).then(a.sigma_a.total_cmp(&b.sigma_a)));
+        for m in mats {
+            let changes = [("tauA", json!(m.tau_a)), ("sigmaA", json!(m.sigma_a))];
+            if let Some(rec) = verified(inp, format!("키 재질 {}로 바꾸기", m.label), &changes, key_detail) {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        // No standard length or listed steel passes: point at the next shaft / key section instead.
+        out.push(CalcRecommendation {
+            title: "축 지름을 키워 더 큰 키 규격으로 바꾸기".to_string(),
+            changes: Vec::new(),
+            detail: format!(
+                "지금 {}×{} 키로 표준 길이 {}~{} mm와 목록 재질 안에서는 기준을 넘습니다 — 축 지름 d를 키우면 더 큰 키 단면(b×h)을 쓸 수 있습니다",
+                row.b,
+                row.h,
+                num(row.l_min, 0),
+                num(row.l_max, 0)
+            ),
+            result: None,
+        });
+    }
+    out
+}
+
+fn bearing_detail(r: &CalcResult) -> String {
+    let l10h = value_of(r, "L10h").unwrap_or(f64::NAN);
+    let ratio = value_of(r, "lifeRatio").unwrap_or(f64::NAN);
+    let c = value_of(r, "C").unwrap_or(f64::NAN);
+    format!("수명 L10h = {} h · 목표의 {}배 (목표 이상이면 OK) · 정격하중 C = {} kN", num(l10h, 0), num(ratio, 2), num(c, 2))
+}
+
+fn recommend_bearing(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let Ok(base) = compute_calc(inp) else { return out };
+    let c_now = value_of(&base, "C").unwrap_or(f64::NAN);
+    // The smallest catalog rating C above the one in use; a bigger C gives a longer L10h.
+    let mut rows: Vec<&BearingRating> = bearing_ratings().iter().filter(|r| r.c > c_now + 1e-9).collect();
+    rows.sort_by(|a, b| a.c.total_cmp(&b.c).then_with(|| a.size.cmp(&b.size)));
+    for r in rows {
+        let changes = [("bearing", json!(r.size)), ("C", json!(r.c)), ("C0", json!(r.c0))];
+        let title = format!("베어링 {}로 올리기 (C {} → {} kN)", r.size, num(c_now, 2), num(r.c, 2));
+        if let Some(rec) = verified(inp, title, &changes, bearing_detail) {
+            out.push(rec);
+            break;
+        }
+    }
+    out
+}
+
+fn gear_detail(r: &CalcResult) -> String {
+    let sigma = value_of(r, "bendingMPa").unwrap_or(f64::NAN);
+    let allow = value_of(r, "allowBendingMPa").unwrap_or(f64::NAN);
+    let n = value_of(r, "safetyFactor").unwrap_or(f64::NAN);
+    format!("굽힘응력 σ = {} MPa ≤ 허용 σa = {} MPa · 안전율 n = {} (1.2 이상이면 OK)", num(sigma, 1), num(allow, 0), num(n, 2))
+}
+
+fn recommend_gear(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let Ok(base) = compute_calc(inp) else { return out };
+    // A) a wider face at the same module and steel: the smallest half-millimetre that passes.
+    if let Some(b) = inp.face_width.filter(|b| b.is_finite() && *b > 0.0)
+        && let (Some(sigma), Some(allow)) = (value_of(&base, "bendingMPa"), value_of(&base, "allowBendingMPa"))
+        && sigma.is_finite()
+        && allow > 0.0
+    {
+        // σ ∝ 1/b, and OK needs n = σa/σ ≥ 1.2.
+        let need = b * sigma * 1.2 / allow;
+        let mut b_try = ((need * 2.0).ceil() / 2.0).max((b * 2.0).ceil() / 2.0 + 0.5);
+        for _ in 0..400 {
+            if let Some(rec) = verified(inp, format!("치폭 b = {} mm로 넓히기", num(b_try, 1)), &[("b", json!(b_try))], gear_detail) {
+                out.push(rec);
+                break;
+            }
+            b_try += 0.5;
+        }
+    }
+    // B) a stronger gear steel at the same dimensions.
+    if out.len() < 2 {
+        let mut mats: Vec<(&str, &str, f64)> = GEAR_MATERIALS.iter().copied().filter(|(_, _, sa)| *sa > inp.gear_sigma_a + 1e-9).collect();
+        mats.sort_by(|a, b| a.2.total_cmp(&b.2));
+        for (key, label, sigma_a) in mats {
+            // The UI sends σa explicitly, so the recommendation carries the new material's σa too.
+            let changes = [("material", json!(key)), ("sigmaA", json!(sigma_a))];
+            if let Some(rec) = verified(inp, format!("재질 {}로 바꾸기", label), &changes, gear_detail) {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    // C) the next standard module from the KS B ISO 54 series.
+    if out.len() < 2 {
+        for m in GEAR_MODULES {
+            if m > inp.module + 1e-9
+                && let Some(rec) = verified(inp, format!("모듈 m = {}로 올리기", num(m, 2)), &[("m", json!(m))], gear_detail)
+            {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn vbelt_detail(r: &CalcResult) -> String {
+    let th = value_of(r, "thetaMinDeg").unwrap_or(f64::NAN);
+    let v = value_of(r, "beltSpeed").unwrap_or(f64::NAN);
+    format!("작은 풀리 감기각 {}° (120° 이상이면 OK) · 벨트 속도 {} m/s (25 m/s 이하면 OK)", num(th, 1), num(v, 2))
+}
+
+fn recommend_vbelt(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let Ok(base) = compute_calc(inp) else { return out };
+    // A) pull the pulleys farther apart: a larger center distance C, or a longer belt L.
+    // Wrap ≥ 120° needs C ≥ |D2 − D1|, so start the search there.
+    if let Some(c0) = inp.center.filter(|c| c.is_finite() && *c > 0.0) {
+        let wrap_need = (inp.d2 - inp.d1).abs();
+        let mut c = (((c0 / 5.0).ceil() * 5.0) + 5.0).max((wrap_need / 5.0).ceil() * 5.0);
+        for _ in 0..60 {
+            if let Some(rec) = verified(inp, format!("축간 거리 C = {} mm로 늘리기", num(c, 0)), &[("C", json!(c))], vbelt_detail) {
+                out.push(rec);
+                break;
+            }
+            c += 5.0;
+        }
+    } else if let Some(l0) = inp.belt_length.filter(|l| l.is_finite() && *l > 0.0) {
+        let half_arc = PI * (inp.d1 + inp.d2) / 2.0;
+        let wrap_need = half_arc + 2.25 * (inp.d2 - inp.d1).abs();
+        let mut l = (((l0 / 10.0).ceil() * 10.0) + 10.0).max((wrap_need / 10.0).ceil() * 10.0);
+        for _ in 0..60 {
+            if let Some(rec) = verified(inp, format!("벨트 길이 L = {} mm로 늘리기", num(l, 0)), &[("L", json!(l))], vbelt_detail) {
+                out.push(rec);
+                break;
+            }
+            l += 10.0;
+        }
+    }
+    // B) a smaller driving pulley D1: the belt speed falls in step with D1.
+    if let Some(sec) = vbelt_section(&inp.section) {
+        let mut d1 = (inp.d1 / 5.0).ceil() * 5.0 - 5.0;
+        while d1 + 1e-9 >= sec.min_pitch_dia && d1 > 0.0 {
+            if let Some(rec) = verified(inp, format!("풀리 1 지름 D1 = {} mm로 줄이기", num(d1, 0)), &[("D1", json!(d1))], vbelt_detail) {
+                out.push(rec);
+                break;
+            }
+            d1 -= 5.0;
+        }
+    }
+    // C) a slower driving pulley N1, when the belt speed is over the 25 m/s limit.
+    let speed = value_of(&base, "beltSpeed").unwrap_or(f64::NAN);
+    if out.len() < 2 && speed.is_finite() && speed > 25.0 && inp.d1 > 0.0 {
+        let cap = 25.0 * 60000.0 / (PI * inp.d1);
+        let mut n1 = (cap / 10.0).floor() * 10.0;
+        let mut steps = 0;
+        while n1 > 0.0 && steps < 200 {
+            if let Some(rec) = verified(inp, format!("풀리 1 회전수 N1 = {} rpm으로 낮추기", num(n1, 0)), &[("N1", json!(n1))], vbelt_detail)
+            {
+                out.push(rec);
+                break;
+            }
+            n1 -= 10.0;
+            steps += 1;
+        }
+    }
+    // D) another belt section (a smaller section accepts smaller pulleys).
+    if out.len() < 2 {
+        for sec in &VBELT_SECTIONS {
+            if sec.key.eq_ignore_ascii_case(&inp.section) {
+                continue;
+            }
+            if let Some(rec) = verified(inp, format!("벨트 형 {}형으로 바꾸기", sec.key), &[("section", json!(sec.key))], vbelt_detail) {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    // E) together — farther apart and a smaller D1 — when neither change alone is enough.
+    if out.is_empty()
+        && inp.speed1 > 0.0
+        && let (Some(c0), Some(sec)) = (inp.center, vbelt_section(&inp.section))
+    {
+        let d1_cap = (25.0 * 60000.0 / (PI * inp.speed1) / 5.0).floor() * 5.0;
+        let mut d1 = inp.d1.min(d1_cap);
+        if (d1 - inp.d1).abs() < 1e-9 {
+            d1 -= 5.0;
+        }
+        while d1 + 1e-9 >= sec.min_pitch_dia && d1 > 0.0 {
+            let wrap_need = (inp.d2 - d1).abs();
+            let mut c = (((c0 / 5.0).ceil() * 5.0) + 5.0).max((wrap_need / 5.0).ceil() * 5.0);
+            for _ in 0..20 {
+                let changes = [("C", json!(c)), ("D1", json!(d1))];
+                let title = format!("축간 거리 C = {} mm · 풀리 D1 = {} mm로 바꾸기", num(c, 0), num(d1, 0));
+                if let Some(rec) = verified(inp, title, &changes, vbelt_detail) {
+                    out.push(rec);
+                    break;
+                }
+                c += 5.0;
+            }
+            if !out.is_empty() {
+                break;
+            }
+            d1 -= 5.0;
+        }
+    }
+    out
+}
+
+fn spring_detail(r: &CalcResult) -> String {
+    let n = value_of(r, "safety").unwrap_or(f64::NAN);
+    if let Some(tau) = value_of(r, "tauMPa") {
+        let allow = value_of(r, "tauAllowMPa").unwrap_or(f64::NAN);
+        return format!("전단응력 τ = {} MPa ≤ 허용 {} MPa · 안전율 n = {} (1.2 이상이면 OK)", num(tau, 1), num(allow, 1), num(n, 2));
+    }
+    let sigma = value_of(r, "sigmaMPa").unwrap_or(f64::NAN);
+    let allow = value_of(r, "sigmaAllowMPa").unwrap_or(f64::NAN);
+    format!("굽힘응력 σ = {} MPa ≤ 허용 {} MPa · 안전율 n = {} (1.2 이상이면 OK)", num(sigma, 1), num(allow, 1), num(n, 2))
+}
+
+/// Next wire diameter step above `d` (0.05 / 0.1 / 0.2 / 0.5 mm by size).
+fn next_wire(d: f64) -> f64 {
+    let step = if d < 1.0 {
+        0.05
+    } else if d < 3.0 {
+        0.1
+    } else if d < 6.0 {
+        0.2
+    } else {
+        0.5
+    };
+    let n = (d / step).round();
+    let up = n * step;
+    let value = if up > d + 1e-9 { up } else { (n + 1.0) * step };
+    (value * 100.0).round() / 100.0
+}
+
+fn recommend_spring(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    use crate::cmd::spring::{MATERIALS as WIRE_MATERIALS, Material as Wire};
+    let mut out: Vec<CalcRecommendation> = Vec::new();
+    let Ok(base) = compute_calc(inp) else { return out };
+    let kind = inp.spring_kind;
+    // A) a stronger wire steel (higher σb at this wire diameter) — the coil geometry stays.
+    if let Some(cur) = Wire::from_key(&inp.spring_material)
+        && cur != Wire::Custom
+        && inp.spring_sigma_b.is_none()
+        && inp.spring_tau_a.is_none()
+        && inp.spring_sigma_a.is_none()
+    {
+        let cur_sb = cur.sigma_b_mpa(inp.spring_d).unwrap_or(f64::NAN);
+        let mut cands: Vec<(f64, Wire)> = WIRE_MATERIALS
+            .iter()
+            .copied()
+            .filter(|m| *m != Wire::Custom && *m != cur)
+            .filter_map(|m| m.sigma_b_mpa(inp.spring_d).filter(|sb| *sb > cur_sb + 1e-6).map(|sb| (sb, m)))
+            .collect();
+        cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, m) in cands {
+            let mut changes: Vec<(&str, Value)> = vec![("material", json!(m.key()))];
+            if kind == SpringKind::Torsion {
+                changes.push(("E", json!(spring_torsion_e_gpa(m))));
+            }
+            if let Some(rec) = verified(inp, format!("재질 {}로 바꾸기", m.label()), &changes, spring_detail) {
+                out.push(rec);
+                break;
+            }
+        }
+    }
+    // B) more active turns — softer, so the same deflection makes less force.
+    if out.len() < 2 {
+        let mut na_max = 500.0;
+        if kind == SpringKind::Compression
+            && let (Some(usable), Some(delta), Some(d)) = (value_of(&base, "usableDeflection"), value_of(&base, "delta"), value_of(&base, "d"))
+        {
+            // Each extra turn raises the solid height by d: only turns that still clear δ fit.
+            na_max =
+                if d > 0.0 && usable >= delta { (inp.spring_na + ((usable - delta) / d / 0.5).floor() * 0.5).min(na_max) } else { inp.spring_na };
+        }
+        let mut na = (inp.spring_na * 2.0).ceil() / 2.0 + 0.5;
+        while na <= na_max + 1e-9 {
+            if let Some(rec) = verified(inp, format!("유효권수 Na = {}로 늘리기", num(na, 2)), &[("Na", json!(na))], spring_detail) {
+                out.push(rec);
+                break;
+            }
+            na += 0.5;
+        }
+    }
+    // C) a larger mean coil diameter — the stress falls roughly with D² (compression / tension).
+    if out.len() < 2 {
+        let mut dm = (inp.spring_d_mean * 2.0).ceil() / 2.0 + 0.5;
+        let d_max = (22.0 * inp.spring_d).min(1000.0); // spring index C ≤ 22 stays inside the recommended range
+        let mut steps = 0;
+        while dm <= d_max + 1e-9 && steps < 800 {
+            if let Some(rec) = verified(inp, format!("평균코일지름 D = {} mm로 키우기", num(dm, 2)), &[("D", json!(dm))], spring_detail) {
+                out.push(rec);
+                break;
+            }
+            dm += 0.5;
+            steps += 1;
+        }
+    }
+    // D) a thicker wire: with a fixed working load P the stress falls as 1/d³. With a fixed
+    // deflection, however, a thicker wire makes a much stronger spring and raises the stress.
+    if out.len() < 2 && inp.spring_load.is_some() {
+        let mut d_next = next_wire(inp.spring_d);
+        for _ in 0..60 {
+            if d_next > 60.0 {
+                break;
+            }
+            if let Some(rec) = verified(inp, format!("선경 d = {} mm로 굵게", num(d_next, 2)), &[("d", json!(d_next))], spring_detail) {
+                out.push(rec);
+                break;
+            }
+            d_next = next_wire(d_next);
+        }
+    }
+    // E) wire and coil scaled together (the same spring index C): the stress falls as 1/d.
+    if out.len() < 2 {
+        let index = inp.spring_d_mean / inp.spring_d;
+        let mut d_next = next_wire(inp.spring_d);
+        for _ in 0..60 {
+            if d_next > 60.0 {
+                break;
+            }
+            let dm = (d_next * index * 100.0).round() / 100.0;
+            let changes = [("d", json!(d_next)), ("D", json!(dm))];
+            let title = format!("선경 d {} mm · 코일 지름 D {} mm로 같이 올리기 (스프링 지수 유지)", num(d_next, 2), num(dm, 2));
+            if let Some(rec) = verified(inp, title, &changes, spring_detail) {
+                out.push(rec);
+                break;
+            }
+            d_next = next_wire(d_next);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3406,5 +4220,109 @@ mod tests {
         assert!(key_material("S45C").is_some() && gear_material("SCM440").is_some());
         assert_eq!(vbelt_section("a").map(|s| s.key), Some("A"));
         assert_eq!(vbelt_section("엠").map(|s| s.key), Some("M"));
+    }
+
+    /// One NG example for every tab (spring: all three kinds).
+    fn ng_examples() -> Vec<(&'static str, Value)> {
+        vec![
+            ("bolt", json!({ "tab": "bolt", "size": "M12", "grade": "4.8", "K": 0.2, "T": 150 })),
+            ("shaft", json!({ "tab": "shaft", "P": 15, "N": 1200, "M": 300, "tauA": 44, "d": 30 })),
+            ("key", json!({ "tab": "key", "T": 600, "d": 40, "L": 25 })),
+            ("bearing", json!({ "tab": "bearing", "bearing": "6204", "Fr": 2.0, "fd": 1.2, "N": 1450, "targetHours": 20000 })),
+            ("gear", json!({ "tab": "gear", "m": 2, "z1": 20, "z2": 40, "b": 20, "T": 27.2, "material": "S45C" })),
+            ("vbelt-wrap", json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "C": 60, "N1": 1450 })),
+            ("vbelt-speed", json!({ "tab": "vbelt", "section": "A", "D1": 100, "D2": 200, "C": 300, "N1": 6000 })),
+            (
+                "spring-compression",
+                json!({ "tab": "spring", "kind": "compression", "material": "swp_b", "d": 2.0, "D": 10.0, "Na": 5, "L0": 40, "end": "closed_ground", "delta": 20 }),
+            ),
+            (
+                "spring-tension",
+                json!({ "tab": "spring", "kind": "tension", "material": "swp_b", "d": 2.0, "D": 20.0, "Na": 10, "Fi": 10, "delta": 60 }),
+            ),
+            ("spring-torsion", json!({ "tab": "spring", "kind": "torsion", "material": "swp_b", "d": 2.0, "D": 20.0, "Na": 10, "theta": 180 })),
+        ]
+    }
+
+    #[test]
+    fn recommendations_fix_every_ng_tab_with_a_recomputed_ok_result() {
+        for (name, params) in ng_examples() {
+            let inp = parse_calc_params(&params).unwrap();
+            assert_eq!(compute_calc(&inp).unwrap().verdict, Verdict::Ng, "{name}: example must start NG");
+            let recs = recommend_calc(&inp);
+            assert!(!recs.is_empty(), "{name}: no recommendation");
+            assert!(recs.len() <= 2, "{name}: at most two recommendations (got {})", recs.len());
+            for rec in &recs {
+                assert!(!rec.title.contains("NaN") && !rec.detail.contains("NaN"), "{name}: {}", rec.title);
+                if rec.changes.is_empty() {
+                    continue;
+                }
+                let result = rec.result.as_ref().unwrap_or_else(|| panic!("{name}: {} has no recomputed result", rec.title));
+                assert_eq!(result.verdict, Verdict::Ok, "{name}: {} must recompute to OK", rec.title);
+                // The same changes written into the JSON params reproduce the recomputed result.
+                let mut patched = params.clone();
+                for (key, value) in &rec.changes {
+                    patched[key] = value.clone();
+                }
+                let again = compute_calc_json(&patched).unwrap();
+                assert_eq!(again.verdict, Verdict::Ok, "{name}: params JSON apply — {}", rec.title);
+                assert_eq!(again.summary, result.summary, "{name}: JSON apply matches the recomputed result — {}", rec.title);
+            }
+        }
+    }
+
+    #[test]
+    fn recommendations_are_empty_unless_the_result_is_ng() {
+        // OK (M12 8.8 at 50 N·m) and Warn (preload over 75 % of yield) both return nothing.
+        let ok = parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "8.8", "K": 0.2, "T": 50 })).unwrap();
+        assert_eq!(compute_calc(&ok).unwrap().verdict, Verdict::Ok);
+        assert!(recommend_calc(&ok).is_empty());
+        let warn = parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "8.8", "K": 0.2, "T": 100 })).unwrap();
+        assert_eq!(compute_calc(&warn).unwrap().verdict, Verdict::Warn);
+        assert!(recommend_calc(&warn).is_empty());
+        assert!(recommend_calc_json(&json!({"tab": "nope"})).is_err());
+    }
+
+    #[test]
+    fn bolt_recommendation_ladder_prefers_grade_then_size() {
+        // M12 4.8 at 150 N·m: 10.9 passes the stress but the preload is over 75 % of yield, so 12.9 is
+        // the first grade-only fix; the size-up option raises the call size with a suitable class.
+        let inp = parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "4.8", "K": 0.2, "T": 150 })).unwrap();
+        let recs = recommend_calc(&inp);
+        assert_eq!(recs[0].changes, vec![("grade".to_string(), json!("12.9"))]);
+        assert!(recs[0].title.contains("12.9"), "{}", recs[0].title);
+        assert!(recs[1].changes.iter().any(|(k, v)| k == "size" && v != &json!("M12")), "{:?}", recs[1].changes);
+        // Stainless A2-70 tries A4-80 first, then the high-strength classes.
+        let a2 = parse_calc_params(&json!({ "tab": "bolt", "size": "M12", "grade": "A2-70", "K": 0.2, "T": 110 })).unwrap();
+        assert_eq!(compute_calc(&a2).unwrap().verdict, Verdict::Ng);
+        let recs = recommend_calc(&a2);
+        assert!(!recs.is_empty());
+        for rec in &recs {
+            assert_eq!(rec.result.as_ref().unwrap().verdict, Verdict::Ok);
+        }
+    }
+
+    #[test]
+    fn spring_recommendation_uses_real_stress_levers() {
+        // At a fixed deflection a thicker wire raises the stress (τ ∝ d), so the passing fixes are
+        // more active turns or a larger mean coil diameter — both verified by recompute.
+        let inp = parse_calc_params(&ng_examples()[8].1).unwrap();
+        assert_eq!(inp.spring_kind, SpringKind::Tension);
+        let recs = recommend_calc(&inp);
+        assert_eq!(recs.len(), 2, "{recs:?}");
+        assert!(recs.iter().any(|r| r.changes.iter().any(|(k, _)| k == "Na")), "{:?}", recs.iter().map(|r| &r.title).collect::<Vec<_>>());
+        assert!(recs.iter().any(|r| r.changes.iter().any(|(k, _)| k == "D")), "{:?}", recs.iter().map(|r| &r.title).collect::<Vec<_>>());
+        // With a fixed load P instead of a deflection, a thicker wire is the right lever.
+        let load = parse_calc_params(&json!({
+            "tab": "spring", "kind": "compression", "material": "swp_b", "d": 2.0, "D": 10.0, "Na": 5, "L0": 40, "end": "closed_ground", "P": 300
+        }))
+        .unwrap();
+        assert_eq!(compute_calc(&load).unwrap().verdict, Verdict::Ng);
+        let recs = recommend_calc(&load);
+        assert!(!recs.is_empty());
+        assert!(recs.iter().any(|r| r.changes.iter().any(|(k, _)| k == "d")), "{:?}", recs.iter().map(|r| &r.title).collect::<Vec<_>>());
+        for rec in &recs {
+            assert_eq!(rec.result.as_ref().unwrap().verdict, Verdict::Ok);
+        }
     }
 }

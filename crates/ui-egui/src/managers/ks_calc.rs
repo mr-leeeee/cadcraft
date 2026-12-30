@@ -7,9 +7,9 @@ use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_8, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
-    BOLT_GRADES, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, SpringEnd, SpringKind,
-    VBELT_SECTIONS, Verdict, bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length, find_key,
-    keyways, spring_torsion_e_for_key, vbelt_section,
+    BOLT_GRADES, CalcRecommendation, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, SpringEnd,
+    SpringKind, VBELT_SECTIONS, Verdict, bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length,
+    find_key, keyways, recommend_calc_json, spring_torsion_e_for_key, vbelt_section,
 };
 use cadcraft_engine::cmd::spring::{MATERIALS as SPRING_MATERIALS, Material as SpringMaterial};
 use egui::{Color32, RichText, Stroke, vec2};
@@ -1487,6 +1487,218 @@ fn draw_result(ui: &mut egui::Ui, computed: &Result<CalcResult, String>) {
     }
 }
 
+/// Fill one recommendation's `(param key, new value)` changes into the palette inputs of the
+/// active tab. Returns `true` when at least one field changed.
+fn apply_changes(st: &mut State, changes: &[(String, Value)]) -> bool {
+    let mut touched = false;
+    for (key, value) in changes {
+        touched |= match st.tab {
+            CalcTab::Bolt => apply_bolt_change(st, key, value),
+            CalcTab::Shaft => apply_shaft_change(st, key, value),
+            CalcTab::Key => apply_key_change(st, key, value),
+            CalcTab::Bearing => apply_bearing_change(st, key, value),
+            CalcTab::Gear => apply_gear_change(st, key, value),
+            CalcTab::Vbelt => apply_vbelt_change(st, key, value),
+            CalcTab::Spring => apply_spring_change(st, key, value),
+        };
+    }
+    if touched {
+        st.error = None;
+    }
+    touched
+}
+
+/// Apply a JSON number change when it is a finite number.
+fn with_number(value: &Value, set: impl FnOnce(f64)) -> bool {
+    match value.as_f64().filter(|v| v.is_finite()) {
+        Some(v) => {
+            set(v);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Bolt: `grade` and `size`.
+fn apply_bolt_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match (key, value.as_str()) {
+        ("grade", Some(v)) => {
+            st.bolt_grade = v.to_string();
+            true
+        }
+        ("size", Some(v)) => {
+            st.bolt_size = v.to_string();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Shaft: `d`, `material` (also sets its τa) and `tauA`.
+fn apply_shaft_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "d" => with_number(value, |v| {
+            st.shaft_d = v;
+            st.shaft_use_d = true;
+        }),
+        "material" => match value.as_str() {
+            Some(v) => {
+                st.shaft_material = v.to_string();
+                if let Some(m) = SHAFT_MATERIALS.iter().find(|m| m.key.eq_ignore_ascii_case(v)) {
+                    st.shaft_tau = m.tau_a;
+                }
+                true
+            }
+            None => false,
+        },
+        "tauA" => with_number(value, |v| st.shaft_tau = v),
+        _ => false,
+    }
+}
+
+/// Key: `size`, `d` (shaft diameter), `L` (key length), `tauA` and `sigmaA`.
+fn apply_key_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "size" => match value.as_str() {
+            Some(v) => {
+                st.key_size = v.to_string();
+                st.key_auto = false;
+                true
+            }
+            None => false,
+        },
+        "d" => with_number(value, |v| {
+            st.key_d = v;
+            st.sync_key_auto();
+        }),
+        "L" => with_number(value, |v| st.key_l = v),
+        "tauA" => with_number(value, |v| st.key_tau = v),
+        "sigmaA" => with_number(value, |v| st.key_sigma = v),
+        _ => false,
+    }
+}
+
+/// Bearing: `bearing`, `C` and `C0`.
+fn apply_bearing_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "bearing" => match value.as_str() {
+            Some(v) => {
+                st.bearing = v.to_string();
+                true
+            }
+            None => false,
+        },
+        "C" => with_number(value, |v| st.bearing_c = v),
+        "C0" => with_number(value, |v| st.bearing_c0 = v),
+        _ => false,
+    }
+}
+
+/// Gear: `m`, `b`, `material` (also sets its σa) and `sigmaA`.
+fn apply_gear_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "m" => with_number(value, |v| st.gear_m = v),
+        "b" => with_number(value, |v| st.gear_b = v),
+        "material" => match value.as_str() {
+            Some(v) => {
+                st.gear_material = v.to_string();
+                if let Some((_, _, sa)) = GEAR_MATERIALS.iter().find(|(k, _, _)| *k == v) {
+                    st.gear_sigma = *sa;
+                }
+                true
+            }
+            None => false,
+        },
+        "sigmaA" => with_number(value, |v| st.gear_sigma = v),
+        _ => false,
+    }
+}
+
+/// V-belt: `section`, `D1`, `D2`, `N1`, `C` (center distance) and `L` (belt length).
+fn apply_vbelt_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "section" => match value.as_str() {
+            Some(v) => {
+                st.vb_section = v.to_string();
+                true
+            }
+            None => false,
+        },
+        "D1" => with_number(value, |v| st.vb_d1 = v),
+        "D2" => with_number(value, |v| st.vb_d2 = v),
+        "N1" => with_number(value, |v| st.vb_n1 = v),
+        "C" => with_number(value, |v| {
+            st.vb_c = v;
+            st.vb_solve_l = false;
+        }),
+        "L" => with_number(value, |v| {
+            st.vb_l = v;
+            st.vb_solve_l = true;
+        }),
+        _ => false,
+    }
+}
+
+/// Spring: `material`, `E`, `d`, `D` and `Na`.
+fn apply_spring_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "material" => match value.as_str() {
+            Some(v) => {
+                if st.spring_kind == SpringKind::Torsion
+                    && let Some(e) = spring_torsion_e_for_key(v)
+                {
+                    st.spring_e = e;
+                }
+                st.spring_material = v.to_string();
+                true
+            }
+            None => false,
+        },
+        "E" => with_number(value, |v| st.spring_e = v),
+        "d" => with_number(value, |v| st.spring_d = v),
+        "D" => with_number(value, |v| st.spring_dm = v),
+        "Na" => with_number(value, |v| st.spring_na = v),
+        _ => false,
+    }
+}
+
+/// Draw the `추천 사양` card under an NG result: up to two verified OK fixes with their
+/// recomputed numbers and an `Apply` button each. Returns the changes of the pressed row so the
+/// caller fills them into the inputs above (the next frame turns red NG into green OK).
+fn draw_recommendations(ui: &mut egui::Ui, recs: &[CalcRecommendation]) -> Option<Vec<(String, Value)>> {
+    let t = Tokens::get();
+    let mut picked = None;
+    ui.add_space(4.0);
+    egui::Frame::NONE
+        .fill(Color32::from_rgba_unmultiplied(ACTIVE_BLUE.r(), ACTIVE_BLUE.g(), ACTIVE_BLUE.b(), 22))
+        .stroke(Stroke::new(1.0, ACTIVE_BLUE))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(crate::i18n::t("Recommended spec (fix NG)")).strong().color(t.text));
+            if recs.is_empty() {
+                ui.label(RichText::new(crate::i18n::t("No recommendation found for these inputs")).color(t.text));
+                return;
+            }
+            for rec in recs {
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(rec.title.as_str()).strong().color(t.text));
+                    if !rec.changes.is_empty() {
+                        let btn =
+                            egui::Button::new(RichText::new(crate::i18n::t("Apply")).color(Color32::WHITE)).fill(ACTIVE_BLUE).stroke(Stroke::NONE);
+                        if ui.add(btn).on_hover_text(crate::i18n::t("Fill this recommended value into the input box")).clicked() {
+                            picked = Some(rec.changes.clone());
+                        }
+                    }
+                });
+                ui.label(RichText::new(rec.detail.as_str()).small().color(verdict_color(Verdict::Ok)));
+            }
+        });
+    picked
+}
+
 /// Plain-language guide of one tab (middle-school level): when to use it, what the input boxes mean
 /// and how to read the coloured verdict. Every string is an i18n source key.
 struct TabHelp {
@@ -1800,6 +2012,14 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     ui.label(RichText::new(crate::i18n::t("Results")).strong().color(t.text));
                     let computed = compute_state(&st);
                     draw_result(ui, &computed);
+                    if let Ok(res) = &computed
+                        && res.verdict == Verdict::Ng
+                    {
+                        let recs = recommend_calc_json(&st.params()).unwrap_or_default();
+                        if let Some(changes) = draw_recommendations(ui, &recs) {
+                            apply_changes(&mut st, &changes);
+                        }
+                    }
                     ui.add_space(4.0);
                     ui.label(RichText::new(crate::i18n::t("Wheel: zoom · Drag: pan · Double-click: fit")).weak());
                     computed
@@ -1904,20 +2124,27 @@ mod tests {
         let mut h = Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
             .with_accessibility_check(false)
+            // The headless context has no Korean font: draw missing glyphs as tofu instead of
+            // panicking. This touches the test's own egui context only — the app font chain and
+            // rendering stay unchanged.
+            .allow_missing_glyphs()
             .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
         h.run_steps(2);
         assert!(is_open(&h.ctx), "kscalc opened the palette");
         // Switch through all 7 tabs by clicking the tab buttons.
         for tab in CalcTab::ALL {
             let label = crate::i18n::t(tab_label_key(tab));
-            h.get_by_label(label).click();
+            // Headless runs in English, where the source keys (`Calc tab bearing`…) are long enough
+            // that the later tab buttons of the 320 px palette run past the window edge; a pointer
+            // click at their centre would miss, while the accesskit Click still presses the button.
+            h.get_by_label(label).click_accesskit();
             h.run_steps(2);
             let st = temp::<State>(&h.ctx, STATE_KEY).expect("state");
             assert_eq!(st.tab, tab, "tab switch to {label}");
             assert!(compute_state(&st).is_ok(), "{tab:?} computes");
         }
         // Back to bolt and start the summary-table placement.
-        h.get_by_label(crate::i18n::t(tab_label_key(CalcTab::Bolt))).click();
+        h.get_by_label(crate::i18n::t(tab_label_key(CalcTab::Bolt))).click_accesskit();
         h.run_steps(2);
         h.get_by_label("Insert Summary to Drawing").click();
         h.run_steps(2);
@@ -2594,5 +2821,163 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Palette inputs that compute to NG on `tab` (spring: compression; see [`spring_ng_state`]).
+    fn ng_state(tab: CalcTab) -> State {
+        let mut st = State::new(1, None);
+        st.tab = tab;
+        match tab {
+            CalcTab::Bolt => {
+                st.bolt_size = "M12".into();
+                st.bolt_grade = "4.8".into();
+                st.bolt_k = 0.20;
+                st.bolt_use_torque = true;
+                st.bolt_t = 150.0;
+                st.bolt_v = 0.0;
+                st.bolt_planes = 1;
+            }
+            CalcTab::Shaft => {
+                st.shaft_p = 15.0;
+                st.shaft_n = 1200.0;
+                st.shaft_m = 300.0;
+                st.shaft_material = "SM45C".into();
+                st.shaft_tau = 44.0;
+                st.shaft_use_d = true;
+                st.shaft_d = 30.0;
+            }
+            CalcTab::Key => {
+                st.key_t = 600.0;
+                st.key_d = 40.0;
+                st.key_auto = true;
+                st.sync_key_auto();
+                st.key_l = 25.0;
+                st.key_tau = 66.0;
+                st.key_sigma = 115.0;
+            }
+            CalcTab::Bearing => {
+                st.bearing = "6204".into();
+                st.bearing_c = 14.1;
+                st.bearing_c0 = 6.6;
+                st.bearing_fr = 2.0;
+                st.bearing_fa = 0.0;
+                st.bearing_fd = 1.2;
+                st.bearing_n = 1450.0;
+                st.bearing_target = 20000.0;
+            }
+            CalcTab::Gear => {
+                st.gear_m = 2.0;
+                st.gear_z1 = 20;
+                st.gear_z2 = 40;
+                st.gear_alpha = 20.0;
+                st.gear_b = 20.0;
+                st.gear_use_t = true;
+                st.gear_t = 27.2;
+                st.gear_material = "S45C".into();
+                st.gear_sigma = 76.0;
+            }
+            CalcTab::Vbelt => {
+                st.vb_section = "A".into();
+                st.vb_d1 = 100.0;
+                st.vb_d2 = 200.0;
+                st.vb_solve_l = false;
+                st.vb_c = 60.0;
+                st.vb_n1 = 1450.0;
+            }
+            CalcTab::Spring => return spring_ng_state(SpringKind::Compression),
+        }
+        st
+    }
+
+    /// NG spring inputs for each of the three coil spring kinds.
+    fn spring_ng_state(kind: SpringKind) -> State {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Spring;
+        st.spring_kind = kind;
+        st.spring_material = "swp_b".into();
+        match kind {
+            SpringKind::Compression => {
+                st.spring_d = 2.0;
+                st.spring_dm = 10.0;
+                st.spring_na = 5.0;
+                st.spring_l0 = 40.0;
+                st.spring_end = SpringEnd::ClosedGround;
+                st.spring_delta = 20.0;
+            }
+            SpringKind::Tension => {
+                st.spring_d = 2.0;
+                st.spring_dm = 20.0;
+                st.spring_na = 10.0;
+                st.spring_fi = 10.0;
+                st.spring_delta = 60.0;
+            }
+            SpringKind::Torsion => {
+                st.spring_d = 2.0;
+                st.spring_dm = 20.0;
+                st.spring_na = 10.0;
+                st.spring_theta = 180.0;
+                st.spring_e = 206.0;
+            }
+        }
+        st
+    }
+
+    /// Every tab (and all three coil spring kinds): an NG palette state gets a recommendation and
+    /// pressing Apply (`apply_changes`) fills the inputs so the same calculation turns OK.
+    #[test]
+    fn applying_a_recommendation_turns_every_ng_tab_into_ok() {
+        let mut cases: Vec<(&str, State)> = CalcTab::ALL.iter().map(|t| (t.key(), ng_state(*t))).collect();
+        cases.push(("spring-tension", spring_ng_state(SpringKind::Tension)));
+        cases.push(("spring-torsion", spring_ng_state(SpringKind::Torsion)));
+        for (name, st) in cases {
+            let before = compute_state(&st).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(before.verdict, Verdict::Ng, "{name}: example must start NG ({})", before.summary);
+            let recs = recommend_calc_json(&st.params()).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(!recs.is_empty(), "{name}: no recommendation");
+            assert!(recs.len() <= 2, "{name}: at most two recommendations");
+            for rec in &recs {
+                if rec.changes.is_empty() {
+                    continue;
+                }
+                let mut applied = st.clone();
+                assert!(apply_changes(&mut applied, &rec.changes), "{name}: apply '{}'", rec.title);
+                let after = compute_state(&applied).unwrap_or_else(|e| panic!("{name}: {}: {e}", rec.title));
+                assert_eq!(after.verdict, Verdict::Ok, "{name}: applying '{}' must give OK ({})", rec.title, after.summary);
+                assert_eq!(
+                    Some(&after.summary),
+                    rec.result.as_ref().map(|r| &r.summary),
+                    "{name}: UI recalculation matches the engine recommendation"
+                );
+            }
+        }
+    }
+
+    /// The recommendation card paints its heading and an `Apply` button headlessly, and pressing
+    /// the button returns the recommendation's parameter changes.
+    #[test]
+    fn recommendation_card_paints_and_its_apply_button_returns_the_changes() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        let st = ng_state(CalcTab::Bearing);
+        let recs = recommend_calc_json(&st.params()).unwrap();
+        assert_eq!(recs.len(), 1);
+        let picked = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let sink = std::rc::Rc::clone(&picked);
+        let card = recs.clone();
+        let mut h =
+            Harness::builder().with_size(egui::vec2(360.0, 300.0)).with_accessibility_check(false).allow_missing_glyphs().build_ui(move |ui| {
+                if let Some(changes) = draw_recommendations(ui, &card) {
+                    *sink.borrow_mut() = Some(changes);
+                }
+            });
+        h.run_steps(2);
+        assert!(h.query_by_label(crate::i18n::t("Recommended spec (fix NG)")).is_some(), "card heading painted");
+        h.get_by_label(crate::i18n::t("Apply")).click();
+        h.run_steps(2);
+        let got = picked.borrow().clone().expect("Apply returned the changes");
+        assert_eq!(got, recs[0].changes);
+        let mut applied = st.clone();
+        assert!(apply_changes(&mut applied, &got));
+        assert_eq!(compute_state(&applied).unwrap().verdict, Verdict::Ok);
     }
 }

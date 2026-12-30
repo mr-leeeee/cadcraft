@@ -2135,3 +2135,6 @@ menu	Util	实用工具
 	E values (steel 206, SUS 193, phosphor bronze 110 GPa) and allowable stresses (0.45·σb in shear, 0.50·σb in bending) are reference values — check the spring maker's catalog.	E 值（钢 206、不锈钢 193、磷青铜 110 GPa）和许用应力（剪切 0.45·σb、弯曲 0.50·σb）为参考值，请查弹簧制造商目录。
 	Tension spring hooks bend and twist on top of the body stress, so check them separately. A compression spring with L0/D over 4 needs a rod or bore guide.	拉伸弹簧的挂钩在弹簧体应力之外还受弯曲和扭转，请另行校核。L0/D 超过 4 的压缩弹簧需要导杆或导套。
 	If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.	若为注意或 NG，请加粗线径、减小线圈直径或更换更强材料。按详细图按钮可打开 1:1 SPRING 实形图。
+	Recommended spec (fix NG)	💡 推荐规格（修正 NG）
+	No recommendation found for these inputs	用当前输入找不到可直接通过的推荐 — 请检查输入值
+	Fill this recommended value into the input box	将此推荐值填入上方输入框
