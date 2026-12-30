@@ -1431,11 +1431,19 @@ fn vertex_toggle_offered(app: &CadApp) -> bool {
 }
 
 /// Whether the running command uses Shift+click: TRIM and EXTEND pick the opposite edit with
-/// Shift, and VERTEXEDIT's Toggle adds or removes the vertex under the pointer. Any other
-/// command only knows Shift+left as the zoom gesture, so a held Shift press is dropped on release
-/// there and places no point (including the two clicks of a Shift+double-click Zoom Previous).
+/// Shift, VERTEXEDIT's Toggle adds or removes the vertex under the pointer, and KSPARTS at its
+/// rotation prompt places the point with the 15°-snapped drag angle. Any other command only knows
+/// Shift+left as the zoom gesture, so a held Shift press is dropped on release there and places no
+/// point (including the two clicks of a Shift+double-click Zoom Previous).
 fn shift_click_takes_command(app: &CadApp) -> bool {
-    matches!(app.session.active_command_id(), Some("trim" | "extend")) || vertex_toggle_offered(app)
+    matches!(app.session.active_command_id(), Some("trim" | "extend")) || vertex_toggle_offered(app) || ksparts_rotation_prompt(app)
+}
+
+/// Whether the running KS parts placement is asking for the insertion angle: a Shift+click there
+/// places the point with the angle snapped to 15° steps, as the rotation preview snaps while
+/// Shift is held.
+fn ksparts_rotation_prompt(app: &CadApp) -> bool {
+    app.session.active_command_id() == Some("ksparts") && app.session.current_prompt().is_some_and(|p| p.message == "Specify rotation angle")
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.

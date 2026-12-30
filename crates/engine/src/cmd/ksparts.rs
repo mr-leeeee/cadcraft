@@ -59,7 +59,7 @@ use std::f64::consts::PI;
 use std::sync::OnceLock;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, HAlign, VAlign};
+use cadcraft_doc::{EntityKind, HAlign, Line as DocLine, VAlign};
 use cadcraft_geom::{PolyVertex, Vec2};
 use serde_json::{Map, Value, json};
 
@@ -1902,11 +1902,122 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 // Interactive placement (dialog's "도면 삽입")
 // ---------------------------------------------------------------------------------------------
 
+/// Angle step (degrees) of the Shift snap while setting the insertion angle by dragging.
+pub const DRAG_ANGLE_SNAP_DEG: f64 = 15.0;
+
+/// Normalize an angle in degrees to [0, 360); a non-finite value reads as 0°.
+pub fn normalize_angle_deg(deg: f64) -> f64 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let r = deg.rem_euclid(360.0);
+    if (1e-9..360.0 - 1e-9).contains(&r) { r } else { 0.0 }
+}
+
+/// Snap an angle in degrees to the nearest multiple of `step` (15° for Shift drag) and normalize
+/// it to [0, 360). A non-positive or non-finite step leaves the angle only normalized.
+pub fn snap_angle_deg(deg: f64, step: f64) -> f64 {
+    if !(step.is_finite() && step > 0.0) {
+        return normalize_angle_deg(deg);
+    }
+    normalize_angle_deg((normalize_angle_deg(deg) / step).round() * step)
+}
+
+/// Direction from `anchor` to `cursor` in degrees counter-clockwise from +x, in [0, 360).
+pub fn drag_angle_deg(anchor: Vec2, cursor: Vec2) -> f64 {
+    let d = cursor - anchor;
+    normalize_angle_deg(d.y.atan2(d.x).to_degrees())
+}
+
+/// Rotation angle (degrees CCW) for a drag from `anchor` to `cursor`: the direction to the cursor,
+/// snapped to [`DRAG_ANGLE_SNAP_DEG`] steps while Shift is held.
+pub fn drag_rotation_deg(anchor: Vec2, cursor: Vec2, shift: bool) -> f64 {
+    let a = drag_angle_deg(anchor, cursor);
+    if shift { snap_angle_deg(a, DRAG_ANGLE_SNAP_DEG) } else { a }
+}
+
+/// An angle in degrees as the drag overlay and the angle box show it: whole degrees when close,
+/// otherwise one decimal (`45°`, `22.5°`).
+pub fn format_angle_deg(deg: f64) -> String {
+    let r = normalize_angle_deg((normalize_angle_deg(deg) * 10.0).round() / 10.0);
+    if (r - r.round()).abs() < 1e-9 { format!("{}°", r.round() as i64) } else { format!("{r:.1}°") }
+}
+
+/// The palette's fixed rotation (`rotation` / `rotation_deg` / `rot`) of a placement's parameters.
+fn rotation_param(p: &Value) -> f64 {
+    ["rotation", "rotation_deg", "rot"].iter().find_map(|k| p.get(*k).and_then(Value::as_f64)).map(normalize_angle_deg).unwrap_or(0.0)
+}
+
+/// The dashed reference line from the fixed point toward the cursor and the angle readout beside
+/// it, drawn over the drag-rotation preview.
+fn rotation_overlay(s: &Session, draw: &KsDrawing, anchor: Vec2, cursor: Vec2, deg: f64) -> Vec<EntityKind> {
+    let span = {
+        let w = (draw.bounds.max.x - draw.bounds.min.x).abs();
+        let h = (draw.bounds.max.y - draw.bounds.min.y).abs();
+        w.max(h).max(1.0)
+    };
+    let mut out = Vec::new();
+    let delta = cursor - anchor;
+    let dist = delta.len();
+    let dir = if dist > 1e-9 { delta / dist } else { Vec2::from_angle(deg.to_radians()) };
+    // The reference line: dashes of a size that reads at the part's own scale.
+    let dash = (span * 0.06).clamp(1.0, 25.0);
+    let len = if dist > 1e-9 { dist } else { dash * 6.0 };
+    let mut t = 0.0;
+    while t < len - 1e-9 {
+        let e = (t + dash).min(len);
+        out.push(EntityKind::Line(DocLine { a: (anchor + dir * t).to3(0.0), b: (anchor + dir * e).to3(0.0) }));
+        t += dash * 2.0;
+    }
+    // The angle readout just past the cursor, on the left of the line.
+    let h = (span * 0.07).clamp(2.5, 40.0);
+    let at = anchor + dir * (len + h * 0.35) + dir.perp() * (h * 0.3);
+    let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
+    out.push(make_text(s, &style, at, &format_angle_deg(deg), h, 0.0, (HAlign::Left, VAlign::Baseline)));
+    out
+}
+
 struct KsPartsM {
+    /// The drawing at the palette's fixed rotation (`fixed_rotation`), as `prepare` built it.
     drawing: KsDrawing,
     attribs: KsAttribs,
     block: bool,
     title: String,
+    /// The palette's fixed rotation (degrees CCW) the drawing was built with: the angle Enter and
+    /// a click on the insertion point place with.
+    fixed_rotation: f64,
+    /// Drag the angle after the insertion point click: 1st click fixes the point, the mouse sets
+    /// the angle, the 2nd click places; off keeps the single-click placement of v5.16.
+    rotate_drag: bool,
+    /// The insertion point fixed by the first click while the angle is being set.
+    anchor: Option<Vec2>,
+}
+
+impl KsPartsM {
+    /// The drawing turned to `deg` degrees CCW: `self.drawing` already carries `fixed_rotation`,
+    /// so only the difference is rotated.
+    fn drawing_at(&self, deg: f64) -> KsDrawing {
+        drawing::rotated(&self.drawing, deg - self.fixed_rotation)
+    }
+
+    /// The angle a hover or click at `cursor` gives: the direction from the fixed point, snapped
+    /// to 15° while Shift is held; on the point itself the fixed angle.
+    fn angle_at(&self, anchor: Vec2, cursor: Vec2, shift: bool) -> f64 {
+        if (cursor - anchor).len() <= 1e-9 { self.fixed_rotation } else { drag_rotation_deg(anchor, cursor, shift) }
+    }
+
+    /// Insert the drawing at `at`, turned to `deg` degrees CCW.
+    fn place(&self, s: &mut Session, at: Vec2, deg: f64) -> Result<()> {
+        let draw = self.drawing_at(deg);
+        if self.block {
+            block::insert_ksparts_block(s, &draw, &self.attribs, at)?;
+            s.echo(format!("{}: 블록 1개(속성 포함)를 삽입했습니다. (Esc 종료)", self.title));
+        } else {
+            let handles = insert_ksparts(s, &draw, at)?;
+            s.echo(format!("{}: 객체 {}개를 삽입했습니다. (Esc 종료)", self.title, handles.len()));
+        }
+        Ok(())
+    }
 }
 
 impl Interactive for KsPartsM {
@@ -1915,44 +2026,111 @@ impl Interactive for KsPartsM {
     }
 
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Specify insertion point (Esc to finish)", Accept::POINT)
+        match self.anchor {
+            None => Prompt::new("Specify insertion point (Esc to finish)", Accept::POINT),
+            // The angle prompt names the fixed rotation as its default, and Dynamic Input shows the
+            // dragged angle as one angle box about the base point.
+            Some(a) => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default(format_number(self.fixed_rotation)).base(a).angle(),
+        }
     }
 
     /// Continuous placement: each picked point inserts the 1:1 drawing and the command stays
-    /// running for the next point; Esc (or Enter) ends it.
+    /// running for the next point; Esc (or Enter) ends it. With drag rotation (`rotate_drag`), the
+    /// first click fixes the point, the mouse sets the angle (Shift = 15° steps), and the second
+    /// click places it; Enter places at the fixed angle; a typed number is an angle in degrees.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
-            Input::Cancel | Input::Enter => Ok(Step::Cancel),
-            Input::Point(p) => {
-                if self.block {
-                    block::insert_ksparts_block(s, &self.drawing, &self.attribs, p)?;
-                    s.echo(format!("{}: 블록 1개(속성 포함)를 삽입했습니다. (Esc 종료)", self.title));
-                } else {
-                    let handles = insert_ksparts(s, &self.drawing, p)?;
-                    s.echo(format!("{}: 객체 {}개를 삽입했습니다. (Esc 종료)", self.title, handles.len()));
+            Input::Cancel => Ok(Step::Cancel),
+            Input::Enter => match self.anchor.take() {
+                // While the angle is being set, Enter places at the fixed palette angle.
+                Some(a) => {
+                    self.place(s, a, self.fixed_rotation)?;
+                    Ok(Step::Continue)
                 }
-                Ok(Step::Continue)
+                // At the insertion point Enter ends the continuous placement, as before.
+                None => Ok(Step::Cancel),
+            },
+            Input::Point(p) => match self.anchor {
+                None if self.rotate_drag => {
+                    self.anchor = Some(p);
+                    s.echo(format!(
+                        "삽입점 고정: 마우스로 각도를 지정하세요 — 클릭 확정 · Shift 15° 스냅 · Enter 고정 {}° · Esc 취소",
+                        format_angle_deg(self.fixed_rotation)
+                    ));
+                    Ok(Step::Continue)
+                }
+                None => {
+                    self.place(s, p, self.fixed_rotation)?;
+                    Ok(Step::Continue)
+                }
+                Some(a) => {
+                    let deg = self.angle_at(a, p, s.shift_down);
+                    self.place(s, a, deg)?;
+                    self.anchor = None;
+                    Ok(Step::Continue)
+                }
+            },
+            Input::Text(t) => {
+                let Some(a) = self.anchor else { return Ok(Step::Continue) };
+                let parsed = t.trim().trim_end_matches(['°', 'd', 'D']).trim().parse::<f64>().ok().filter(|v| v.is_finite());
+                match parsed {
+                    Some(v) => {
+                        self.place(s, a, normalize_angle_deg(v))?;
+                        self.anchor = None;
+                        Ok(Step::Continue)
+                    }
+                    None => {
+                        s.echo("각도(도) 숫자를 입력하거나 도면에서 방향을 클릭하세요.");
+                        Ok(Step::Continue)
+                    }
+                }
             }
             _ => Ok(Step::Continue),
         }
     }
 
     fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
-        drawing_entities(s, &self.drawing, cursor).into_iter().map(|(k, _)| k).collect()
+        match self.anchor {
+            None => drawing_entities(s, &self.drawing, cursor).into_iter().map(|(k, _)| k).collect(),
+            Some(a) => {
+                let deg = self.angle_at(a, cursor, s.shift_down);
+                let draw = self.drawing_at(deg);
+                let mut out: Vec<EntityKind> = drawing_entities(s, &draw, a).into_iter().map(|(k, _)| k).collect();
+                out.extend(rotation_overlay(s, &draw, a, cursor, deg));
+                out
+            }
+        }
+    }
+
+    /// The angle the cursor gives while the angle is being set (the Dynamic Input angle box).
+    fn live_value(&self, s: &Session, cursor: Vec2) -> Option<String> {
+        let a = self.anchor?;
+        Some(format_angle_deg(self.angle_at(a, cursor, s.shift_down)))
     }
 }
 
 impl Session {
     /// Start interactive placement of the KSPARTS drawing described by `params` (the `ksparts`
     /// JSON parameters without `at`): the drawing is computed now, follows the cursor and is
-    /// placed at each clicked point 1:1 until Esc ends the command.
+    /// placed at each clicked point 1:1 until Esc ends the command. With `rotate_drag: true` the
+    /// first click fixes the point and the mouse drags the angle (see [`KsPartsM`]).
     pub fn start_ksparts_placement(&mut self, params: &Value) -> Result<()> {
         let prep = prepare(params).map_err(|m| bad("ksparts", m))?;
+        let fixed_rotation = rotation_param(params);
+        let rotate_drag = params.get("rotate_drag").and_then(Value::as_bool).unwrap_or(false);
         let enabled = crate::find_command("ksparts").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
         self.launch_interactive(
             "ksparts",
             enabled,
-            Box::new(KsPartsM { drawing: prep.drawing, attribs: prep.attribs, block: prep.block, title: prep.title }),
+            Box::new(KsPartsM {
+                drawing: prep.drawing,
+                attribs: prep.attribs,
+                block: prep.block,
+                title: prep.title,
+                fixed_rotation,
+                rotate_drag,
+                anchor: None,
+            }),
         )
     }
 }

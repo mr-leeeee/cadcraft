@@ -2,8 +2,10 @@
 //! window instead of a large centre dialog. Pick a part from the `KS 규격` strip (`볼트` … `I형강`),
 //! choose the series, call size, length, plate thickness, view and which annotation layers to
 //! include, watch the live 1:1 mm preview and verdict badge, then press `도면 삽입 (연속)` to
-//! place the clean part block at each clicked point (Esc ends the placement). `회전 90°` turns the
-//! inserted block in 90° steps.
+//! place the clean part block at each clicked point (Esc ends the placement). The rotation angle
+//! can be any degree typed in the angle box, stepped with `회전 90°`, or dragged on the canvas
+//! after the insertion point click (`삽입 시 각도 드래그`, on by default: move the mouse to set
+//! the angle, Shift snaps to 15°, click places, Enter uses the fixed angle, Esc cancels).
 //!
 //! Defaults insert a clean part block only: outer lines, KS thread simple lines and the centre
 //! line; the title, dimensions and the set plate stay off unless switched on.
@@ -537,7 +539,13 @@ struct State {
     material: String,
     /// Palette shows the BOM (parts list) view instead of the part inputs.
     bom_view: bool,
+    /// Fixed rotation (degrees CCW) of the inserted part: the angle box, `회전 90°` and the
+    /// angle Enter places with while dragging.
     rotation_deg: f64,
+    /// Drag the insertion angle after clicking the insertion point (default on): 1st click fixes
+    /// the point, the mouse sets the angle (Shift = 15° snap), the 2nd click places; off places
+    /// at the fixed angle on the first click.
+    rotate_drag: bool,
     zoom: f32,
     pan: egui::Vec2,
     error: Option<String>,
@@ -612,6 +620,7 @@ impl State {
             material: "SS400".to_string(),
             bom_view: false,
             rotation_deg: 0.0,
+            rotate_drag: true,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             error: None,
@@ -629,6 +638,7 @@ impl State {
             m.insert("include_block".into(), json!(self.include_block));
             m.insert("material".into(), json!(self.material.trim()));
             m.insert("rotation".into(), json!(self.rotation_deg));
+            m.insert("rotate_drag".into(), json!(self.rotate_drag));
         };
         match self.category {
             Category::Fastener => {
@@ -2317,7 +2327,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 }
             });
-            let bottom = 86.0;
+            let bottom = 116.0;
             let list_h = (ui.available_height() - bottom).max(180.0);
             if let Some(table) = &bom_table {
                 egui::ScrollArea::vertical().id_salt("ks_bom_palette_scroll").max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
@@ -2356,12 +2366,18 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 if let Some(err) = &st.error {
                     ui.label(RichText::new(err.as_str()).color(t.warn));
                 }
+                // Rotation: any angle typed or dragged here (0–360°), plus the fixed 90° step button.
                 ui.horizontal(|ui| {
-                    let ok = compute_state(&st).is_ok();
-                    // Rotate first at a fixed width: a long localized "Insert" label must never push
-                    // the rotate button out of the dock (it was clipped in the English UI).
+                    ui.label(RichText::new(crate::i18n::t("Rotation")).weak());
+                    let angle = ui
+                        .add(egui::DragValue::new(&mut st.rotation_deg).range(0.0..=360.0).speed(1.0).max_decimals(2).suffix("°"))
+                        .on_hover_text(crate::i18n::t("Rotation angle of the inserted part (0–360°): type or drag to set any angle"));
+                    if angle.changed() {
+                        st.rotation_deg = ksparts::normalize_angle_deg(st.rotation_deg);
+                        st.error = None;
+                    }
                     let rotate = ui
-                        .add_sized(vec2(ROTATE_WIDTH, 30.0), egui::Button::new(RichText::new(crate::i18n::t("Rotate 90°")).strong()).truncate())
+                        .add_sized(vec2(ROTATE_WIDTH, 26.0), egui::Button::new(RichText::new(crate::i18n::t("Rotate 90°")).strong()).truncate())
                         .on_hover_text(crate::tf!(
                             "Rotate the inserted block by 90° counter-clockwise (current {deg}°)",
                             deg = ks_parts_number(st.rotation_deg)
@@ -2369,6 +2385,12 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     if rotate.clicked() {
                         rotate_clicked = true;
                     }
+                });
+                ui.add(egui::Checkbox::new(&mut st.rotate_drag, crate::i18n::t("Drag angle on insert"))).on_hover_text(crate::i18n::t(
+                    "After clicking the insertion point, move the mouse to set the angle: click to place, Shift = 15° steps, Enter = fixed angle, Esc = cancel",
+                ));
+                {
+                    let ok = compute_state(&st).is_ok();
                     let primary_w = ui.available_width().max(120.0);
                     let label =
                         if st.picking { crate::i18n::t("Inserting... (Esc ends)") } else { crate::i18n::t("Insert into Drawing (continuous)") };
@@ -2380,9 +2402,6 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     if resp.clicked() {
                         insert_clicked = true;
                     }
-                });
-                if st.rotation_deg != 0.0 {
-                    ui.label(RichText::new(format!("{}: {}°", crate::i18n::t("Rotation"), ks_parts_number(st.rotation_deg))).weak());
                 }
             }
         });

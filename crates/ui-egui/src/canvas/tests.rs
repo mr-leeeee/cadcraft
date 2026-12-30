@@ -603,6 +603,22 @@ fn the_viewport_highlight_of_a_reference_leaves_out_the_parts_the_viewport_does_
     assert_eq!(heights(&app, &mut highlight, reference), [0.0], "a part the viewport does not draw was highlighted");
 }
 
+/// KSPARTS at its angle prompt takes a Shift+click (15° snap), while at the insertion point
+/// prompt Shift stays the zoom gesture as for other commands.
+#[test]
+fn ksparts_takes_shift_click_only_at_the_rotation_prompt() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("new", &serde_json::json!({})).unwrap();
+    let params = serde_json::json!({ "category": "fastener", "kind": "hex_nut", "series": "ks", "size": "M10", "rotate_drag": true });
+    app.session.start_ksparts_placement(&params).unwrap();
+    assert!(!shift_click_takes_command(&app), "insertion point prompt: Shift stays the zoom gesture");
+    app.session.input(cadcraft_engine::Input::Point(Vec2::ZERO)).unwrap();
+    assert_eq!(app.session.current_prompt().unwrap().message, "Specify rotation angle");
+    assert!(shift_click_takes_command(&app), "rotation prompt: Shift+click places the snapped angle");
+    app.session.input(cadcraft_engine::Input::Cancel).unwrap();
+    assert!(!shift_click_takes_command(&app));
+}
+
 /// Selection cycling's badge beside a resting pointer follows the layers frozen in the active
 /// viewport: over two overlapping lines it shows while the viewport draws both, goes when the
 /// layer of one of them is frozen there, and comes back when the layer is thawed.

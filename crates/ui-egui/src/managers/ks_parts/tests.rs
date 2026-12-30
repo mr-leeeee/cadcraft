@@ -61,6 +61,7 @@ fn part_buttons_open_the_palette_with_clean_defaults() {
     assert_eq!(st.beam_view, BeamView::Section, "default H-beam view is the section only");
     assert!(st.include_center && !st.include_dims && !st.include_title && !st.include_plate, "clean part block defaults");
     assert_eq!(st.rotation_deg, 0.0);
+    assert!(st.rotate_drag, "drag angle on insert is on by default");
     assert_eq!(active_button(&ctx), Some(PartButton::Bolt));
 
     let p = st.params();
@@ -71,6 +72,7 @@ fn part_buttons_open_the_palette_with_clean_defaults() {
     assert_eq!(p["include_title"], json!(false));
     assert_eq!(p["include_plate"], json!(false));
     assert_eq!(p["rotation"], json!(0.0));
+    assert_eq!(p["rotate_drag"], json!(true));
     assert!(p.get("T").is_none(), "single mode sends no T");
     let prev = compute_state(&st).expect("default state computes");
     assert_eq!(preview_verdict(&prev), Verdict::Ok);
@@ -958,15 +960,28 @@ fn palette_buttons_insert_continuously_rotate_and_close() {
     assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("ksparts"));
     let refs = |app: &CadApp| app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count();
     let before = refs(h.state());
+    // Drag rotation is on by default: the first point fixes the insertion point and the second
+    // sets the angle and places (10, 10) at 0°.
     h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(10.0, 10.0))).unwrap();
     h.run_steps(2);
-    let after1 = refs(h.state());
-    assert_eq!(after1, before + 1, "first point inserted one block reference: {after1} vs {before}");
+    assert_eq!(refs(h.state()), before, "the first point only fixes the insertion point");
     assert!(h.state().session.running.is_some(), "still placing after the first point");
+    assert!(h.state().session.prompt_text().contains("Specify rotation angle"), "{}", h.state().session.prompt_text());
     h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(80.0, 10.0))).unwrap();
     h.run_steps(2);
+    let after1 = refs(h.state());
+    assert_eq!(after1, before + 1, "the second point inserted one block reference: {after1} vs {before}");
+    assert!(h.state().session.running.is_some(), "still placing after the block");
+    assert!(h.state().session.prompt_text().contains("Specify insertion point"), "{}", h.state().session.prompt_text());
+    // Enter while the angle is being set places at the fixed palette angle (180° here).
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(80.0, 50.0))).unwrap();
+    h.run_steps(2);
+    assert_eq!(refs(h.state()), after1, "the fixed point alone inserts nothing");
+    h.state_mut().session.input(cadcraft_engine::Input::Enter).unwrap();
+    h.run_steps(2);
     let after2 = refs(h.state());
-    assert_eq!(after2, after1 + 1, "second point inserts another block");
+    assert_eq!(after2, after1 + 1, "Enter inserted the block at the fixed angle");
+    assert!(h.state().session.running.is_some(), "still placing after Enter");
     // Esc / cancel ends the placement and the palette clears its placing flag.
     h.state_mut().session.cancel();
     h.run_steps(2);
@@ -980,6 +995,55 @@ fn palette_buttons_insert_continuously_rotate_and_close() {
     h.get_by_label("Close").click();
     h.run_steps(2);
     assert!(!state_of(&h.ctx).open, "× closed the palette");
+}
+
+#[test]
+fn drag_angle_toggle_off_places_in_one_click_and_toggling_restarts_placement() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let uid = uid_of(&app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .with_accessibility_check(false)
+        // The bolt summary lines carry Korean text; the headless test has no Korean face.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    st.open = true;
+    assert!(st.rotate_drag, "drag angle on insert is on by default");
+    st.rotate_drag = false;
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+
+    // Toggle off: the placement starts with `rotate_drag: false` and one click places.
+    h.get_by_label("Insert into Drawing (continuous)").click();
+    h.run_steps(2);
+    assert!(state_of(&h.ctx).picking);
+    assert_eq!(state_of(&h.ctx).active_params.as_ref().and_then(|p| p["rotate_drag"].as_bool()), Some(false));
+    let refs = |app: &CadApp| app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count();
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(15.0, 20.0))).unwrap();
+    h.run_steps(2);
+    assert_eq!(refs(h.state()), 1, "toggle off places on the first click");
+
+    // The checkbox turns drag angle back on and the palette restarts the placement with it.
+    h.get_by_label("Drag angle on insert").click();
+    h.run_steps(2);
+    assert!(state_of(&h.ctx).rotate_drag, "the checkbox turned drag angle on");
+    assert_eq!(state_of(&h.ctx).active_params.as_ref().and_then(|p| p["rotate_drag"].as_bool()), Some(true));
+    assert!(state_of(&h.ctx).picking, "placement restarted and is still picking");
+    let before = refs(h.state());
+    h.state_mut().session.input(cadcraft_engine::Input::Point(Vec2::new(30.0, 30.0))).unwrap();
+    h.run_steps(2);
+    assert_eq!(refs(h.state()), before, "with drag on the first click only fixes the point");
+    assert!(h.state().session.prompt_text().contains("Specify rotation angle"), "{}", h.state().session.prompt_text());
+    // The angle field normalizes its value to 0–360°.
+    assert_eq!(ksparts::normalize_angle_deg(360.0), 0.0);
+    assert_eq!(ksparts::normalize_angle_deg(370.0), 10.0);
+    assert_eq!(ksparts::normalize_angle_deg(-90.0), 270.0);
+    h.state_mut().session.cancel();
+    h.run_steps(2);
 }
 
 #[test]
@@ -1066,6 +1130,15 @@ fn palette_labels_are_translated_to_korean() {
         ("Click points in the drawing to place 1:1 blocks; Esc ends the placement", "도면 위를 클릭할 때마다 1:1로 배치합니다 · Esc로 종료"),
         ("Rotate 90°", "회전 90°"),
         ("Rotate the inserted block by 90° counter-clockwise (current {deg}°)", "삽입 방향을 90°씩 반시계 방향으로 회전합니다 (현재 {deg}°)"),
+        ("Drag angle on insert", "삽입 시 각도 드래그"),
+        (
+            "Rotation angle of the inserted part (0–360°): type or drag to set any angle",
+            "삽입 부품의 회전 각도 (0–360°): 직접 입력하거나 끌어 원하는 각도로 지정",
+        ),
+        (
+            "After clicking the insertion point, move the mouse to set the angle: click to place, Shift = 15° steps, Enter = fixed angle, Esc = cancel",
+            "삽입점을 클릭한 뒤 마우스로 각도를 지정합니다: 클릭 확정 · Shift = 15° 단위 · Enter = 고정 각도 · Esc = 취소",
+        ),
         // Existing labels the palette reuses.
         ("Standard series", "규격 계열"),
         ("KS Annex", "KS 부속서"),
@@ -1096,6 +1169,7 @@ fn palette_labels_are_translated_to_korean() {
         ("Insert into Drawing (continuous)", "插入图纸 (连续)"),
         ("Show set plate", "显示装配板"),
         ("Rotate 90°", "旋转 90°"),
+        ("Drag angle on insert", "插入时拖动角度"),
         ("KS part angle", "L型钢"),
         ("KS part channel", "槽钢"),
         ("KS part flat bar", "扁钢"),

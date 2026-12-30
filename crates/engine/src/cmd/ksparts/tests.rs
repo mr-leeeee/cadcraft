@@ -727,6 +727,194 @@ fn continuous_placement_inserts_per_point_until_esc() {
     assert_eq!(inserts(&s), after2, "ending inserts nothing more");
 }
 
+/// Number of `INSERT` references in the model.
+fn insert_count(s: &Session) -> usize {
+    s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_))).count()
+}
+
+/// LwPolyline vertices of preview/block entities relative to `at`, in emission order.
+fn polys(kinds: &[EntityKind], at: Vec2) -> Vec<Vec<(f64, f64)>> {
+    kinds
+        .iter()
+        .filter_map(|k| match k {
+            EntityKind::LwPolyline(p) => Some(p.vertices.iter().map(|v| (v.p.x - at.x, v.p.y - at.y)).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// LwPolyline vertices of the `index`-th inserted block's definition (block base = origin).
+fn inserted_block_polys(s: &Session, index: usize) -> Vec<Vec<(f64, f64)>> {
+    let d = s.doc().unwrap();
+    let ins = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i.clone()),
+            _ => None,
+        })
+        .nth(index)
+        .expect("an INSERT in the model");
+    let blk = d.block(&ins.block).expect("the inserted block is defined");
+    blk.entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::LwPolyline(p) => Some(p.vertices.iter().map(|v| (v.p.x, v.p.y)).collect()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether two polygon lists match within 1e-6 mm.
+fn same_polys(a: &[Vec<(f64, f64)>], b: &[Vec<(f64, f64)>]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| p.len() == q.len() && p.iter().zip(q).all(|((x1, y1), (x2, y2))| (x1 - x2).abs() < 1e-6 && (y1 - y2).abs() < 1e-6))
+}
+
+#[test]
+fn drag_angle_helpers_normalize_and_snap_to_15_degrees() {
+    assert_eq!(DRAG_ANGLE_SNAP_DEG, 15.0);
+    for (raw, want) in [(0.0, 0.0), (30.0, 30.0), (360.0, 0.0), (370.0, 10.0), (-90.0, 270.0), (720.0, 0.0), (-1e-12, 0.0)] {
+        assert!((normalize_angle_deg(raw) - want).abs() < 1e-9, "normalize {raw} → {}", normalize_angle_deg(raw));
+    }
+    assert_eq!(normalize_angle_deg(f64::NAN), 0.0);
+    assert_eq!(normalize_angle_deg(f64::INFINITY), 0.0);
+    // Direction from the anchor: 0°, 30°, 45°, 135°, 180°, 270°, 315°.
+    let o = Vec2::new(10.0, 5.0);
+    let at = |deg: f64| o + Vec2::from_angle(deg.to_radians()) * 7.0;
+    for deg in [0.0, 30.0, 45.0, 135.0, 180.0, 270.0, 315.0] {
+        assert!((drag_angle_deg(o, at(deg)) - deg).abs() < 1e-9, "{deg}: {}", drag_angle_deg(o, at(deg)));
+        assert!((drag_rotation_deg(o, at(deg), false) - deg).abs() < 1e-9);
+    }
+    // Shift snaps to 15° steps; without Shift the exact direction is kept.
+    assert!((drag_rotation_deg(o, at(44.0), true) - 45.0).abs() < 1e-9);
+    assert!((drag_rotation_deg(o, at(44.0), false) - 44.0).abs() < 1e-9);
+    assert!(drag_rotation_deg(o, at(7.0), true).abs() < 1e-9);
+    assert!((drag_rotation_deg(o, at(8.0), true) - 15.0).abs() < 1e-9);
+    assert!(drag_rotation_deg(o, at(354.0), true).abs() < 1e-9, "354° rounds to 360° → 0°");
+    assert!((drag_rotation_deg(o, at(352.0), true) - 345.0).abs() < 1e-9, "352° rounds to 345°");
+    assert!((snap_angle_deg(135.0, 15.0) - 135.0).abs() < 1e-9);
+    assert!((snap_angle_deg(100.0, 15.0) - 105.0).abs() < 1e-9);
+    assert!((snap_angle_deg(30.0, 0.0) - 30.0).abs() < 1e-9, "a bad step only normalizes");
+    assert_eq!(format_angle_deg(30.0), "30°");
+    assert_eq!(format_angle_deg(22.5), "22.5°");
+    assert_eq!(format_angle_deg(359.99), "0°");
+    assert_eq!(format_angle_deg(-90.0), "270°");
+    assert_eq!(format_angle_deg(f64::NAN), "0°");
+}
+
+#[test]
+fn drag_rotation_fixes_the_point_then_places_the_preview_angle() {
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    let before = insert_count(&s);
+    let params = json!({ "category": "fastener", "kind": "hex_nut", "series": "ks", "size": "M10", "rotation": 0, "rotate_drag": true });
+    s.start_ksparts_placement(&params).unwrap();
+    let anchor = Vec2::new(10.0, 10.0);
+    // First click fixes the insertion point: nothing is inserted yet, the angle prompt is next.
+    s.input(Input::Point(anchor)).unwrap();
+    assert_eq!(insert_count(&s), before, "the first click only fixes the insertion point");
+    assert!(s.running.is_some());
+    assert_eq!(s.current_prompt().unwrap().message, "Specify rotation angle");
+    // Preview at 0° and at 30° (40 mm from the anchor).
+    let cursor = anchor + Vec2::from_angle(30f64.to_radians()) * 40.0;
+    let m = &s.running.as_ref().unwrap().machine;
+    let pv0 = m.preview(&s, anchor + Vec2::new(40.0, 0.0));
+    let pv30 = m.preview(&s, cursor);
+    assert!(pv30.iter().any(|k| matches!(k, EntityKind::Text(t) if t.value == "30°")), "the angle label shows 30°");
+    let dashes = pv30.iter().filter(|k| matches!(k, EntityKind::Line(_))).count();
+    assert!(dashes >= 2, "dashed reference line from the anchor: {dashes} dashes");
+    assert_eq!(m.live_value(&s, cursor).as_deref(), Some("30°"));
+    // The 30° preview is the 0° preview turned 30° about the anchor.
+    let p0 = polys(&pv0, anchor);
+    let p30 = polys(&pv30, anchor);
+    assert!(!p0.is_empty());
+    let a = 30f64.to_radians();
+    let turned: Vec<Vec<(f64, f64)>> =
+        p0.iter().map(|poly| poly.iter().map(|(x, y)| (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos())).collect()).collect();
+    assert!(same_polys(&turned, &p30), "the 30° preview is the part turned 30°");
+    // Second click places the block at the anchor, exactly the preview geometry.
+    s.input(Input::Point(cursor)).unwrap();
+    assert_eq!(insert_count(&s), before + 1);
+    assert!(same_polys(&p30, &inserted_block_polys(&s, 0)), "the placed block matches the 30° preview");
+    assert!(s.running.is_some(), "continuous placement goes back to the insertion point");
+    assert_eq!(s.current_prompt().unwrap().message, "Specify insertion point (Esc to finish)");
+}
+
+#[test]
+fn drag_rotation_shift_snap_enter_fixed_angle_and_esc() {
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    let params = json!({ "category": "fastener", "kind": "hex_nut", "series": "ks", "size": "M10", "rotation": 90, "rotate_drag": true });
+    s.start_ksparts_placement(&params).unwrap();
+    // 135° drag: anchor (0,0), cursor 40 mm at 135°.
+    s.input(Input::Point(Vec2::ZERO)).unwrap();
+    let cursor = Vec2::from_angle(135f64.to_radians()) * 40.0;
+    let m = &s.running.as_ref().unwrap().machine;
+    let pv135 = m.preview(&s, cursor);
+    assert!(pv135.iter().any(|k| matches!(k, EntityKind::Text(t) if t.value == "135°")));
+    assert_eq!(m.live_value(&s, cursor).as_deref(), Some("135°"));
+    // Shift snaps a 130° cursor to the 135° step in the preview and the angle box.
+    s.shift_down = true;
+    let off = Vec2::from_angle(130f64.to_radians()) * 40.0;
+    let pv_snap = s.running.as_ref().unwrap().machine.preview(&s, off);
+    assert!(pv_snap.iter().any(|k| matches!(k, EntityKind::Text(t) if t.value == "135°")), "Shift snapped 130° to 135°");
+    assert_eq!(s.running.as_ref().unwrap().machine.live_value(&s, off).as_deref(), Some("135°"));
+    assert!(same_polys(&polys(&pv135, Vec2::ZERO), &polys(&pv_snap, Vec2::ZERO)), "Shift keeps the snapped preview");
+    // A Shift click places at the snapped angle (s.shift_down is what the canvas sets on Shift+click).
+    s.input(Input::Point(off)).unwrap();
+    assert_eq!(insert_count(&s), 1);
+    assert!(same_polys(&polys(&pv135, Vec2::ZERO), &inserted_block_polys(&s, 0)), "the placed block is the 135° preview");
+    s.shift_down = false;
+    // Enter while the angle is being set places at the fixed palette angle (90°) and keeps placing.
+    s.input(Input::Point(Vec2::new(100.0, 50.0))).unwrap();
+    assert_eq!(insert_count(&s), 1);
+    s.input(Input::Enter).unwrap();
+    assert_eq!(insert_count(&s), 2, "Enter placed at the fixed angle");
+    assert!(s.running.is_some(), "placement continues after Enter");
+    let fixed_preview = s.running.as_ref().unwrap().machine.preview(&s, Vec2::new(5.0, 5.0));
+    assert!(same_polys(&polys(&fixed_preview, Vec2::new(5.0, 5.0)), &inserted_block_polys(&s, 1)), "Enter used the fixed 90° part");
+    // A typed angle places at that angle.
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    s.input(Input::Text("30".into())).unwrap();
+    assert_eq!(insert_count(&s), 3, "a typed 30° placed the block");
+    assert!(s.running.is_some());
+    // Esc in the angle phase cancels the fixed point and ends the placement, inserting nothing.
+    s.input(Input::Point(Vec2::new(200.0, 200.0))).unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Specify rotation angle");
+    s.input(Input::Cancel).unwrap();
+    assert_eq!(insert_count(&s), 3, "Esc inserted nothing");
+    assert!(s.running.is_none(), "Esc ends the placement");
+}
+
+#[test]
+fn rotate_drag_off_keeps_single_click_fixed_angle_placement() {
+    let mut s = Session::new();
+    s.execute("new", &json!({})).unwrap();
+    let base = json!({ "category": "fastener", "kind": "hex_nut", "series": "ks", "size": "M10" });
+    // The 45° fixed placement (toggle off): one click places, no angle prompt.
+    let mut p45 = base.clone();
+    p45["rotation"] = json!(45);
+    p45["rotate_drag"] = json!(false);
+    s.start_ksparts_placement(&p45).unwrap();
+    let pv45 = polys(&s.running.as_ref().unwrap().machine.preview(&s, Vec2::new(80.0, 40.0)), Vec2::new(80.0, 40.0));
+    s.input(Input::Point(Vec2::new(80.0, 40.0))).unwrap();
+    assert_eq!(insert_count(&s), 1, "one click places with the toggle off");
+    assert!(s.running.is_some() && s.current_prompt().unwrap().message == "Specify insertion point (Esc to finish)");
+    assert!(same_polys(&pv45, &inserted_block_polys(&s, 0)), "the placed block is the 45° preview");
+    // It is the 0° drawing turned 45°.
+    s.start_ksparts_placement(&base).unwrap();
+    let pv0 = polys(&s.running.as_ref().unwrap().machine.preview(&s, Vec2::ZERO), Vec2::ZERO);
+    let a = 45f64.to_radians();
+    let turned: Vec<Vec<(f64, f64)>> =
+        pv0.iter().map(|poly| poly.iter().map(|(x, y)| (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos())).collect()).collect();
+    assert!(same_polys(&turned, &pv45), "the fixed 45° part is the 0° part turned 45°");
+    s.input(Input::Cancel).ok();
+    assert!(s.running.is_none());
+}
+
 #[test]
 fn existing_ksparts_layer_settings_are_kept_and_missing_layers_get_the_defaults() {
     let mut s = Session::new();
