@@ -2111,4 +2111,10 @@ menu	Util	유틸
 	Fill this recommended value into the input box	이 추천값을 위 입력칸에 채웁니다
 	Grip length T (mm)	체결 길이 T (mm)
 	Clamped grip length T, from the bolt head bearing face to the clamped plate face; changing it updates the bolt length L	볼트 머리 아래 착좌면에서 판 바깥면까지의 체결 길이 T입니다. 바꾸면 볼트 길이 L이 자동으로 다시 계산됩니다
-	On the drawing: drag direction = angle, drag distance = grip length T	도면 드래그: 방향 = 회전 각도, 거리 = 체결 길이 T
+	On the drawing: drag direction = angle, drag distance = grip length T	도면에서: 드래그 방향 = 각도, 거리 = 체결 길이 T
+	Grip length T in drawing	도면에서 체결 길이 T
+	Fixed T	고정 T
+	Drag T	드래그 T
+	Keep the palette grip length T (and bolt length L) while dragging: the drag only sets the rotation angle	팔레트에 입력한 체결 길이 T(와 볼트 길이 L)를 그대로 두고, 드래그는 회전 각도만 정합니다
+	The drag distance sets the grip length T (0.5 mm steps, 1 mm with Shift) and the bolt length L follows it	드래그 거리로 체결 길이 T를 정하고(0.5mm 스냅, Shift 시 1mm) 볼트 길이 L이 따라 바뀝니다
+	On the drawing: drag direction = angle (T fixed)	도면에서: 드래그 방향 = 각도 (T 고정)

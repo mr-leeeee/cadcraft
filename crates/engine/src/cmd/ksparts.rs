@@ -2058,9 +2058,13 @@ struct KsPartsM {
     /// Drag the angle after the insertion point click: 1st click fixes the point, the mouse sets
     /// the angle, the 2nd click places; off keeps the single-click placement of v5.16.
     rotate_drag: bool,
-    /// Set assembly whose grip length `T` the drag also sets (palette `mode: set`); `None` keeps
-    /// the angle-only drag of v5.17.
+    /// Set assembly whose grip length `T` the drag also sets (`grip_drag: true`, `mode: set`);
+    /// `None` keeps the angle-only drag: the fixed `T` of the palette (the default, v5.18.2) or
+    /// a part without a set (v5.17).
     grip: Option<GripDrag>,
+    /// The placement is a set assembly (`mode: set`): its grip length `T` stays at the palette
+    /// value unless `grip` drags it.
+    fixed_set: bool,
     /// The palette's fixed grip length `T` and bolt length `L` (mm): what Enter places.
     fixed_t: f64,
     fixed_l: f64,
@@ -2081,8 +2085,9 @@ impl KsPartsM {
         if (cursor - anchor).len() <= 1e-9 { self.fixed_rotation } else { drag_rotation_deg(anchor, cursor, shift) }
     }
 
-    /// The set assembly the drag at `cursor` gives: `(drawing, label)`. Without a grip drag the
-    /// palette drawing is only turned to the dragged angle.
+    /// The drawing the drag at `cursor` gives: `(drawing, label)`. Without a grip drag (`grip_drag`
+    /// off, the default) the palette drawing is only turned to the dragged angle and its grip
+    /// length `T` (and bolt length `L`) stays as the palette has it.
     fn drag_drawing(&self, anchor: Vec2, cursor: Vec2, shift: bool) -> (KsDrawing, String) {
         let deg = self.angle_at(anchor, cursor, shift);
         if let Some(grip) = &self.grip {
@@ -2144,8 +2149,10 @@ impl Interactive for KsPartsM {
     /// running for the next point; Esc (or Enter) ends it. With drag rotation (`rotate_drag`), the
     /// first click fixes the point, the mouse sets the angle (Shift = 15° steps), and the second
     /// click places it; Enter places at the fixed angle; a typed number is an angle in degrees.
-    /// For a set assembly the distance from the fixed point is also the grip length `T` (0.5 mm
-    /// steps, 1 mm with Shift) and the bolt length `L` follows from it.
+    /// With `grip_drag: true` a set assembly also takes the distance from the fixed point as the
+    /// grip length `T` (0.5 mm steps, 1 mm with Shift) and the bolt length `L` follows from it;
+    /// with the default `grip_drag: false` (`고정 T`) the drag only sets the angle and the palette
+    /// `T` / `L` stay fixed.
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         match i {
             Input::Cancel => Ok(Step::Cancel),
@@ -2165,6 +2172,13 @@ impl Interactive for KsPartsM {
                         s.echo(format!(
                             "기준점 고정: 마우스로 각도·체결 길이 T를 지정하세요 — 클릭 확정 · Shift 15°·{}mm 스냅 · Enter 고정 T={} L={} ({}°) · Esc 취소",
                             fmt_len(DRAG_GRIP_SHIFT_STEP_MM),
+                            fmt_len(self.fixed_t),
+                            fmt_len(self.fixed_l),
+                            format_angle_deg(self.fixed_rotation)
+                        ));
+                    } else if self.fixed_set {
+                        s.echo(format!(
+                            "기준점 고정: 마우스로 각도만 지정하세요 (체결 길이 T={} L={} 고정) — 클릭 확정 · Shift 15° 스냅 · Enter 고정 {}° · Esc 취소",
                             fmt_len(self.fixed_t),
                             fmt_len(self.fixed_l),
                             format_angle_deg(self.fixed_rotation)
@@ -2238,21 +2252,32 @@ impl Session {
     /// JSON parameters without `at`): the drawing is computed now, follows the cursor and is
     /// placed at each clicked point 1:1 until Esc ends the command. With `rotate_drag: true` the
     /// first click fixes the point and the mouse drags the angle (see [`KsPartsM`]); for a hex
-    /// bolt set assembly (`mode: set`) the distance dragged is the grip length `T` and the bolt
-    /// length `L` is the recommended 5 mm step for it ([`set_length_for_grip`]).
+    /// bolt set assembly (`mode: set`) only `grip_drag: true` (`드래그 T`) also takes the distance
+    /// dragged as the grip length `T` and the bolt length `L` as the recommended 5 mm step for it
+    /// ([`set_length_for_grip`]). The default `grip_drag: false` (`고정 T`) keeps the palette `T`
+    /// and `L` and the drag only sets the angle.
     pub fn start_ksparts_placement(&mut self, params: &Value) -> Result<()> {
         let prep = prepare(params).map_err(|m| bad("ksparts", m))?;
         let fixed_rotation = rotation_param(params);
         let rotate_drag = params.get("rotate_drag").and_then(Value::as_bool).unwrap_or(false);
-        // A hex bolt set assembly with a complete set drags its grip length T as well: the drag's
-        // distance sets T and the recommended L = ceil_5mm(T + washers + nut + 2P), so the placed
-        // block's attributes (SPEC, LENGTH, UNIT_MASS, MASS) and the BOM follow the drag.
+        let grip_drag = rotate_drag && params.get("grip_drag").and_then(Value::as_bool).unwrap_or(false);
+        // A hex bolt set assembly with `grip_drag: true` and a complete set drags its grip length T
+        // as well: the drag's distance sets T and the recommended L = ceil_5mm(T + washers + nut +
+        // 2P), so the placed block's attributes (SPEC, LENGTH, UNIT_MASS, MASS) and the BOM follow
+        // the drag. Without `grip_drag` the palette T and L stay fixed (`고정 T`).
         let fastener = if rotate_drag { parse_fastener_params(params).ok() } else { None };
-        let (grip, fixed_t, fixed_l) = match fastener {
+        let set_fastener = match fastener {
             Some(f) if f.mode == InsertMode::Set && f.kind.supports_set() && set_length_for_grip(f.kind, f.series, &f.size, f.plate_t).is_some() => {
-                (Some(GripDrag { kind: f.kind, series: f.series, size: f.size }), f.plate_t, f.length)
+                Some(f)
             }
-            _ => (None, 0.0, 0.0),
+            _ => None,
+        };
+        let (grip, fixed_set, fixed_t, fixed_l) = match set_fastener {
+            Some(f) => {
+                let grip = if grip_drag { Some(GripDrag { kind: f.kind, series: f.series, size: f.size }) } else { None };
+                (grip, true, f.plate_t, f.length)
+            }
+            None => (None, false, 0.0, 0.0),
         };
         let enabled = crate::find_command("ksparts").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
         self.launch_interactive(
@@ -2267,6 +2292,7 @@ impl Session {
                 fixed_rotation,
                 rotate_drag,
                 grip,
+                fixed_set,
                 fixed_t,
                 fixed_l,
                 anchor: None,

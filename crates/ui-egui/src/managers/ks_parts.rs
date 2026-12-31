@@ -546,6 +546,10 @@ struct State {
     /// the point, the mouse sets the angle (Shift = 15° snap), the 2nd click places; off places
     /// at the fixed angle on the first click.
     rotate_drag: bool,
+    /// Set assembly only: `false` (`고정 T`, default) keeps the palette grip length `T` (and its
+    /// bolt length `L`) while the drag only sets the angle; `true` (`드래그 T`) also sets `T` from
+    /// the drag distance and recomputes `L`.
+    grip_drag: bool,
     zoom: f32,
     pan: egui::Vec2,
     error: Option<String>,
@@ -621,6 +625,7 @@ impl State {
             bom_view: false,
             rotation_deg: 0.0,
             rotate_drag: true,
+            grip_drag: false,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             error: None,
@@ -653,6 +658,7 @@ impl State {
                 m.insert("mode".into(), json!(self.mode.key()));
                 if self.mode == InsertMode::Set && self.kind.supports_set() {
                     m.insert("T".into(), json!(self.plate_t));
+                    m.insert("grip_drag".into(), json!(self.grip_drag));
                 }
                 m.insert("view".into(), json!(self.view.key()));
                 m.insert("include_plate".into(), json!(self.include_plate));
@@ -1487,9 +1493,25 @@ fn draw_fastener_inputs(ui: &mut egui::Ui, st: &mut State) {
         && st.kind.supports_set()
         && let Some(min_l) = min_set_length(st.kind, st.series, &st.size, st.plate_t)
     {
+        // How the drawing drag treats the grip length T: keep the palette T (fixed, default) or
+        // take T from the drag distance (drag T) and let L follow it.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(crate::i18n::t("Grip length T in drawing")).weak());
+            ui.selectable_value(&mut st.grip_drag, false, crate::i18n::t("Fixed T")).on_hover_text(crate::i18n::t(
+                "Keep the palette grip length T (and bolt length L) while dragging: the drag only sets the rotation angle",
+            ));
+            ui.selectable_value(&mut st.grip_drag, true, crate::i18n::t("Drag T")).on_hover_text(crate::i18n::t(
+                "The drag distance sets the grip length T (0.5 mm steps, 1 mm with Shift) and the bolt length L follows it",
+            ));
+        });
         ui.label(RichText::new(crate::tf!("Min recommended L = {l} mm", l = ks_parts_number(min_l))).monospace().weak());
         if st.rotate_drag {
-            ui.label(RichText::new(crate::i18n::t("On the drawing: drag direction = angle, drag distance = grip length T")).weak());
+            let hint = if st.grip_drag {
+                "On the drawing: drag direction = angle, drag distance = grip length T"
+            } else {
+                "On the drawing: drag direction = angle (T fixed)"
+            };
+            ui.label(RichText::new(crate::i18n::t(hint)).weak());
         }
     }
     ui.label(RichText::new(crate::i18n::t("Thread: KS simple line")).weak());

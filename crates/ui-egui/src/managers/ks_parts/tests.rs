@@ -255,6 +255,80 @@ fn set_grip_change_recomputes_the_recommended_length_in_params() {
 }
 
 #[test]
+fn grip_drag_option_defaults_to_fixed_t_and_sends_the_flag_only_for_a_set() {
+    let _g = lock();
+    let app = app_with_drawing();
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid_of(&app));
+    assert!(!st.grip_drag, "고정 T is the default (grip_drag = false)");
+    // Single mode sends neither T nor grip_drag: both belong to the set assembly.
+    assert!(st.params().get("grip_drag").is_none());
+    st.mode = InsertMode::Set;
+    st.apply_set_grip();
+    let p = st.params();
+    assert_eq!(p["grip_drag"], json!(false), "set assembly defaults to 고정 T");
+    assert_eq!((p["T"].clone(), p["L"].clone()), (json!(20.0), json!(40.0)));
+    // Selecting 드래그 T sends grip_drag = true while the palette T and L stay as they were.
+    st.grip_drag = true;
+    let p = st.params();
+    assert_eq!(p["grip_drag"], json!(true), "드래그 T sends grip_drag");
+    assert_eq!((p["T"].clone(), p["L"].clone()), (json!(20.0), json!(40.0)), "the palette T and L are unchanged by the flag");
+    // A part without a set leaves set mode and never sends grip_drag.
+    st.mode = InsertMode::Set;
+    st.size = "M42".into();
+    st.normalize_fastener();
+    assert_eq!(st.mode, InsertMode::Single, "M42 has no set");
+    assert!(st.params().get("grip_drag").is_none());
+    st.grip_drag = false;
+}
+
+#[test]
+fn grip_t_choices_show_only_for_a_set_and_switch_the_drawing_hint() {
+    let _g = lock();
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let app = app_with_drawing();
+    let uid = uid_of(&app);
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .with_accessibility_check(false)
+        // The bolt summary lines carry Korean text; the headless test has no Korean face.
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
+    let mut st = State::new(KS_PARTS_GEN.load(Ordering::Relaxed), uid);
+    st.open = true;
+    st.mode = InsertMode::Single;
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+    assert!(h.query_by_label("Fixed T").is_none() && h.query_by_label("Drag T").is_none(), "the T option shows only in set mode");
+
+    // Set mode: both choices appear, 고정 T is selected and the hint says the drag only sets the angle.
+    let mut st = state_of(&h.ctx);
+    st.mode = InsertMode::Set;
+    st.apply_set_grip();
+    set_temp(&h.ctx, STATE_KEY, st);
+    h.run_steps(2);
+    assert!(!state_of(&h.ctx).grip_drag, "고정 T is the default");
+    h.get_by_label("Fixed T");
+    h.get_by_label("Drag T");
+    h.get_by_label("On the drawing: drag direction = angle (T fixed)");
+
+    // Selecting 드래그 T switches the hint and the params JSON the engine receives.
+    h.get_by_label("Drag T").click();
+    h.run_steps(2);
+    assert!(state_of(&h.ctx).grip_drag, "the click turned 드래그 T on");
+    assert_eq!(state_of(&h.ctx).params()["grip_drag"], json!(true));
+    h.get_by_label("On the drawing: drag direction = angle, drag distance = grip length T");
+    assert!(h.query_by_label("On the drawing: drag direction = angle (T fixed)").is_none(), "the fixed-T hint is replaced");
+
+    // Back to 고정 T.
+    h.get_by_label("Fixed T").click();
+    h.run_steps(2);
+    assert!(!state_of(&h.ctx).grip_drag);
+    assert_eq!(state_of(&h.ctx).params()["grip_drag"], json!(false));
+    h.get_by_label("On the drawing: drag direction = angle (T fixed)");
+}
+
+#[test]
 fn view_and_option_choices_flow_into_the_engine_params() {
     let _g = lock();
     let app = app_with_drawing();

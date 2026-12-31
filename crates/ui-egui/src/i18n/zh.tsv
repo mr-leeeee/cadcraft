@@ -2143,4 +2143,10 @@ menu	Util	实用工具
 	Fill this recommended value into the input box	将此推荐值填入上方输入框
 	Grip length T (mm)	夹紧长度 T (mm)
 	Clamped grip length T, from the bolt head bearing face to the clamped plate face; changing it updates the bolt length L	从螺栓头承压面到被夹板外表面的夹紧长度 T；修改后自动更新螺栓长度 L
-	On the drawing: drag direction = angle, drag distance = grip length T	在图面上拖动：方向 = 旋转角度，距离 = 夹紧长度 T
+	On the drawing: drag direction = angle, drag distance = grip length T	在图面上：拖动方向 = 角度，距离 = 夹紧长度 T
+	Grip length T in drawing	图面中的夹紧长度 T
+	Fixed T	固定 T
+	Drag T	拖动 T
+	Keep the palette grip length T (and bolt length L) while dragging: the drag only sets the rotation angle	拖动时保持面板输入的夹紧长度 T（及螺栓长度 L），拖动只决定旋转角度
+	The drag distance sets the grip length T (0.5 mm steps, 1 mm with Shift) and the bolt length L follows it	拖动距离决定夹紧长度 T（0.5mm 步进，按住 Shift 为 1mm），螺栓长度 L 随之更新
+	On the drawing: drag direction = angle (T fixed)	在图面上：拖动方向 = 角度（T 固定）

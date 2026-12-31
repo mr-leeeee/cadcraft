@@ -1226,8 +1226,8 @@ fn set_grip_drag_sets_t_the_bolt_length_geometry_and_all_eight_attributes() {
     use cadcraft_doc::EntityKind;
     let mut s = Session::new();
     s.execute("new", &json!({})).unwrap();
-    // Palette set assembly: M12×40 at T = 20 (recommended), rotation 0, drag on.
-    let params = json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 40, "T": 20, "mode": "set", "rotation": 0, "rotate_drag": true });
+    // Palette set assembly: M12×40 at T = 20 (recommended), rotation 0, drag on, drag T on.
+    let params = json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 40, "T": 20, "mode": "set", "rotation": 0, "rotate_drag": true, "grip_drag": true });
     s.start_ksparts_placement(&params).unwrap();
     let anchor = Vec2::new(100.0, 50.0);
     s.input(Input::Point(anchor)).unwrap();
@@ -1322,6 +1322,86 @@ fn set_grip_drag_sets_t_the_bolt_length_geometry_and_all_eight_attributes() {
     s.input(Input::Cancel).unwrap();
     assert_eq!(insert_count(&s), 2, "Esc inserted nothing");
     assert!(s.running.is_none(), "Esc ends the placement");
+}
+
+#[test]
+fn set_grip_drag_off_keeps_the_palette_t_and_only_drags_the_angle() {
+    use cadcraft_doc::EntityKind;
+    // v5.18.2 `고정 T` (grip_drag missing or false): the drag direction is the angle only; the
+    // distance dragged (30 mm here) never overwrites the palette grip length T=20 and L=40.
+    for params in [
+        json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 40, "T": 20, "mode": "set", "rotation": 0, "rotate_drag": true }),
+        json!({ "category": "fastener", "kind": "hex_bolt_partial", "series": "ks", "size": "M12", "L": 40, "T": 20, "mode": "set", "rotation": 0, "rotate_drag": true, "grip_drag": false }),
+    ] {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.start_ksparts_placement(&params).unwrap();
+        let anchor = Vec2::new(100.0, 50.0);
+        s.input(Input::Point(anchor)).unwrap();
+        assert_eq!(insert_count(&s), 0, "the first click only fixes the basepoint");
+        // Drag 30.2 mm to 180° (left): a grip drag would give T=30 / L=50, `고정 T` keeps T=20 / L=40.
+        let cursor = anchor + Vec2::from_angle(std::f64::consts::PI) * 30.2;
+        let m = &s.running.as_ref().unwrap().machine;
+        let pv = m.preview(&s, cursor);
+        let texts: Vec<&str> = pv.iter().filter_map(|k| if let EntityKind::Text(t) = k { Some(t.value.as_str()) } else { None }).collect();
+        assert!(texts.contains(&"180°"), "angle-only drag readout: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("T=")), "no grip length readout with `고정 T`: {texts:?}");
+        assert_eq!(m.live_value(&s, cursor).as_deref(), Some("180°"), "the value box shows only the dragged angle");
+        // The preview is the palette set (T=20, L=40) turned to 180°.
+        let expected = compute_fastener(&FastenerInput {
+            kind: PartKind::HexBoltPartial,
+            series: Series::Ks,
+            size: "M12".into(),
+            length: 40.0,
+            mode: InsertMode::Set,
+            plate_t: 20.0,
+            view: FastenerView::Front,
+            options: clean(),
+            rotation_deg: 180.0,
+        })
+        .unwrap();
+        let pv_polys = polys(&pv, anchor);
+        // The second click places that same set at the anchor: attributes and BOM keep T=20 / L=40.
+        s.input(Input::Point(cursor)).unwrap();
+        assert_eq!(insert_count(&s), 1);
+        assert!(same_polys(&pv_polys, &inserted_block_polys(&s, 0)), "the placed block is the fixed T=20 / L=40 assembly");
+        let doc = s.doc().unwrap();
+        let ins = doc
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Insert(i) => Some(i.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let attr = |tag: &str| ins.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+        assert_eq!((attr("SPEC"), attr("LENGTH")), ("M12×40", "40"), "`고정 T` keeps the palette T=20 / L=40");
+        assert_eq!(attr("MASS"), fmt_mass_attr(expected.mass_kg));
+        let table = scan_bom(s.doc().unwrap());
+        assert_eq!(table.rows.len(), 1);
+        assert_eq!((table.rows[0].spec.as_str(), table.rows[0].length.as_str()), ("M12×40", "40"));
+        // A drag at another angle still leaves T and L alone (45° over 60 mm).
+        s.input(Input::Point(Vec2::new(200.0, 50.0))).unwrap();
+        let far = Vec2::new(200.0, 50.0) + Vec2::from_angle(45f64.to_radians()) * 60.0;
+        assert_eq!(s.running.as_ref().unwrap().machine.live_value(&s, far).as_deref(), Some("45°"));
+        s.input(Input::Point(far)).unwrap();
+        assert_eq!(insert_count(&s), 2);
+        let last = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Insert(i) => Some(i.clone()),
+                _ => None,
+            })
+            .nth(1)
+            .unwrap();
+        let attr2 = |tag: &str| last.attribs.iter().find(|a| a.tag == tag).map(|a| a.text.value.as_str()).unwrap_or("");
+        assert_eq!((attr2("SPEC"), attr2("LENGTH")), ("M12×40", "40"), "60 mm drag still keeps T=20 / L=40");
+        s.input(Input::Cancel).unwrap();
+        assert!(s.running.is_none());
+    }
 }
 
 #[test]
