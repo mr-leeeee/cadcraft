@@ -221,6 +221,8 @@ fn ckcalc_applies_operations_keeping_text_around_numbers_and_undoes() {
     assert_eq!(contents(&s, c), "1,020.5", "thousands commas are kept");
     s.undo().unwrap();
     assert_eq!(contents(&s, a), "EL.=+100.0");
+    // Undo leaves nothing selected, so select the texts again before the next operation.
+    select(&mut s, &[a, b, c]);
     // Multiply and divide work too, and division by zero is refused.
     run(&mut s, "ckcalc", json!({ "op": "*", "value": 2 }));
     assert_eq!(contents(&s, b), "A 20 B");
