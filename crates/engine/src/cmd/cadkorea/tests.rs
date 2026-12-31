@@ -1351,11 +1351,12 @@ fn ckholetable_numbers_sorted_circles_draws_the_table_and_returns_csv() {
     for want in ["번호", "지름", "H1", "Ø3", "H3", "Ø4", "15"] {
         assert!(values.iter().any(|v| v == want), "table has {want}: {values:?}");
     }
-    // Undo removes the whole table.
+    // Undo removes the whole table (and clears the selection).
     s.undo().unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 3, "the drawn table is undoable");
 
     // Sort Y then X, no drawing: (10,5) H1, (20,5) H2, (10,15) H3.
+    select(&mut s, &[c1, c2, c3]);
     let r = run(&mut s, "ckholetable", json!({ "sort": "yx", "draw": false, "prefix": "P" }));
     let rows = r["rows"].as_array().unwrap();
     assert_eq!(rows[0]["label"], "P1");
@@ -1453,6 +1454,7 @@ fn ckarclen_measures_an_arc_and_copies_evenly_along_it() {
     // A spacing of 5 along a radius-10 arc is 0.5 rad: floor(1.5708 / 0.5) = 3 copies.
     s.undo().unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 1);
+    select(&mut s, &[a]);
     let r = run(&mut s, "ckarclen", json!({ "spacing": 5.0 }));
     assert_eq!(r["copies"], 3);
     s.undo().unwrap();

@@ -94,7 +94,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "{handles? (default: selection), placeText?: bool (default false; also place the result as a TEXT), at?: [x, y] (default just below the selection), height?: number (default 2.5), decimals?: integer 0..10 (default 4)} → {count, total, average, skipped, placedHandle, message}: total, count and average length of the selected lines, arcs, circles and polylines",
         ),
         CommandSpec::new("ckflat", "Flatten to Z = 0", run_ckflat).params(
-            "{handles? (default: selection), all?: bool (default false; the whole current space when nothing is selected)} → {flattened, changed, skipped, message}: sets the Z of lines, points, circles, arcs, ellipses, polylines, text, mtext, solids, leaders and block references to 0",
+            "{handles? (default: selection), all?: bool (default false; the whole current space instead of the selection)} → {flattened, changed, skipped, message}: sets the Z of lines, points, circles, arcs, ellipses, polylines, text, mtext, solids, leaders and block references to 0",
         ),
         CommandSpec::new("ckrad", "Circle Radius", run_ckrad)
             .params("{handles? (default: selection), radius: number > 0} → {updated, skipped, radius, message}: gives every selected circle the same radius"),
@@ -284,13 +284,12 @@ fn flatten_kind(k: &mut EntityKind) -> Option<bool> {
 
 fn run_ckflat(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "ckflat";
-    let explicit = p.get("handles").is_some_and(|v| !v.is_null());
     let hs = targets(s, p)?;
-    let all = bool_or(p, "all", false) || (hs.is_empty() && !explicit);
+    let all = bool_or(p, "all", false);
     if hs.is_empty() && !all {
-        return Err(bad(cmd, "높이를 0으로 맞출 객체를 선택하거나 `all: true`로 전체 도면을 지정하세요."));
+        return Err(bad(cmd, "높이를 0으로 맞출 객체를 선택하거나 `all: true`로 현재 공간 전체를 지정하세요."));
     }
-    let list: Vec<Handle> = if all && hs.is_empty() {
+    let list: Vec<Handle> = if all {
         let space = s.space();
         s.doc()?.space(&space).map(|st| st.handles()).unwrap_or_default()
     } else {
