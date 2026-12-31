@@ -3,9 +3,11 @@
 //! [`DocState::push_undo`], so marks, groups, Control and the stack limit apply to all of them
 //! alike; a command never needs to know about them.
 
+use cadcraft_doc::Drawing;
+
 use crate::{DocState, Snapshot};
 
-/// The most undo steps a drawing keeps; the oldest are dropped first.
+/// The most undo steps a drawing keeps; the oldest are dropped first outside a group.
 pub const MAX_UNDO: usize = 2000;
 /// The most marks a drawing keeps; the oldest are dropped first.
 const MAX_MARKS: usize = 1000;
@@ -99,16 +101,39 @@ impl DocState {
         {
             self.undo_ctl.group = Some(depth);
         }
-        self.undo.push(snap);
-        if let Some(extra) = self.undo.len().checked_sub(MAX_UNDO).filter(|e| *e > 0) {
-            self.undo.drain(..extra);
+        if let Some(i) = self.evicted_step(&snap.doc) {
+            self.undo.remove(i);
             for m in &mut self.undo_ctl.marks {
-                *m = m.saturating_sub(extra);
+                *m -= usize::from(*m > i);
             }
             if let Some(g) = &mut self.undo_ctl.group {
-                *g = g.saturating_sub(extra);
+                *g -= usize::from(*g > i);
             }
         }
+        self.undo.push(snap);
+    }
+
+    /// On a full stack, prefer a state inside the group that End would discard.
+    /// Keep BEgin, marks and both sides of any reference save. Joining the two
+    /// adjacent steps must neither remove nor introduce a barrier.
+    fn evicted_step(&self, pending: &Drawing) -> Option<usize> {
+        use crate::cmd::blocks::refedit::undo_barrier;
+        if self.undo.len() < MAX_UNDO {
+            return None;
+        }
+        if let Some(start) = self.undo_ctl.group {
+            for (i, pair) in self.undo.windows(2).enumerate().skip(start) {
+                let after = self.undo.get(i + 2).map_or(pending, |s| &s.doc);
+                if self.undo_ctl.marks.binary_search(&(i + 1)).is_err()
+                    && undo_barrier(&pair[1].doc, &pair[0].doc).is_none()
+                    && undo_barrier(after, &pair[1].doc).is_none()
+                    && undo_barrier(after, &pair[0].doc).is_none()
+                {
+                    return Some(i + 1);
+                }
+            }
+        }
+        Some(0)
     }
 
     /// UNDO Mark at the current depth. Returns the number of marks.
