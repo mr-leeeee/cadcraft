@@ -19,6 +19,8 @@ use crate::{CadApp, Pick};
 mod battman;
 /// The Part Table / BOM editor dialog (BOMTABLE).
 pub(crate) mod bomtable;
+/// The CADKOREA floating utility window (v5.19): four tabs, search, favorites and the pill bar.
+pub(crate) mod cadkorea;
 /// The Dimension Style Manager (DIMSTYLE).
 mod dimstyle;
 /// The built-in AI assistant palette (KSAI / AICHAT): API, local CLI, MCP snippet and JSON-plan review.
@@ -86,6 +88,11 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "ksparts" | "kspart" => {
             // Docked palette, not a centred dialog window (`CadApp::draw` shows it).
             ks_parts::open(app);
+            return Some(Ok(Value::Null));
+        }
+        "cadkorea" | "ck" => {
+            // The floating utility window: opened/closed from the menu, F6 or the typed command.
+            cadkorea::toggle(app);
             return Some(Ok(Value::Null));
         }
         "ksbom" | "ks-bom" => {

@@ -1461,3 +1461,8 @@ fn dump_geometry_for_review_images_when_requested() {
         std::fs::write(std::path::Path::new(&dir).join(file), serde_json::to_string_pretty(&v).unwrap()).unwrap();
     }
 }
+
+/// The CADKOREA stage-1 command tests live in `cmd/cadkorea/tests.rs`; attached here so the fork's
+/// `ks-test.yml` workflow filter (`cmd::ksparts::`) runs them in CI without editing the workflow.
+#[path = "../cadkorea/tests.rs"]
+mod cadkorea;

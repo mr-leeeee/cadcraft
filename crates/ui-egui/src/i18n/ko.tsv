@@ -2118,3 +2118,145 @@ menu	Util	유틸
 	Keep the palette grip length T (and bolt length L) while dragging: the drag only sets the rotation angle	팔레트에 입력한 체결 길이 T(와 볼트 길이 L)를 그대로 두고, 드래그는 회전 각도만 정합니다
 	The drag distance sets the grip length T (0.5 mm steps, 1 mm with Shift) and the bolt length L follows it	드래그 거리로 체결 길이 T를 정하고(0.5mm 스냅, Shift 시 1mm) 볼트 길이 L이 따라 바뀝니다
 	On the drawing: drag direction = angle (T fixed)	도면에서: 드래그 방향 = 각도 (T 고정)
+
+# CADKOREA floating utility window (v5.19)
+	Add (+)	더하기 (+)
+	Add Prefix / Suffix	머리말·꼬리말
+	Add the same text in front and/or behind selected texts	선택한 글자 앞뒤에 같은 머리말·꼬리말을 붙입니다
+	Add to favorites (shown on the pill bar)	즐겨찾기에 추가 (접은 알약 바에 표시)
+	Add, subtract, multiply or divide the numbers in selected texts all at once	선택한 글자 속 숫자에 더하기·빼기·곱하기·나누기를 한꺼번에 적용합니다
+	Affix	머리꼬리
+	Align Texts	글자 줄 맞추기
+	Align axis	맞출 방향
+	Align to	맞출 기준
+	All Layers On	레이어 다 켜기
+	All On	전체 켜기
+	Auto Number Text	번호 자동매기기
+	Average	평균
+	Calc	계산
+	Change the height, width factor and style of selected texts	선택한 글자의 높이·폭 비율·스타일을 한꺼번에 바꿉니다
+	Characters from end	뒤에서 지울 글자 수
+	Characters from start	앞에서 지울 글자 수
+	Click a symbol such as Ø, ±, °, ×, ≤, R, t= to copy it to the clipboard	Ø·±·°·×·≤·R·t= 같은 기호를 눌러 클립보드에 복사합니다
+	Click a symbol to copy it to the clipboard.	기호를 누르면 클립보드에 복사됩니다.
+	Cloud	구름
+	Collapse	접기
+	Coming next: drawing number auto-fill, split into separate drawings, export coordinates to CSV	다음 단계 예정: 도번 자동 입력 · 한 파일을 여러 도면으로 나눠 저장 · 좌표 CSV 내보내기
+	Coming next: line weight, join broken lines, line length sum, flatten Z=0, circle radius, arc length, slope line	다음 단계 예정: 선 두께 일괄 · 끊어진 선 연결 · 선 길이 합계 · Z=0 평면화 · 원 반지름 일괄 · 호 길이 · 기울기 선
+	Coming next: round numbers, upper/lower case, split text	다음 단계 예정: 숫자 반올림/올림/내림 · 대소문자 변환 · 글자 위/아래 분할
+	Comma	콤마
+	Comma (,)	쉼표 (,)
+	Condition	조건선택
+	Copied '{sym}' to the clipboard	'{sym}' 를 클립보드에 복사했습니다
+	Copy Text Content	글자 내용 복사
+	Copy the first selected text's contents to the other selected texts	처음 선택한 글자의 내용을 나머지 선택한 글자에 복사합니다
+	Count Selected Objects	객체 개수 세기
+	Count the selected objects by type right away	선택한 객체의 종류별 개수를 바로 셉니다
+	Delete Overlapping Lines	겹친 선 지우기
+	Delete characters from the start and/or the end of selected texts	선택한 글자의 앞이나 뒤에서 원하는 글자 수만큼 지웁니다
+	Delete duplicate or overlapping lines and merge collinear ones (the selection, or the whole drawing when nothing is selected)	겹치거나 중복된 선을 지우고 한 직선 위의 선을 합칩니다 (선택이 있으면 선택만, 없으면 도면 전체)
+	Delete duplicates (keep one)	중복은 지우기 (하나만 남김)
+	Digits (zero-pad)	자릿수 (0채움)
+	Divide (÷)	나누기 (÷)
+	Done	완료
+	Dot (.)	점 (.)
+	Drag to move	드래그해서 이동
+	Draw Revision Cloud	구름 표시
+	Draw a rectangle around each selected text with a small padding	선택한 글자 둘레에 여백을 둔 사각형 테두리를 그립니다
+	Draw a rectangular revision cloud: click the first corner, then the opposite corner	구름 모양 수정 기호를 그립니다: 첫 꼭짓점을 누른 뒤 반대쪽 꼭짓점을 누릅니다
+	Drawing	도면
+	Duplicates	겹친글자
+	Enter a height, a width factor or a style.	높이·폭 비율·스타일 중 하나는 입력하세요.
+	Enter a number	숫자를 입력하세요
+	Enter a prefix or a suffix.	머리말이나 꼬리말을 입력하세요.
+	Enter a whole number	정수를 입력하세요
+	Enter the number of characters to remove.	지울 글자 수를 입력하세요.
+	Expand	펼침
+	Filter & Layers	필터·레이어
+	Find	찾기·바꾸기
+	Find & Replace	글자 찾기·바꾸기
+	Find Duplicate Text	겹친 글자 찾기
+	Find texts with the same content at the same insertion point and select them (optionally delete extras)	같은 위치에 겹쳐 찍힌 같은 내용의 글자를 찾아 선택합니다 (원하면 중복만 삭제)
+	Fold into the small pill bar	작은 알약 바로 접기
+	Height (blank = keep)	높이 (비우면 그대로)
+	Horizontal row (Y)	가로 줄 맞추기 (Y)
+	Info	상세정보
+	Insert or remove thousands separators (, or .) in the numbers of selected texts	선택한 글자 속 숫자에 천단위 구분(쉼표 또는 점)을 넣거나 뺍니다
+	Insert separator	구분 넣기
+	Keep Only This Layer	이 레이어만 남기기
+	Left → Right	좌 → 우
+	Line selected texts up on a common vertical (X) or horizontal (Y) line	선택한 글자를 같은 세로줄(X)이나 가로줄(Y)에 맞춥니다
+	Lines & Shapes	선·도형
+	List the properties and geometry of the selected objects	선택한 객체의 속성과 치수를 자세히 보여 줍니다
+	Lock the window position	창 위치 고정
+	Max	최대
+	Measure Area	면적 재기
+	Measure the area of picked points or a selected closed object	찍은 점이나 선택한 닫힌 객체의 면적을 잽니다
+	Merge	여러줄
+	Merge the selected single-line texts into one multiline text	선택한 한 줄 글자들을 하나의 여러 줄 글자로 합칩니다
+	Merge to MText	여러 줄로 합치기
+	Min	최소
+	Multiply (×)	곱하기 (×)
+	No matching tool.	검색 결과가 없습니다.
+	Number	번호매기기
+	Number Calculator	숫자 사칙연산
+	Number Sum & Average	숫자 합계·평균
+	Number selected texts in order with a prefix, start, step, zero-pad and suffix	선택한 글자에 접두사·시작번호·증가·0채움·접미사로 번호를 차례로 매깁니다
+	Object Details	상세 정보 보기
+	Off Layer	층끄기
+	Only Layer	이 층만
+	Opacity	투명도
+	Open the Find and Replace dialog for drawing texts	도면 글자 찾기·바꾸기 창을 엽니다
+	Open the full CADKOREA window	CADKOREA 전체 창 펼치기
+	Operation	연산
+	Order	순서
+	Overkill	겹친선
+	Padding (blank = height × 0.35)	여백 (비우면 글자 높이 × 0.35)
+	Pin	고정
+	Place result as text	결과를 글자로 놓기
+	Prefix	머리말
+	Press ☆ on a button to add it here.	버튼 옆 ☆을 누르면 여기에 추가됩니다.
+	Put one space between the characters of selected texts	선택한 글자의 글자 사이에 띄어쓰기를 한 칸씩 넣습니다
+	Remove from favorites	즐겨찾기에서 빼기
+	Remove separator	구분 빼기
+	Restore Layers	이전 상태로 복원
+	Restore the layers hidden by Keep Only This Layer	‘이 레이어만 남기기’로 숨긴 레이어를 이전 상태로 되돌립니다
+	Run	실행
+	Search (e.g. sum, comma, number)	검색 (예: 합계, 콤마, 번호)
+	Select by Condition	조건으로 고르기
+	Select objects by type, layer, colour and other conditions	종류·레이어·색상 같은 조건으로 객체를 골라 선택합니다
+	Selected: {n}	선택 {n}개
+	Selection order	선택한 순서
+	Separator action	천단위 구분 동작
+	Show only the layer of the selected object	선택한 객체가 있는 레이어만 남기고 나머지를 숨깁니다
+	Space	띄어쓰기
+	Space Between Characters	글자 띄어쓰기
+	Special Characters	특수문자
+	Start number	시작 번호
+	Step	증가
+	Subtract (-)	빼기 (-)
+	Suffix	꼬리말
+	Sum	합계
+	Sum, average, count, minimum and maximum of the numbers in selected texts	선택한 글자 속 숫자의 합계·평균·개수·최소·최대를 계산합니다
+	Swap	맞바꾸기
+	Swap Text Contents	글자 맞바꾸기
+	Swap the contents of two selected texts	선택한 글자 2개의 내용을 서로 맞바꿉니다
+	Symbols	기호
+	Text & Numbers	글자·숫자
+	Text Border Box	테두리 상자
+	Text Box	테두리
+	Text Size	크기·폭
+	Text Size / Width	크기·폭 바꾸기
+	Text style (blank = keep)	글자 스타일 (비우면 그대로)
+	Thousands Separator	천단위 콤마
+	Thousands separator	천단위 구분 기호
+	Tolerance	허용 오차
+	Top → Bottom	위 → 아래
+	Trim Text Ends	앞뒤 글자 지우기
+	Turn Layer Off	이 레이어 끄기
+	Turn every layer on	모든 레이어를 켭니다
+	Turn off the layer of the selected object	선택한 객체가 있는 레이어를 끕니다
+	Vertical line (X)	세로 줄 맞추기 (X)
+	Width factor (blank = keep)	폭 비율 (비우면 그대로)
+	shown on the pill bar	접은 알약 바에 표시
+	★ Favorites	★ 즐겨찾기

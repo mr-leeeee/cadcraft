@@ -1876,3 +1876,8 @@ fn korean_ui_keeps_the_oring_series_letters_verbatim() {
         assert_eq!(state_of(&h.ctx).oring_table_filter, Some(ORingSeries::S));
     });
 }
+
+/// The CADKOREA window tests live in `managers/cadkorea/tests.rs`; attached here so the fork's
+/// `ks-test.yml` workflow filter (`managers::ks_parts`) runs them in CI without editing the workflow.
+#[path = "../cadkorea/tests.rs"]
+mod cadkorea_ui;

@@ -121,6 +121,8 @@ pub struct UiState {
     pub ks_title: managers::ks_title::KsTitleDefaults,
     /// The AI assistant palette's remembered connection settings (no API key is ever stored).
     pub ks_ai: managers::ks_ai::KsAiSettings,
+    /// The CADKOREA floating utility window's saved state (position, folded state, opacity, favorites, form values).
+    pub cadkorea: managers::cadkorea::CadKoreaState,
     pub show_file_tabs: bool,
     pub show_status_bar: bool,
     pub show_command_line: bool,
@@ -226,6 +228,7 @@ impl Default for UiState {
             ks_paper: chrome::ks_paper::KsPaperState::default(),
             ks_title: managers::ks_title::KsTitleDefaults::default(),
             ks_ai: managers::ks_ai::KsAiSettings::default(),
+            cadkorea: managers::cadkorea::CadKoreaState::default(),
             show_file_tabs: true,
             show_status_bar: true,
             show_command_line: true,
@@ -1426,6 +1429,9 @@ impl CadApp {
         });
         if !has_doc {
             cmdline::start_page_escape(self, ui.ctx());
+        }
+        if has_doc {
+            managers::cadkorea::window(self, ui);
         }
         if let Some(had_keyboard) = self.opening.show(ui.ctx()) {
             self.cancel_opening();

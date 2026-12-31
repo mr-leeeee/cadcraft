@@ -34,6 +34,10 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
     if ui.history_lines > 12 {
         return Err("historyLines must be between 0 and 12".into());
     }
+    // The CADKOREA floating window's saved state: position, folded state, opacity, favorites and
+    // the last form values. Sanitized so a hand-edited file keeps within its range and size.
+    let mut cadkorea = ui.cadkorea.clone();
+    cadkorea.sanitize();
     Ok(json!({
         "docking": ui.docking,
         "dockingVersion": cadcraft_ui_egui::docking::LAYOUT_VERSION,
@@ -51,6 +55,7 @@ fn snapshot(ui: &UiState) -> Result<Value, String> {
         "inWindowMenu": ui.in_window_menu,
         "historyLines": ui.history_lines,
         "systemTitleBar": ui.system_title_bar,
+        "cadkorea": cadkorea,
     }))
 }
 
@@ -91,6 +96,7 @@ fn read(path: &Path) -> Result<Option<UiState>, String> {
     // Old or hand-edited files cannot reopen a dialog or replace the active drawing view.
     ui.dialog = None;
     ui.start_tab = false;
+    ui.cadkorea.sanitize();
     snapshot(&ui).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(Some(ui))
 }
