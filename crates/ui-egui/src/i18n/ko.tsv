@@ -2260,3 +2260,79 @@ menu	Util	유틸
 	Width factor (blank = keep)	폭 비율 (비우면 그대로)
 	shown on the pill bar	접은 알약 바에 표시
 	★ Favorites	★ 즐겨찾기
+
+# CADKOREA stage-2 tools (v5.20)
+	Line Length Sum	선 길이 합계
+	Flatten to Z = 0	높이 0으로 맞추기
+	Circle Radius	원 반지름 바꾸기
+	Line Width & Weight	선 두께 바꾸기
+	Join Broken Lines	끊어진 선 잇기
+	Draw Slope Line	기울기 선 그리기
+	Bounding Box	최소 외곽 상자
+	Double Offset	양쪽 대칭 오프셋
+	Chain Selection	연쇄 선택
+	Break at Intersections	교차선 한 번에 끊기
+	Length at Midpoint	선 가운데 길이 쓰기
+	Show Coordinates	좌표 표시하기
+	Hole Coordinate Auto Table	홀 좌표 자동표
+	Shadow Box	그림자 상자
+	Arc Length & Copy	호 길이 재기
+	Length Sum	길이합계
+	Z = 0	높이0
+	Line Width	선두께
+	Join Lines	선잇기
+	Slope Line	기울기
+	BBox	외곽상자
+	Both Sides	양쪽오프셋
+	Chain Select	연쇄선택
+	Break Cross	교차끊기
+	Mid Length	가운데길이
+	Coordinates	좌표표시
+	Hole Table	홀좌표표
+	Shadow	그림자
+	Total, count and average length of the selected lines, arcs, circles and polylines, with an optional text result	선택한 선·호·원·폴리선의 총 길이·개수·평균 길이를 계산합니다 (결과를 글자로 놓기 선택)
+	Set the Z height of the selected objects (lines, circles, arcs, text, polylines …) to 0	선택한 객체(선·원·호·글자·폴리선 등)의 높이(Z)를 모두 0으로 맞춥니다
+	Change the radius of every selected circle to one value	선택한 원들의 반지름을 입력값으로 한꺼번에 바꿉니다
+	Change the uniform width of selected polylines or the lineweight of selected objects in one go	선택한 폴리선의 일정 폭이나 객체의 선가중치를 한꺼번에 바꿉니다
+	Join lines and open polylines whose endpoints meet within the tolerance into one polyline (directions are reversed automatically)	허용 오차 안에서 끝점이 맞닿은 선·열린 폴리선을 하나의 폴리선으로 잇습니다 (방향은 자동으로 뒤집음)
+	Draw a line from a base point, a slope ratio such as 1:1.5, a horizontal distance and a direction	기준점·기울기 비율(예 1:1.5)·수평 거리·방향으로 선을 그립니다
+	Draw one rectangle around everything selected and show its width × height (optional margin)	선택한 전체를 감싸는 사각형을 그리고 가로 × 세로 크기를 알려 줍니다 (여백 선택)
+	Copy the selected line, circle, arc or polyline to both sides at the same distance (optionally erase the original)	선택한 선·원·호·폴리선을 같은 거리만큼 양쪽으로 동시에 복제합니다 (원본 지우기 선택)
+	Extend the selection to every line and polyline whose endpoints connect to the selected ones	선택한 선·폴리선에 끝점이 이어진 모든 객체를 찾아 선택에 더합니다
+	Split the selected lines and polylines at every point where they cross each other	선택한 선·폴리선이 서로 만나는 모든 교차점에서 한 번에 끊습니다
+	Write the length of every line or polyline segment as text at its midpoint, turned to the segment	선·폴리선 각 변의 가운데에 길이 숫자를 변의 각도에 맞춰 글자로 씁니다
+	Place an X=…, Y=… text label at each selected point or circle centre, or at a typed coordinate	선택한 점·원 중심(또는 입력 좌표)에 X=…, Y=… 글자 라벨을 붙입니다
+	Make a numbered table (H1, H2 …) of the selected circles with diameter and X, Y, drawn on the drawing and copied as CSV	선택한 원들의 중심 좌표를 번호(H1, H2 …)·지름·X, Y 표로 만들어 도면에 그리고 CSV로 복사합니다
+	Draw a shifted copy behind each selected closed rectangle or polyline (down-right by default)	선택한 닫힌 사각형·폴리선 뒤 우하단에 지정 오프셋만큼 그림자 폴리선을 만듭니다
+	Show the length, angle, radius and chord of the selected arc, and copy objects evenly along the arc	선택한 호의 길이·각도·반지름·현 길이를 알려 주고, 객체를 호를 따라 등간격으로 복사합니다
+	Polyline width (mm)	폴리선 폭 (mm)
+	Lineweight (mm, blank = keep)	선가중치 (mm, 비우면 그대로)
+	Ratio (horizontal:vertical)	비율 (수평:수직)
+	Horizontal distance	수평 거리
+	Direction	방향
+	Up-right	우상
+	Up-left	좌상
+	Down-right	우하
+	Down-left	좌하
+	Base point (x,y)	기준점 (x,y)
+	Margin (blank = 0)	여백 (비우면 0)
+	Delete original	원본 지우기
+	Text height (blank = 2.5)	글자 높이 (비우면 2.5)
+	Decimals	소수 자릿수
+	Sort order	정렬 순서
+	X → Y (left to right)	X → Y (좌→우)
+	Y → X (bottom to top)	Y → X (아래→위)
+	Draw table on drawing	도면에 표 그리기
+	Shadow offset (blank = 2)	그림자 오프셋 (비우면 2)
+	Copies (blank = 0)	복사 개수 (비우면 0)
+	Spacing (distance along arc)	간격 (호를 따라 거리)
+	Enter the circle radius.	원 반지름을 입력하세요.
+	Enter a polyline width or a lineweight.	폴리선 폭이나 선가중치 중 하나를 입력하세요.
+	Enter a slope ratio such as 1:1.5.	기울기 비율을 입력하세요 (예: 1:1.5).
+	Enter the offset distance.	오프셋 거리를 입력하세요.
+	Copy CSV	CSV 복사
+	Copy the hole table as CSV text to the clipboard	홀 좌표표를 CSV 글자로 클립보드에 복사합니다
+	Hole table CSV ready	홀 좌표표 CSV 준비됨
+	CSV copied to the clipboard	CSV를 클립보드에 복사했습니다
+	Coming next: block count, explode keeping attributes, replace blocks, export table to Excel, drawing number auto-fill, save drawings separately, revision cloud on changes	다음 단계 예정: 블록 집계 · 속성 유지 분해 · 블록 일괄 교체 · 표 엑셀 내보내기 · 도번 자동 입력 · 도면 개별 분할 저장 · 도면 변경점 자동 구름
+	Coming next: merge layers, check layers, purge all, toggle background colour	다음 단계 예정: 레이어 병합 · 레이어 점검 · 전체 퍼지 · 배경색 토글

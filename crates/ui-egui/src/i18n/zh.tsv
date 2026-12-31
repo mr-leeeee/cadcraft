@@ -2167,3 +2167,20 @@ menu	Util	实用工具
 	Text Size / Width	文字大小·宽度
 	Thousands Separator	千位分隔符
 	Trim Text Ends	删除首尾字符
+
+# CADKOREA stage-2 commands (v5.20)
+	Line Length Sum	线段长度合计
+	Flatten to Z = 0	高度归零 (Z=0)
+	Circle Radius	修改圆半径
+	Line Width & Weight	修改线宽与线重
+	Join Broken Lines	连接断开的线
+	Draw Slope Line	绘制斜率线
+	Bounding Box	最小外框
+	Double Offset	两侧对称偏移
+	Chain Selection	链式选择
+	Break at Intersections	交点一键打断
+	Length at Midpoint	中点标注长度
+	Show Coordinates	显示坐标
+	Hole Coordinate Auto Table	孔位坐标表
+	Shadow Box	阴影框
+	Arc Length & Copy	弧长与沿弧复制

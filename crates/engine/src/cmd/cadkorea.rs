@@ -1,9 +1,11 @@
-//! CADKOREA — the floating utility palette's stage-1 tools (v5.19, fork `feat/multiplot-v2` only).
+//! CADKOREA — the floating utility palette's tools: stage 1 (text and numbers, v5.19) and stage 2
+//! (lines and shapes, v5.20; fork `feat/multiplot-v2` only).
 //!
 //! Every button of the CADKOREA window runs one of these engine commands (or an existing command
 //! such as `FIND`, `QSELECT`, `LAYOFF` …), so each tool also works headless through the automation
 //! interface. The window's catalogue ([`ACTIONS`], [`TABS`]) lives here too, so the panel and the
-//! headless `cadkorea` command describe the same tabs and buttons.
+//! headless `cadkorea` command describe the same tabs and buttons. The stage-2 commands live in
+//! the `stage2` submodule.
 //!
 //! The text tools work on the selected `TEXT` and `MTEXT` objects (or explicit `handles`), change
 //! them through the drawing so Undo (`U`) and Redo restore the whole step, and report what they
@@ -16,12 +18,14 @@ use cadcraft_doc::{EntityKind, HAlign, Handle, VAlign, entity_bounds, mtext_lite
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
+mod stage2;
+
 use super::draw::make_text;
 use super::{CommandSpec, bad, bool_or, f64_or, helpers, point_param, size_param, str_param, targets};
 use crate::{Result, Session};
 
 /// Version the CADKOREA window and its command catalogue belong to.
-pub const VERSION: &str = "5.19";
+pub const VERSION: &str = "5.20";
 
 // ---------------------------------------------------------------------------------------------
 // The palette's tabs, actions and default favorites
@@ -270,7 +274,158 @@ pub const ACTIONS: &[Action] = &[
         tip: "Merge the selected single-line texts into one multiline text",
         keywords: &["여러줄", "합치기", "합치기", "문단", "MTEXT", "TXT2MTXT", "merge"],
     },
-    // ---- 선·도형 (Lines & Shapes) ----
+    // ---- 선·도형 (Lines & Shapes) — 2단계 (v5.20) ----
+    Action {
+        id: "cklen",
+        command: "cklen",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Line Length Sum",
+        short: "Length Sum",
+        tip: "Total, count and average length of the selected lines, arcs, circles and polylines, with an optional text result",
+        keywords: &["길이", "선길이", "총길이", "평균길이", "LEN", "cklen", "length", "total length"],
+    },
+    Action {
+        id: "ckflat",
+        command: "ckflat",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Flatten to Z = 0",
+        short: "Z = 0",
+        tip: "Set the Z height of the selected objects (lines, circles, arcs, text, polylines …) to 0",
+        keywords: &["높이", "평면", "평면화", "높이0", "Z=0", "z0", "flatten", "ckflat", "FLATTEN"],
+    },
+    Action {
+        id: "ckrad",
+        command: "ckrad",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Circle Radius",
+        short: "Radius",
+        tip: "Change the radius of every selected circle to one value",
+        keywords: &["반지름", "원", "라디우스", "radius", "ckrad"],
+    },
+    Action {
+        id: "cklwidth",
+        command: "cklwidth",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Line Width & Weight",
+        short: "Line Width",
+        tip: "Change the uniform width of selected polylines or the lineweight of selected objects in one go",
+        keywords: &["두께", "폭", "선가중치", "굵기", "일정폭", "lineweight", "width", "cklwidth"],
+    },
+    Action {
+        id: "ckjoin",
+        command: "ckjoin",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Join Broken Lines",
+        short: "Join Lines",
+        tip: "Join lines and open polylines whose endpoints meet within the tolerance into one polyline (directions are reversed automatically)",
+        keywords: &["잇기", "연결", "결합", "끊어진", "join", "ckjoin", "JOIN"],
+    },
+    Action {
+        id: "ckslope",
+        command: "ckslope",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Draw Slope Line",
+        short: "Slope Line",
+        tip: "Draw a line from a base point, a slope ratio such as 1:1.5, a horizontal distance and a direction",
+        keywords: &["기울기", "경사", "구배", "비율", "slope", "ckslope"],
+    },
+    Action {
+        id: "ckbbox",
+        command: "ckbbox",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Bounding Box",
+        short: "Bounding Box",
+        tip: "Draw one rectangle around everything selected and show its width × height (optional margin)",
+        keywords: &["외곽", "경계", "상자", "바운딩", "BBOX", "bounding box", "ckbbox"],
+    },
+    Action {
+        id: "ckdoffset",
+        command: "ckdoffset",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Double Offset",
+        short: "Double Offset",
+        tip: "Copy the selected line, circle, arc or polyline to both sides at the same distance (optionally erase the original)",
+        keywords: &["오프셋", "양쪽", "대칭", "복제", "offset", "ckdoffset", "DOFFSET"],
+    },
+    Action {
+        id: "ckchain",
+        command: "ckchain",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Chain Selection",
+        short: "Chain Select",
+        tip: "Extend the selection to every line and polyline whose endpoints connect to the selected ones",
+        keywords: &["연쇄", "연결선택", "체인", "선택확장", "chain", "ckchain"],
+    },
+    Action {
+        id: "ckpbrk",
+        command: "ckpbrk",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Break at Intersections",
+        short: "Break Cross",
+        tip: "Split the selected lines and polylines at every point where they cross each other",
+        keywords: &["교차", "끊기", "분할", "자르기", "PBRK", "break", "intersection", "ckpbrk"],
+    },
+    Action {
+        id: "ckmidlen",
+        command: "ckmidlen",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Length at Midpoint",
+        short: "Mid Length",
+        tip: "Write the length of every line or polyline segment as text at its midpoint, turned to the segment",
+        keywords: &["가운데", "중앙", "중간", "길이쓰기", "치수", "midpoint", "ckmidlen", "MIDLEN"],
+    },
+    Action {
+        id: "ckxy",
+        command: "ckxy",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Show Coordinates",
+        short: "Coordinates",
+        tip: "Place an X=…, Y=… text label at each selected point or circle centre, or at a typed coordinate",
+        keywords: &["좌표", "엑스와이", "라벨", "xy", "ckxy", "coordinate", "COORD"],
+    },
+    Action {
+        id: "ckholetable",
+        command: "ckholetable",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Hole Coordinate Auto Table",
+        short: "Hole Table",
+        tip: "Make a numbered table (H1, H2 …) of the selected circles with diameter and X, Y, drawn on the drawing and copied as CSV",
+        keywords: &["홀", "구멍", "좌표표", "구멍표", "HOLETABLE", "hole table", "ckholetable", "CSV"],
+    },
+    Action {
+        id: "ckshadow",
+        command: "ckshadow",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Shadow Box",
+        short: "Shadow",
+        tip: "Draw a shifted copy behind each selected closed rectangle or polyline (down-right by default)",
+        keywords: &["그림자", "섀도", "음영", "shadow", "ckshadow"],
+    },
+    Action {
+        id: "ckarclen",
+        command: "ckarclen",
+        tab: Tab::Shape,
+        invoke: Invoke::Run,
+        label: "Arc Length & Copy",
+        short: "Arc Length",
+        tip: "Show the length, angle, radius and chord of the selected arc, and copy objects evenly along the arc",
+        keywords: &["호", "원호", "호길이", "원호복사", "arc", "ARCLEN", "ARCCOPY", "ckarclen"],
+    },
+    // ---- 선·도형 (Lines & Shapes) — 기존 명령 연결 ----
     Action {
         id: "overkill",
         command: "overkill",
@@ -688,13 +843,13 @@ fn apply_text_edits(s: &mut Session, edits: Vec<(Handle, String)>) -> Result<usi
 
 /// The CADKOREA commands and the window's own `CADKOREA` command.
 pub fn specs() -> Vec<CommandSpec> {
-    vec![
+    let mut v = vec![
         CommandSpec::new("cadkorea", "CADKOREA", run_palette)
             .menu(&["Util", "CADKOREA"])
             .key("F6")
             .alias(&["ck"])
             .params(
-                "{} → {version, tabs: [{id, label}], actions: [{id, command, tab, label, short, tip, invoke, keywords}], defaultFavorites, message}: the CADKOREA floating utility window's catalogue (typed CADKOREA, F6 or Util ▸ CADKOREA opens the window; every action runs as its own command: cknum, cksum, ckcalc, ckswap, ckcopy, ckcomma, ckspace, ckaffix, cktrim, ckstyle, ckalign, ckbox, ckduptext, ckcount)",
+                "{} → {version, tabs: [{id, label}], actions: [{id, command, tab, label, short, tip, invoke, keywords}], defaultFavorites, message}: the CADKOREA floating utility window's catalogue (typed CADKOREA, F6 or Util ▸ CADKOREA opens the window; every action runs as its own command: cknum, cksum, ckcalc, ckswap, ckcopy, ckcomma, ckspace, ckaffix, cktrim, ckstyle, ckalign, ckbox, ckduptext, ckcount, cklen, ckflat, ckrad, cklwidth, ckjoin, ckslope, ckbbox, ckdoffset, ckchain, ckpbrk, ckmidlen, ckxy, ckholetable, ckshadow, ckarclen)",
             )
             .noundo(),
         CommandSpec::new("cknum", "Auto Number Text", run_cknum).alias(&["tcount"]).params(
@@ -735,7 +890,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("ckcount", "Count Selected Objects", run_ckcount)
             .params("{handles? (default: selection)} → {total, counts: {type: n}, message}: counts the selected objects by type (Line, Circle, Arc, Text, MText, Insert, …)")
             .noundo(),
-    ]
+    ];
+    // Stage 2 (v5.20): the 선·도형 tools (`cklen`, `ckflat`, `ckrad`, `cklwidth`, `ckjoin`, `ckslope`,
+    // `ckbbox`, `ckdoffset`, `ckchain`, `ckpbrk`, `ckmidlen`, `ckxy`, `ckholetable`, `ckshadow`,
+    // `ckarclen`).
+    v.extend(stage2::specs());
+    v
 }
 
 /// The `cadkorea` JSON call: the window's catalogue, for automation and tests. Typed `CADKOREA`

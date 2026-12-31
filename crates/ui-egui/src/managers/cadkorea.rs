@@ -1,4 +1,5 @@
-//! CADKOREA — the floating utility window for Korean drafting (v5.19, fork `feat/multiplot-v2` only).
+//! CADKOREA — the floating utility window for Korean drafting (v5.19 stage 1, v5.20 stage 2, fork
+//! `feat/multiplot-v2` only).
 //!
 //! The window (`CADKOREA`, F6, or Util ▸ CADKOREA) floats freely over the drawing and can be
 //! collapsed into a small pill bar that keeps the favorite buttons at hand. Both states are
@@ -57,6 +58,30 @@ pub struct CadKoreaParams {
     pub box_padding: String,
     pub dup_tolerance: String,
     pub dup_delete: bool,
+    // ---- stage 2 (선·도형, v5.20) ----
+    pub len_place: bool,
+    pub radius: String,
+    pub lw_width: String,
+    pub lw_weight: String,
+    pub join_tol: String,
+    pub slope_ratio: String,
+    pub slope_length: String,
+    pub slope_dir: String,
+    pub slope_base: String,
+    pub bbox_margin: String,
+    pub doffset_dist: String,
+    pub doffset_delete: bool,
+    pub mid_height: String,
+    pub mid_decimals: String,
+    pub xy_height: String,
+    pub xy_decimals: String,
+    pub hole_sort: String,
+    pub hole_draw: bool,
+    pub hole_height: String,
+    pub hole_decimals: String,
+    pub shadow_offset: String,
+    pub arc_count: String,
+    pub arc_spacing: String,
 }
 
 impl Default for CadKoreaParams {
@@ -83,6 +108,29 @@ impl Default for CadKoreaParams {
             box_padding: String::new(),
             dup_tolerance: "0.001".into(),
             dup_delete: false,
+            len_place: false,
+            radius: String::new(),
+            lw_width: String::new(),
+            lw_weight: String::new(),
+            join_tol: "0.001".into(),
+            slope_ratio: "1:1".into(),
+            slope_length: "100".into(),
+            slope_dir: "ur".into(),
+            slope_base: "0,0".into(),
+            bbox_margin: String::new(),
+            doffset_dist: String::new(),
+            doffset_delete: false,
+            mid_height: String::new(),
+            mid_decimals: "2".into(),
+            xy_height: String::new(),
+            xy_decimals: "2".into(),
+            hole_sort: "xy".into(),
+            hole_draw: true,
+            hole_height: String::new(),
+            hole_decimals: "2".into(),
+            shadow_offset: String::new(),
+            arc_count: String::new(),
+            arc_spacing: String::new(),
         }
     }
 }
@@ -125,6 +173,9 @@ pub struct CadKoreaState {
     /// Last result / error line (not persisted).
     #[serde(skip)]
     pub status: Option<CadKoreaStatus>,
+    /// CSV text of the last hole table result, offered for one-click copying (not persisted).
+    #[serde(skip)]
+    pub csv: Option<String>,
 }
 
 impl Default for CadKoreaState {
@@ -142,6 +193,7 @@ impl Default for CadKoreaState {
             query: String::new(),
             active: None,
             status: None,
+            csv: None,
         }
     }
 }
@@ -195,11 +247,34 @@ impl CadKoreaState {
             &mut p.align_to,
             &mut p.box_padding,
             &mut p.dup_tolerance,
+            &mut p.radius,
+            &mut p.lw_width,
+            &mut p.lw_weight,
+            &mut p.join_tol,
+            &mut p.slope_ratio,
+            &mut p.slope_length,
+            &mut p.slope_dir,
+            &mut p.slope_base,
+            &mut p.bbox_margin,
+            &mut p.doffset_dist,
+            &mut p.mid_height,
+            &mut p.mid_decimals,
+            &mut p.xy_height,
+            &mut p.xy_decimals,
+            &mut p.hole_sort,
+            &mut p.hole_height,
+            &mut p.hole_decimals,
+            &mut p.shadow_offset,
+            &mut p.arc_count,
+            &mut p.arc_spacing,
         ] {
             cap(s, 120);
         }
         if self.status.as_ref().is_some_and(|s| s.text.chars().count() > 600 || s.text.len() > 4000) {
             self.status = None;
+        }
+        if self.csv.as_ref().is_some_and(|c| c.len() > 400_000) {
+            self.csv = None;
         }
     }
 }
@@ -232,7 +307,31 @@ pub(crate) fn toggle(app: &mut CadApp) {
 
 /// Whether the action has a parameter form (otherwise a click runs it right away).
 pub fn has_form(id: &str) -> bool {
-    matches!(id, "cknum" | "cksum" | "ckcalc" | "ckcomma" | "ckaffix" | "cktrim" | "ckstyle" | "ckalign" | "ckbox" | "ckduptext")
+    matches!(
+        id,
+        "cknum"
+            | "cksum"
+            | "ckcalc"
+            | "ckcomma"
+            | "ckaffix"
+            | "cktrim"
+            | "ckstyle"
+            | "ckalign"
+            | "ckbox"
+            | "ckduptext"
+            | "cklen"
+            | "ckrad"
+            | "cklwidth"
+            | "ckjoin"
+            | "ckslope"
+            | "ckbbox"
+            | "ckdoffset"
+            | "ckmidlen"
+            | "ckxy"
+            | "ckholetable"
+            | "ckshadow"
+            | "ckarclen"
+    )
 }
 
 fn parse_number(text: &str, label_key: &str) -> Result<Option<f64>, String> {
@@ -341,8 +440,168 @@ pub fn build_params(id: &str, p: &CadKoreaParams) -> Result<Value, String> {
             }
             json!({ "tolerance": tolerance, "delete": p.dup_delete })
         }
+        // ---- stage 2 (선·도형, v5.20) ----
+        "cklen" => json!({ "placeText": p.len_place }),
+        "ckrad" => {
+            let r = parse_number(&p.radius, "Radius")?.ok_or_else(|| crate::i18n::t("Enter the circle radius.").to_string())?;
+            if r <= 0.0 {
+                return Err(format!("{}: > 0", crate::i18n::t("Radius")));
+            }
+            json!({ "radius": r })
+        }
+        "cklwidth" => {
+            let mut v = serde_json::Map::new();
+            if let Some(w) = parse_number(&p.lw_width, "Polyline width (mm)")? {
+                if w < 0.0 {
+                    return Err(format!("{}: ≥ 0", crate::i18n::t("Polyline width (mm)")));
+                }
+                v.insert("width".into(), json!(w));
+            }
+            let lw = p.lw_weight.trim();
+            if !lw.is_empty() {
+                let lower = lw.to_ascii_lowercase();
+                if matches!(lower.as_str(), "bylayer" | "byblock" | "default") {
+                    v.insert("lineweight".into(), json!(lower));
+                } else {
+                    let mm: f64 = lw
+                        .parse()
+                        .ok()
+                        .filter(|x: &f64| x.is_finite() && *x >= 0.0 && *x <= 2.11)
+                        .ok_or_else(|| format!("{}: 0–2.11", crate::i18n::t("Lineweight (mm, blank = keep)")))?;
+                    v.insert("lineweight".into(), json!(mm));
+                }
+            }
+            if v.is_empty() {
+                return Err(crate::i18n::t("Enter a polyline width or a lineweight.").to_string());
+            }
+            Value::Object(v)
+        }
+        "ckjoin" => {
+            let tolerance = parse_number(&p.join_tol, "Tolerance")?.unwrap_or(0.001);
+            if tolerance < 0.0 {
+                return Err(format!("{}: ≥ 0", crate::i18n::t("Tolerance")));
+            }
+            json!({ "tolerance": tolerance })
+        }
+        "ckslope" => {
+            let ratio = p.slope_ratio.trim();
+            if ratio.is_empty() {
+                return Err(crate::i18n::t("Enter a slope ratio such as 1:1.5.").to_string());
+            }
+            let length = match parse_number(&p.slope_length, "Horizontal distance")? {
+                Some(v) if v > 0.0 => v,
+                _ => return Err(format!("{}: > 0", crate::i18n::t("Horizontal distance"))),
+            };
+            let dir = match p.slope_dir.as_str() {
+                "ul" | "lr" | "ll" => p.slope_dir.as_str(),
+                _ => "ur",
+            };
+            let mut v = serde_json::Map::new();
+            v.insert("ratio".into(), json!(ratio));
+            v.insert("length".into(), json!(length));
+            v.insert("dir".into(), json!(dir));
+            let base = p.slope_base.trim();
+            if !base.is_empty() {
+                let (x, y) = parse_point(base).ok_or_else(|| format!("{}: x,y", crate::i18n::t("Base point (x,y)")))?;
+                v.insert("base".into(), json!([x, y]));
+            }
+            Value::Object(v)
+        }
+        "ckbbox" => match parse_number(&p.bbox_margin, "Margin (blank = 0)")? {
+            Some(m) if m >= 0.0 => json!({ "margin": m }),
+            Some(_) => return Err(format!("{}: ≥ 0", crate::i18n::t("Margin (blank = 0)"))),
+            None => json!({}),
+        },
+        "ckdoffset" => {
+            let d = parse_number(&p.doffset_dist, "Distance")?.ok_or_else(|| crate::i18n::t("Enter the offset distance.").to_string())?;
+            if d <= 0.0 {
+                return Err(format!("{}: > 0", crate::i18n::t("Distance")));
+            }
+            json!({ "distance": d, "delete": p.doffset_delete })
+        }
+        "ckmidlen" => {
+            let mut v = serde_json::Map::new();
+            if let Some(h) = parse_number(&p.mid_height, "Text height (blank = 2.5)")? {
+                if h <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Text height (blank = 2.5)")));
+                }
+                v.insert("height".into(), json!(h));
+            }
+            let dec = parse_count(&p.mid_decimals, "Decimals")?;
+            if dec > 10 {
+                return Err(format!("{}: 0–10", crate::i18n::t("Decimals")));
+            }
+            v.insert("decimals".into(), json!(dec));
+            Value::Object(v)
+        }
+        "ckxy" => {
+            let mut v = serde_json::Map::new();
+            if let Some(h) = parse_number(&p.xy_height, "Text height (blank = 2.5)")? {
+                if h <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Text height (blank = 2.5)")));
+                }
+                v.insert("height".into(), json!(h));
+            }
+            let dec = parse_count(&p.xy_decimals, "Decimals")?;
+            if dec > 10 {
+                return Err(format!("{}: 0–10", crate::i18n::t("Decimals")));
+            }
+            v.insert("decimals".into(), json!(dec));
+            Value::Object(v)
+        }
+        "ckholetable" => {
+            let sort = if p.hole_sort == "yx" { "yx" } else { "xy" };
+            let mut v = serde_json::Map::new();
+            v.insert("sort".into(), json!(sort));
+            v.insert("draw".into(), json!(p.hole_draw));
+            if let Some(h) = parse_number(&p.hole_height, "Text height (blank = 2.5)")? {
+                if h <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Text height (blank = 2.5)")));
+                }
+                v.insert("height".into(), json!(h));
+            }
+            let dec = parse_count(&p.hole_decimals, "Decimals")?;
+            if dec > 10 {
+                return Err(format!("{}: 0–10", crate::i18n::t("Decimals")));
+            }
+            v.insert("decimals".into(), json!(dec));
+            Value::Object(v)
+        }
+        "ckshadow" => match parse_number(&p.shadow_offset, "Shadow offset (blank = 2)")? {
+            Some(o) if o >= 0.0 => json!({ "offset": o }),
+            Some(_) => return Err(format!("{}: ≥ 0", crate::i18n::t("Shadow offset (blank = 2)"))),
+            None => json!({}),
+        },
+        "ckarclen" => {
+            let mut v = serde_json::Map::new();
+            let count = parse_count(&p.arc_count, "Copies (blank = 0)")?;
+            if count > 1000 {
+                return Err(format!("{}: 0–1000", crate::i18n::t("Copies (blank = 0)")));
+            }
+            if count > 0 {
+                v.insert("count".into(), json!(count));
+            }
+            if let Some(sp) = parse_number(&p.arc_spacing, "Spacing (distance along arc)")? {
+                if sp <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Spacing (distance along arc)")));
+                }
+                v.insert("spacing".into(), json!(sp));
+            }
+            Value::Object(v)
+        }
         _ => json!({}),
     })
+}
+
+/// `"x,y"` (comma or space separated) as two finite numbers; `None` when unreadable.
+fn parse_point(text: &str) -> Option<(f64, f64)> {
+    let parts: Vec<&str> = text.split(|c: char| c == ',' || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
+    if parts.len() != 2 {
+        return None;
+    }
+    let x: f64 = parts[0].parse().ok()?;
+    let y: f64 = parts[1].parse().ok()?;
+    (x.is_finite() && y.is_finite()).then_some((x, y))
 }
 
 /// Parameters for an action without a form: the engine takes the current selection; `overkill`
@@ -379,9 +638,13 @@ fn execute(app: &mut CadApp, ck: &mut CadKoreaState, id: &str) {
                     Ok(v) => {
                         let msg = v.get("message").and_then(Value::as_str).unwrap_or("").trim().to_string();
                         let text = if msg.is_empty() { format!("{} — {}", crate::i18n::t(a.label), crate::i18n::t("Done")) } else { msg };
+                        ck.csv = v.get("csv").and_then(Value::as_str).map(str::to_string);
                         ck.status = Some(CadKoreaStatus { text, error: false });
                     }
-                    Err(e) => ck.status = Some(CadKoreaStatus { text: e, error: true }),
+                    Err(e) => {
+                        ck.csv = None;
+                        ck.status = Some(CadKoreaStatus { text: e, error: true });
+                    }
                 },
             }
         }
@@ -414,6 +677,7 @@ struct Requests {
     close: bool,
     expand: bool,
     copied: Option<&'static str>,
+    copy_csv: bool,
 }
 
 /// Draw the CADKOREA window (or its pill bar) when it is open and a drawing is in view.
@@ -456,6 +720,12 @@ pub(crate) fn window(app: &mut CadApp, ui: &mut egui::Ui) {
         ctx.copy_text(sym.to_string());
         ck.status = Some(CadKoreaStatus { text: crate::tf!("Copied '{sym}' to the clipboard", sym = sym), error: false });
     }
+    if req.copy_csv
+        && let Some(csv) = &ck.csv
+    {
+        ctx.copy_text(csv.clone());
+        ck.status = Some(CadKoreaStatus { text: crate::i18n::t("CSV copied to the clipboard").to_string(), error: false });
+    }
     if let Some(id) = req.form_run {
         ck.status = None;
         run_form(app, &mut ck, &id);
@@ -490,9 +760,13 @@ fn run_form(app: &mut CadApp, ck: &mut CadKoreaState, id: &str) {
         Ok(v) => {
             let msg = v.get("message").and_then(Value::as_str).unwrap_or("").trim().to_string();
             let text = if msg.is_empty() { format!("{} — {}", crate::i18n::t(a.label), crate::i18n::t("Done")) } else { msg };
+            ck.csv = v.get("csv").and_then(Value::as_str).map(str::to_string);
             ck.status = Some(CadKoreaStatus { text, error: false });
         }
-        Err(e) => ck.status = Some(CadKoreaStatus { text: e, error: true }),
+        Err(e) => {
+            ck.csv = None;
+            ck.status = Some(CadKoreaStatus { text: e, error: true });
+        }
     }
 }
 
@@ -656,6 +930,16 @@ fn draw_expanded(ctx: &egui::Context, t: &Tokens, ck: &mut CadKoreaState, sel_co
             let color = if st.error { t.warn } else { t.text_dim };
             ui.add(egui::Label::new(RichText::new(&st.text).size(11.0).color(color)).wrap());
         }
+        if ck.csv.is_some() {
+            ui.horizontal(|ui| {
+                let copy =
+                    ui.small_button(crate::i18n::t("Copy CSV")).on_hover_text(crate::i18n::t("Copy the hole table as CSV text to the clipboard"));
+                if copy.clicked() {
+                    req.copy_csv = true;
+                }
+                ui.label(RichText::new(crate::i18n::t("Hole table CSV ready")).size(11.0).color(t.text_dim));
+            });
+        }
     });
     if let Some(inner) = shown
         && let Some(p) = store_pos(inner.response.rect)
@@ -700,10 +984,10 @@ fn action_row(ui: &mut egui::Ui, t: &Tokens, ck: &CadKoreaState, a: &Action, req
 fn next_stage_note(ui: &mut egui::Ui, t: &Tokens, tab: &str) {
     let note = match tab {
         "text" => Some(crate::i18n::t("Coming next: round numbers, upper/lower case, split text")),
-        "shape" => {
-            Some(crate::i18n::t("Coming next: line weight, join broken lines, line length sum, flatten Z=0, circle radius, arc length, slope line"))
-        }
-        "drawing" => Some(crate::i18n::t("Coming next: drawing number auto-fill, split into separate drawings, export coordinates to CSV")),
+        "drawing" => Some(crate::i18n::t(
+            "Coming next: block count, explode keeping attributes, replace blocks, export table to Excel, drawing number auto-fill, save drawings separately, revision cloud on changes",
+        )),
+        "filter" => Some(crate::i18n::t("Coming next: merge layers, check layers, purge all, toggle background colour")),
         _ => None,
     };
     if let Some(note) = note {
@@ -852,6 +1136,92 @@ fn form_panel(ui: &mut egui::Ui, t: &Tokens, p: &mut CadKoreaParams, id: &str, r
                         });
                         ui.end_row();
                     }
+                    // ---- stage 2 (선·도형, v5.20) ----
+                    "cklen" => {
+                        ui.label(RichText::new(crate::i18n::t("Place result as text")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.len_place, "");
+                        });
+                        ui.end_row();
+                    }
+                    "ckrad" => {
+                        field_row(ui, &crate::i18n::t("Radius"), |ui| text_field(ui, &mut p.radius, 110.0));
+                    }
+                    "cklwidth" => {
+                        field_row(ui, &crate::i18n::t("Polyline width (mm)"), |ui| text_field(ui, &mut p.lw_width, 110.0));
+                        field_row(ui, &crate::i18n::t("Lineweight (mm, blank = keep)"), |ui| text_field(ui, &mut p.lw_weight, 110.0));
+                    }
+                    "ckjoin" => {
+                        field_row(ui, &crate::i18n::t("Tolerance"), |ui| text_field(ui, &mut p.join_tol, 90.0));
+                    }
+                    "ckslope" => {
+                        field_row(ui, &crate::i18n::t("Ratio (horizontal:vertical)"), |ui| text_field(ui, &mut p.slope_ratio, 110.0));
+                        field_row(ui, &crate::i18n::t("Horizontal distance"), |ui| text_field(ui, &mut p.slope_length, 110.0));
+                        ui.label(RichText::new(crate::i18n::t("Direction")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("cadkorea_slope_dir").selected_text(slope_dir_label(&p.slope_dir)).width(140.0).show_ui(
+                                ui,
+                                |ui| {
+                                    ui.selectable_value(&mut p.slope_dir, "ur".into(), crate::i18n::t("Up-right"));
+                                    ui.selectable_value(&mut p.slope_dir, "ul".into(), crate::i18n::t("Up-left"));
+                                    ui.selectable_value(&mut p.slope_dir, "lr".into(), crate::i18n::t("Down-right"));
+                                    ui.selectable_value(&mut p.slope_dir, "ll".into(), crate::i18n::t("Down-left"));
+                                },
+                            );
+                        });
+                        ui.end_row();
+                        field_row(ui, &crate::i18n::t("Base point (x,y)"), |ui| text_field(ui, &mut p.slope_base, 110.0));
+                    }
+                    "ckbbox" => {
+                        field_row(ui, &crate::i18n::t("Margin (blank = 0)"), |ui| text_field(ui, &mut p.bbox_margin, 90.0));
+                    }
+                    "ckdoffset" => {
+                        field_row(ui, &crate::i18n::t("Distance"), |ui| text_field(ui, &mut p.doffset_dist, 90.0));
+                        ui.label(RichText::new(crate::i18n::t("Delete original")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.doffset_delete, "");
+                        });
+                        ui.end_row();
+                    }
+                    "ckmidlen" => {
+                        field_row(ui, &crate::i18n::t("Text height (blank = 2.5)"), |ui| text_field(ui, &mut p.mid_height, 90.0));
+                        field_row(ui, &crate::i18n::t("Decimals"), |ui| text_field(ui, &mut p.mid_decimals, 90.0));
+                    }
+                    "ckxy" => {
+                        field_row(ui, &crate::i18n::t("Text height (blank = 2.5)"), |ui| text_field(ui, &mut p.xy_height, 90.0));
+                        field_row(ui, &crate::i18n::t("Decimals"), |ui| text_field(ui, &mut p.xy_decimals, 90.0));
+                    }
+                    "ckholetable" => {
+                        ui.label(RichText::new(crate::i18n::t("Sort order")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("cadkorea_hole_sort")
+                                .selected_text(if p.hole_sort == "yx" {
+                                    crate::i18n::t("Y → X (bottom to top)")
+                                } else {
+                                    crate::i18n::t("X → Y (left to right)")
+                                })
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut p.hole_sort, "xy".into(), crate::i18n::t("X → Y (left to right)"));
+                                    ui.selectable_value(&mut p.hole_sort, "yx".into(), crate::i18n::t("Y → X (bottom to top)"));
+                                });
+                        });
+                        ui.end_row();
+                        ui.label(RichText::new(crate::i18n::t("Draw table on drawing")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.hole_draw, "");
+                        });
+                        ui.end_row();
+                        field_row(ui, &crate::i18n::t("Text height (blank = 2.5)"), |ui| text_field(ui, &mut p.hole_height, 90.0));
+                        field_row(ui, &crate::i18n::t("Decimals"), |ui| text_field(ui, &mut p.hole_decimals, 90.0));
+                    }
+                    "ckshadow" => {
+                        field_row(ui, &crate::i18n::t("Shadow offset (blank = 2)"), |ui| text_field(ui, &mut p.shadow_offset, 90.0));
+                    }
+                    "ckarclen" => {
+                        field_row(ui, &crate::i18n::t("Copies (blank = 0)"), |ui| text_field(ui, &mut p.arc_count, 90.0));
+                        field_row(ui, &crate::i18n::t("Spacing (distance along arc)"), |ui| text_field(ui, &mut p.arc_spacing, 90.0));
+                    }
                     _ => {}
                 }
             });
@@ -892,6 +1262,15 @@ fn align_to_label(v: &str) -> String {
         "average" => crate::i18n::t("Average").to_string(),
         "first" => crate::i18n::t("First").to_string(),
         _ => crate::i18n::t("Min").to_string(),
+    }
+}
+
+fn slope_dir_label(v: &str) -> String {
+    match v {
+        "ul" => crate::i18n::t("Up-left").to_string(),
+        "lr" => crate::i18n::t("Down-right").to_string(),
+        "ll" => crate::i18n::t("Down-left").to_string(),
+        _ => crate::i18n::t("Up-right").to_string(),
     }
 }
 

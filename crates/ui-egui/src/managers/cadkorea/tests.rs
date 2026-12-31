@@ -123,7 +123,7 @@ fn command_toggles_and_collapse_helpers_change_only_the_window_state() {
     assert!(!app.ui.cadkorea.open);
     // The automation call with JSON {} is the catalogue, never the toggle.
     let v = app.run("cadkorea", json!({})).unwrap();
-    assert_eq!(v["version"], "5.19");
+    assert_eq!(v["version"], "5.20");
     assert!(!app.ui.cadkorea.open);
     // The CADKOREA command is in the Util menu with the F6 shortcut (F9 is Snap).
     let spec = cadcraft_engine::find_command("cadkorea").unwrap();
@@ -396,5 +396,178 @@ fn pill_bar_click_runs_the_favorite_tool_with_saved_parameters() {
         // 노란 버튼을 눌렀어도 도면은 그대로다 (계산은 글자를 바꾸지 않는다).
         assert_eq!(text_value(h.state(), a), "10");
         assert_eq!(text_value(h.state(), b), "20");
+    });
+}
+
+// =============================================================================================
+// Stage 2 (`선·도형`) — v5.20
+// =============================================================================================
+
+#[test]
+fn stage2_form_values_build_the_engine_parameters() {
+    let d = CadKoreaParams::default;
+    assert_eq!(build_params("cklen", &d()).unwrap(), json!({ "placeText": false }));
+    assert_eq!(build_params("cklen", &CadKoreaParams { len_place: true, ..d() }).unwrap(), json!({ "placeText": true }));
+    assert_eq!(build_params("ckrad", &CadKoreaParams { radius: "5".into(), ..d() }).unwrap(), json!({ "radius": 5.0 }));
+    assert!(build_params("ckrad", &d()).is_err(), "a radius is required");
+    assert!(build_params("ckrad", &CadKoreaParams { radius: "0".into(), ..d() }).is_err());
+    assert_eq!(build_params("cklwidth", &CadKoreaParams { lw_width: "0.5".into(), ..d() }).unwrap(), json!({ "width": 0.5 }));
+    assert_eq!(build_params("cklwidth", &CadKoreaParams { lw_weight: "bylayer".into(), ..d() }).unwrap(), json!({ "lineweight": "bylayer" }));
+    assert_eq!(build_params("cklwidth", &CadKoreaParams { lw_weight: "0.35".into(), ..d() }).unwrap(), json!({ "lineweight": 0.35 }));
+    assert_eq!(
+        build_params("cklwidth", &CadKoreaParams { lw_width: "1".into(), lw_weight: "0.5".into(), ..d() }).unwrap(),
+        json!({ "width": 1.0, "lineweight": 0.5 })
+    );
+    assert!(build_params("cklwidth", &d()).is_err(), "width or lineweight is required");
+    assert!(build_params("cklwidth", &CadKoreaParams { lw_weight: "9".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckjoin", &d()).unwrap(), json!({ "tolerance": 0.001 }));
+    assert_eq!(build_params("ckjoin", &CadKoreaParams { join_tol: "0.5".into(), ..d() }).unwrap(), json!({ "tolerance": 0.5 }));
+    assert_eq!(build_params("ckslope", &d()).unwrap(), json!({ "ratio": "1:1", "length": 100.0, "dir": "ur", "base": [0.0, 0.0] }));
+    assert_eq!(
+        build_params(
+            "ckslope",
+            &CadKoreaParams { slope_ratio: "1:1.5".into(), slope_length: "50".into(), slope_dir: "ll".into(), slope_base: String::new(), ..d() }
+        )
+        .unwrap(),
+        json!({ "ratio": "1:1.5", "length": 50.0, "dir": "ll" })
+    );
+    assert!(build_params("ckslope", &CadKoreaParams { slope_length: "0".into(), ..d() }).is_err());
+    assert!(build_params("ckslope", &CadKoreaParams { slope_ratio: String::new(), ..d() }).is_err());
+    assert!(build_params("ckslope", &CadKoreaParams { slope_base: "abc".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckbbox", &d()).unwrap(), json!({}));
+    assert_eq!(build_params("ckbbox", &CadKoreaParams { bbox_margin: "2".into(), ..d() }).unwrap(), json!({ "margin": 2.0 }));
+    assert!(build_params("ckbbox", &CadKoreaParams { bbox_margin: "-1".into(), ..d() }).is_err());
+    assert_eq!(
+        build_params("ckdoffset", &CadKoreaParams { doffset_dist: "3".into(), doffset_delete: true, ..d() }).unwrap(),
+        json!({ "distance": 3.0, "delete": true })
+    );
+    assert!(build_params("ckdoffset", &d()).is_err(), "a distance is required");
+    assert!(build_params("ckdoffset", &CadKoreaParams { doffset_dist: "-2".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckmidlen", &d()).unwrap(), json!({ "decimals": 2 }));
+    assert_eq!(
+        build_params("ckmidlen", &CadKoreaParams { mid_height: "4".into(), mid_decimals: "1".into(), ..d() }).unwrap(),
+        json!({ "height": 4.0, "decimals": 1 })
+    );
+    assert!(build_params("ckmidlen", &CadKoreaParams { mid_decimals: "99".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckxy", &d()).unwrap(), json!({ "decimals": 2 }));
+    assert_eq!(build_params("ckxy", &CadKoreaParams { xy_height: "3".into(), ..d() }).unwrap(), json!({ "height": 3.0, "decimals": 2 }));
+    assert_eq!(build_params("ckholetable", &d()).unwrap(), json!({ "sort": "xy", "draw": true, "decimals": 2 }));
+    assert_eq!(
+        build_params(
+            "ckholetable",
+            &CadKoreaParams { hole_sort: "yx".into(), hole_draw: false, hole_decimals: "1".into(), hole_height: "3".into(), ..d() }
+        )
+        .unwrap(),
+        json!({ "sort": "yx", "draw": false, "decimals": 1, "height": 3.0 })
+    );
+    assert_eq!(build_params("ckshadow", &d()).unwrap(), json!({}));
+    assert_eq!(build_params("ckshadow", &CadKoreaParams { shadow_offset: "3".into(), ..d() }).unwrap(), json!({ "offset": 3.0 }));
+    assert!(build_params("ckshadow", &CadKoreaParams { shadow_offset: "-1".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckarclen", &d()).unwrap(), json!({}));
+    assert_eq!(build_params("ckarclen", &CadKoreaParams { arc_count: "3".into(), ..d() }).unwrap(), json!({ "count": 3 }));
+    assert_eq!(build_params("ckarclen", &CadKoreaParams { arc_spacing: "5".into(), ..d() }).unwrap(), json!({ "spacing": 5.0 }));
+    assert!(build_params("ckarclen", &CadKoreaParams { arc_count: "5000".into(), ..d() }).is_err());
+    assert!(build_params("ckarclen", &CadKoreaParams { arc_spacing: "0".into(), ..d() }).is_err());
+    // Every stage-2 form action builds its default parameters, and the three immediate ones have no form.
+    for id in ["cklen", "ckrad", "cklwidth", "ckjoin", "ckslope", "ckbbox", "ckdoffset", "ckmidlen", "ckxy", "ckholetable", "ckshadow", "ckarclen"] {
+        assert!(has_form(id), "{id} has a form");
+        if !matches!(id, "ckrad" | "cklwidth" | "ckdoffset") {
+            assert!(build_params(id, &d()).is_ok(), "{id} default form");
+        }
+    }
+    for id in ["ckflat", "ckchain", "ckpbrk"] {
+        assert!(!has_form(id), "{id} runs right away");
+        assert!(action(id).is_some());
+    }
+}
+
+#[test]
+fn stage2_tools_run_on_the_selection_and_report_the_csv() {
+    let mut app = app();
+    let c1 = app.session.execute("circle", &json!({ "center": [20.0, 5.0], "radius": 2.0 })).unwrap();
+    let c1 = Handle::parse_hex(c1["handle"].as_str().unwrap()).unwrap();
+    let c2 = app.session.execute("circle", &json!({ "center": [10.0, 5.0], "radius": 1.5 })).unwrap();
+    let c2 = Handle::parse_hex(c2["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![c1, c2]);
+    // 홀 좌표 자동표: default form values sort X→Y, draw the table and return CSV text.
+    let params = build_params("ckholetable", &CadKoreaParams::default()).unwrap();
+    let r = app.run("ckholetable", params).unwrap();
+    assert_eq!(r["count"], 2);
+    let csv = r["csv"].as_str().unwrap();
+    assert!(csv.starts_with("번호,지름,X,Y\nH1,3,10,5\nH2,4,20,5"), "{csv}");
+    assert!(r["message"].as_str().unwrap().contains("홀 좌표표"));
+    // 원 반지름 바꾸기: both circles take the new radius.
+    let params = build_params("ckrad", &CadKoreaParams { radius: "7.5".into(), ..CadKoreaParams::default() }).unwrap();
+    let r = app.run("ckrad", params).unwrap();
+    assert_eq!(r["updated"], 2);
+    for h in [c1, c2] {
+        match &app.session.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Circle(c) => assert_eq!(c.radius, 7.5),
+            _ => panic!("circle expected"),
+        }
+    }
+    // Two lines joined into one polyline through the form's tolerance.
+    let a = app.session.execute("line", &json!({ "points": [[0, 0], [5, 0]] })).unwrap();
+    let a = Handle::parse_hex(a["handles"][0].as_str().unwrap()).unwrap();
+    let b = app.session.execute("line", &json!({ "points": [[5.05, 0], [10, 0]] })).unwrap();
+    let b = Handle::parse_hex(b["handles"][0].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let params = build_params("ckjoin", &CadKoreaParams::default()).unwrap();
+    let r = app.run("ckjoin", params).unwrap();
+    assert_eq!(r["chains"], 0, "0.05 gap is outside the default tolerance");
+    let params = build_params("ckjoin", &CadKoreaParams { join_tol: "0.1".into(), ..CadKoreaParams::default() }).unwrap();
+    let r = app.run("ckjoin", params).unwrap();
+    assert_eq!(r["chains"], 1);
+}
+
+#[test]
+fn shape_tab_shows_stage2_tools_and_the_window_copies_the_hole_table_csv() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let _g = crate::managers::ks_parts::tests::lock();
+    crate::i18n::with_language("ko", || {
+        let mut app = app();
+        app.ui.interface_language = Preference::Korean;
+        let c1 = app.session.execute("circle", &json!({ "center": [20.0, 5.0], "radius": 2.0 })).unwrap();
+        let c1 = Handle::parse_hex(c1["handle"].as_str().unwrap()).unwrap();
+        let c2 = app.session.execute("circle", &json!({ "center": [10.0, 5.0], "radius": 1.5 })).unwrap();
+        let c2 = Handle::parse_hex(c2["handle"].as_str().unwrap()).unwrap();
+        app.session.set_selection(vec![c1, c2]);
+        open(&mut app);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| window(app, ui), app);
+        h.run_steps(2);
+        // Switch to the 선·도형 tab: the stage-2 tools show in Korean.
+        h.get_by_label("선·도형").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.cadkorea.tab, "shape");
+        assert!(h.query_by_label("선 길이 합계").is_some(), "first stage-2 button");
+        assert!(h.query_by_label("번호 자동매기기").is_none(), "text tab tools are hidden");
+        // Search in Korean narrows the list to the hole table, open its form and run it.
+        h.state_mut().ui.cadkorea.query = "홀".into();
+        h.run_steps(2);
+        h.get_by_label("홀 좌표 자동표").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.cadkorea.active.as_deref(), Some("ckholetable"));
+        assert!(h.query_by_label("정렬 순서").is_some(), "sort field");
+        assert!(h.query_by_label("도면에 표 그리기").is_some());
+        h.get_by_label("실행").click();
+        h.run_steps(2);
+        let ck = h.state().ui.cadkorea.clone();
+        let st = ck.status.clone().expect("status line");
+        assert!(!st.error, "{}", st.text);
+        assert!(st.text.contains("홀 좌표표"), "{}", st.text);
+        let csv = ck.csv.clone().expect("csv kept for copying");
+        assert!(csv.starts_with("번호,지름,X,Y\nH1,3,10,5"), "{csv}");
+        // The one-click copy button appears and copies the CSV.
+        assert!(h.query_by_label("CSV 복사").is_some(), "copy button");
+        h.get_by_label("CSV 복사").click();
+        h.run_steps(2);
+        let st = h.state().ui.cadkorea.status.clone().expect("status after copy");
+        assert!(!st.error, "{}", st.text);
+        assert!(st.text.contains("복사"), "{}", st.text);
     });
 }
