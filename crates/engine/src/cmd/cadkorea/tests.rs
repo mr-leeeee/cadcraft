@@ -1676,6 +1676,8 @@ fn ckblkrep_replaces_references_keeping_position_rotation_and_scale() {
     let a = insert_at(&mut s, "OLD", [5.0, 6.0], json!({ "rotation": 30, "scale": 2 }));
     let b = insert_at(&mut s, "OLD", [8.0, 6.0], json!({}));
     let keep = insert_at(&mut s, "NEW", [20.0, 0.0], json!({}));
+    // The source block name comes from the selected block reference.
+    select(&mut s, &[a]);
     let r = run(&mut s, "ckblkrep", json!({ "to": "NEW" }));
     assert_eq!(r["replaced"], 2);
     for h in [a, b] {

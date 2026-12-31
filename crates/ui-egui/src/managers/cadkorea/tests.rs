@@ -138,7 +138,9 @@ fn search_matches_korean_labels_and_english_command_keywords() {
     crate::i18n::with_language("ko", || {
         let t = |s: &str| crate::i18n::t(s).to_string();
         assert_eq!(visible_actions("text", "천단위", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["ckcomma"]);
-        assert_eq!(visible_actions("text", "번호", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["cknum"]);
+        // 도번 자동 매기기 (ckdwgno) carries 번호 among its keywords, so both match.
+        assert_eq!(visible_actions("text", "번호", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["cknum", "ckdwgno"]);
+        assert_eq!(visible_actions("drawing", "도번", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["ckdwgno"]);
         assert_eq!(visible_actions("text", "cknum", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["cknum"]);
         assert_eq!(visible_actions("filter", "QSELECT", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["qselect"]);
         assert_eq!(visible_actions("shape", "OVERKILL", t).iter().map(|a| a.id).collect::<Vec<_>>(), vec!["overkill"]);
