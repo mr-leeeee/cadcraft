@@ -924,8 +924,14 @@ fn run_ckcalc(s: &mut Session, p: &Value) -> Result<Value> {
                 if !v.is_finite() {
                     return Err(bad(cmd, "계산 결과가 유한한 숫자가 아닙니다."));
                 }
-                let grouped = plain[sp.start..sp.end].contains(',');
-                out.push_str(&format_number_grouped(v, decimals, grouped));
+                let token = &plain[sp.start..sp.end];
+                let grouped = token.contains(',');
+                let formatted = format_number_grouped(v, decimals, grouped);
+                // An elevation-style `+` in front of the number stays when the result is positive.
+                if token.starts_with('+') && v > 0.0 {
+                    out.push('+');
+                }
+                out.push_str(&formatted);
                 replaced += 1;
                 last = sp.end;
             }

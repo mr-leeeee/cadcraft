@@ -283,7 +283,7 @@ fn window_shows_korean_tabs_and_runs_a_form_action() {
             .allow_missing_glyphs()
             .build_ui_state(|ui, app: &mut CadApp| window(app, ui), app);
         h.run_steps(2);
-        assert!(h.query_by_label("CADKOREA").is_some(), "window title");
+        assert!(h.query_all_by_label("CADKOREA").next().is_some(), "window title");
         assert!(h.query_by_label("글자·숫자").is_some(), "tab 1");
         assert!(h.query_by_label("선·도형").is_some(), "tab 2");
         assert!(h.query_by_label("도면").is_some(), "tab 3");

@@ -2150,3 +2150,20 @@ menu	Util	实用工具
 	Keep the palette grip length T (and bolt length L) while dragging: the drag only sets the rotation angle	拖动时保持面板输入的夹紧长度 T（及螺栓长度 L），拖动只决定旋转角度
 	The drag distance sets the grip length T (0.5 mm steps, 1 mm with Shift) and the bolt length L follows it	拖动距离决定夹紧长度 T（0.5mm 步进，按住 Shift 为 1mm），螺栓长度 L 随之更新
 	On the drawing: drag direction = angle (T fixed)	在图面上：拖动方向 = 角度（T 固定）
+
+# CADKOREA stage-1 commands (v5.19)
+	Add Prefix / Suffix	加前缀/后缀
+	Align Texts	文字对齐
+	Auto Number Text	文字自动编号
+	CADKOREA	CADKOREA
+	Copy Text Content	复制文字内容
+	Count Selected Objects	统计选中对象
+	Find Duplicate Text	查找重复文字
+	Number Calculator	数字四则运算
+	Number Sum & Average	数字求和·平均
+	Space Between Characters	字间加空格
+	Swap Text Contents	文字内容互换
+	Text Border Box	文字边框
+	Text Size / Width	文字大小·宽度
+	Thousands Separator	千位分隔符
+	Trim Text Ends	删除首尾字符
