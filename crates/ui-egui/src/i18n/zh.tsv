@@ -2184,3 +2184,17 @@ menu	Util	实用工具
 	Hole Coordinate Auto Table	孔位坐标表
 	Shadow Box	阴影框
 	Arc Length & Copy	弧长与沿弧复制
+
+# CADKOREA stage-3 commands (v5.22)
+	Block Count	块数量统计
+	Explode Keeping Attributes	保留属性分解
+	Select Same Block	选择同名块
+	Replace Blocks	批量替换块
+	Export Table to Excel	导出表格到 Excel
+	Auto Drawing Number	自动编图号
+	Revision Cloud on Changes	变更处云线
+	Save Each Drawing Separately	分别保存图纸
+	Merge Layers	合并图层
+	Check Layer Mistakes	图层错误检查
+	Deep Purge	深度清理
+	Toggle Background Colour	切换背景色

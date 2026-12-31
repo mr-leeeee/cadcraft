@@ -33,6 +33,7 @@ use curves3d::{HelixM, Poly3dM, run_3dpoly, run_helix, run_spline_cv};
 use divide::{DivideM, run_divide, run_measure};
 use ellipse::{run_ellipse_arc, run_ellipse_axis};
 pub(crate) use rect::{RectM2, run_rectang2};
+pub(crate) use revcloud::cloud_vertices;
 use revcloud::{CloudKind, RevcloudM, run_revcloud};
 pub(crate) use tancircle::TanCircleM;
 use tancircle::{run_circle_ttr, run_circle_ttt, run_circle_variant};

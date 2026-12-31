@@ -1493,3 +1493,440 @@ fn ckarclen_measures_an_arc_and_copies_evenly_along_it() {
     assert!(s.execute("ckarclen", &json!({ "count": 5000 })).is_err());
     assert!(s.execute("ckarclen", &json!({ "spacing": -1.0 })).is_err());
 }
+
+// =============================================================================================
+// Stage 3 (`도면` + `필터·레이어`) — v5.22
+// =============================================================================================
+
+fn block_of(s: &mut Session, name: &str, handles: &[Handle]) {
+    let hs: Vec<String> = handles.iter().map(|h| h.hex()).collect();
+    run(s, "block", json!({ "name": name, "base": [0, 0], "handles": hs, "keep": "delete" }));
+}
+
+fn insert_at(s: &mut Session, name: &str, at: [f64; 2], extra: serde_json::Value) -> Handle {
+    let mut p = json!({ "name": name, "at": at });
+    if let Some(o) = extra.as_object() {
+        for (k, v) in o {
+            p[k] = v.clone();
+        }
+    }
+    let r = run(s, "insert", p);
+    Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+}
+
+fn rect_frame(s: &mut Session, a: [f64; 2], b: [f64; 2]) -> Handle {
+    let r = run(s, "rectang", json!({ "p1": a, "p2": b }));
+    Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn stage3_catalog_lists_drawing_and_filter_tools() {
+    let ids: Vec<&str> = ACTIONS.iter().map(|a| a.id).collect();
+    for id in [
+        "ckblkcount",
+        "ckburst",
+        "cksameblk",
+        "ckblkrep",
+        "cktblcsv",
+        "ckdwgno",
+        "ckrevdiff",
+        "cksplit",
+        "cklaymerge",
+        "cklaycheck",
+        "ckdeeppurge",
+        "ckbg",
+    ] {
+        assert!(ids.contains(&id), "{id} missing from the catalogue");
+    }
+    let drawing: Vec<&str> = ACTIONS.iter().filter(|a| a.tab == Tab::Drawing).map(|a| a.id).collect();
+    for id in ["ckblkcount", "ckburst", "cksameblk", "ckblkrep", "cktblcsv", "ckdwgno", "ckrevdiff", "cksplit"] {
+        assert!(drawing.contains(&id), "{id} on the 도면 tab");
+    }
+    let filter: Vec<&str> = ACTIONS.iter().filter(|a| a.tab == Tab::Filter).map(|a| a.id).collect();
+    for id in ["cklaymerge", "cklaycheck", "ckdeeppurge", "ckbg"] {
+        assert!(filter.contains(&id), "{id} on the 필터·레이어 tab");
+    }
+    // Every Run action has its engine command; the background toggle is UI-only.
+    for a in ACTIONS.iter().filter(|a| a.tab == Tab::Drawing || a.tab == Tab::Filter) {
+        match a.invoke {
+            Invoke::Ui => assert!(a.command.is_empty()),
+            Invoke::Run | Invoke::Start => assert!(find_command(a.command).is_some(), "{}: `{}` not registered", a.id, a.command),
+        }
+    }
+    assert_eq!(action("ckbg").unwrap().invoke, Invoke::Ui);
+    assert!(find_command("ckbg").is_none(), "the background toggle is a UI action");
+}
+
+#[test]
+fn stage3_command_specs_are_registered() {
+    for id in
+        ["ckblkcount", "ckburst", "cksameblk", "ckblkrep", "cktblcsv", "ckdwgno", "ckrevdiff", "cksplit", "cklaymerge", "cklaycheck", "ckdeeppurge"]
+    {
+        assert!(find_command(id).is_some(), "{id} not registered");
+    }
+    let v = run(&mut Session::new(), "cadkorea", json!({}));
+    assert_eq!(v["version"], "5.22");
+    assert!(v["message"].as_str().unwrap().contains("CADKOREA"));
+    let listed = v["actions"].as_array().unwrap().iter().filter_map(|a| a["id"].as_str()).collect::<Vec<_>>();
+    for id in ["ckblkcount", "ckbg", "ckdeeppurge"] {
+        assert!(listed.contains(&id), "{id} in the JSON catalogue");
+    }
+}
+
+#[test]
+fn ckblkcount_counts_by_block_name_returns_csv_and_places_a_table() {
+    let mut s = Session::new();
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "BOLT", &[c]);
+    let c2 = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 2 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "NUT", &[c2]);
+    insert_at(&mut s, "BOLT", [0.0, 0.0], json!({}));
+    insert_at(&mut s, "BOLT", [10.0, 0.0], json!({}));
+    insert_at(&mut s, "NUT", [20.0, 0.0], json!({}));
+    // A reference on a layer that is turned off is skipped by default.
+    run(&mut s, "layer.new", json!({ "name": "HIDDEN" }));
+    let h_ref = insert_at(&mut s, "BOLT", [30.0, 0.0], json!({}));
+    s.doc_mut().unwrap().modify_entity(h_ref, |e| e.common.layer = "HIDDEN".into()).unwrap();
+    run(&mut s, "layer.set", json!({ "name": "HIDDEN", "on": false }));
+    let r = run(&mut s, "ckblkcount", json!({}));
+    assert_eq!(r["count"], 3);
+    assert_eq!(r["kinds"], 2);
+    assert_eq!(r["excluded"], 1);
+    assert_eq!(r["blocks"][0]["name"], "BOLT");
+    assert_eq!(r["blocks"][0]["count"], 2);
+    let csv = r["csv"].as_str().unwrap();
+    assert_eq!(csv, "블록명,개수\nBOLT,2\nNUT,1\n합계,3");
+    // With hidden blocks included all four references count.
+    let r = run(&mut s, "ckblkcount", json!({ "excludeHidden": false }));
+    assert_eq!(r["count"], 4);
+    assert_eq!(r["excluded"], 0);
+    // Drawing the count table creates lines and texts, and Undo takes them away in one step.
+    let before = s.doc().unwrap().model.len();
+    let r = run(&mut s, "ckblkcount", json!({ "placeTable": true, "at": [0, 50] }));
+    assert_eq!(r["drawn"], true);
+    let created = r["handles"].as_array().unwrap().len();
+    assert!(created >= 10, "table lines and texts, got {created}");
+    assert_eq!(s.doc().unwrap().model.len(), before + created);
+    assert!(r["message"].as_str().unwrap().contains("수량표"));
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), before);
+}
+
+#[test]
+fn ckburst_explodes_blocks_keeping_attribute_values_as_text() {
+    let mut s = Session::new();
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    let a =
+        Handle::parse_hex(run(&mut s, "attdef", json!({ "tag": "SPEC", "default": "M10", "at": [0, 2], "height": 2.5 }))["handle"].as_str().unwrap())
+            .unwrap();
+    block_of(&mut s, "TAGB", &[c, a]);
+    let h = insert_at(&mut s, "TAGB", [10.0, 10.0], json!({ "attribs": { "SPEC": "M12x40" } }));
+    let r = run(&mut s, "ckburst", json!({ "handles": [h.hex()] }));
+    assert_eq!(r["exploded"], 1);
+    assert!(s.doc().unwrap().entity(h).is_none(), "the reference is gone");
+    let texts: Vec<String> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some(t.value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "M12x40"), "attribute value kept as text: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "M10"), "the definition's default is not written");
+    assert!(!s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))), "no attribute definition left");
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(h).is_some(), "undo restores the reference");
+    // A non-block selection is refused.
+    select(&mut s, &[c]);
+    assert!(s.execute("ckburst", &json!({})).is_err());
+}
+
+#[test]
+fn cksameblk_selects_every_reference_of_the_same_block_in_the_current_space() {
+    let mut s = Session::new();
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "BOLT", &[c]);
+    let c2 = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 2 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "NUT", &[c2]);
+    let b1 = insert_at(&mut s, "BOLT", [0.0, 0.0], json!({}));
+    let _n = insert_at(&mut s, "NUT", [5.0, 0.0], json!({}));
+    let b2 = insert_at(&mut s, "BOLT", [10.0, 0.0], json!({}));
+    let b3 = insert_at(&mut s, "BOLT", [15.0, 0.0], json!({}));
+    select(&mut s, &[b1]);
+    let r = run(&mut s, "cksameblk", json!({}));
+    assert_eq!(r["selected"], 3);
+    let sel = s.selection();
+    assert!(sel.contains(&b1) && sel.contains(&b2) && sel.contains(&b3));
+    assert_eq!(sel.len(), 3);
+    // Nothing selected: an explanation, not a panic.
+    select(&mut s, &[]);
+    assert!(s.execute("cksameblk", &json!({})).is_err());
+}
+
+#[test]
+fn ckblkrep_replaces_references_keeping_position_rotation_and_scale() {
+    let mut s = Session::new();
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "OLD", &[c]);
+    let c2 = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 2 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "NEW", &[c2]);
+    let a = insert_at(&mut s, "OLD", [5.0, 6.0], json!({ "rotation": 30, "scale": 2 }));
+    let b = insert_at(&mut s, "OLD", [8.0, 6.0], json!({}));
+    let keep = insert_at(&mut s, "NEW", [20.0, 0.0], json!({}));
+    let r = run(&mut s, "ckblkrep", json!({ "to": "NEW" }));
+    assert_eq!(r["replaced"], 2);
+    for h in [a, b] {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Insert(i) => assert_eq!(i.block, "NEW"),
+            _ => panic!("insert expected"),
+        }
+    }
+    match &s.doc().unwrap().entity(a).unwrap().kind {
+        EntityKind::Insert(i) => {
+            assert_eq!(i.insert.xy(), Vec2::new(5.0, 6.0));
+            assert!((i.rotation.to_degrees() - 30.0).abs() < 1e-6);
+            assert_eq!(i.scale.x, 2.0);
+        }
+        _ => unreachable!(),
+    }
+    assert!(s.doc().unwrap().entity(keep).is_some());
+    s.undo().unwrap();
+    match &s.doc().unwrap().entity(a).unwrap().kind {
+        EntityKind::Insert(i) => assert_eq!(i.block, "OLD"),
+        _ => panic!("insert expected"),
+    }
+    // Unknown target block and the same block are refused.
+    assert!(s.execute("ckblkrep", &json!({ "to": "NOPE" })).is_err());
+    assert!(s.execute("ckblkrep", &json!({ "from": "OLD", "to": "OLD" })).is_err());
+}
+
+#[test]
+fn cktblcsv_exports_a_table_and_text_rows() {
+    let mut s = Session::new();
+    let r = run(&mut s, "table", json!({ "at": [0, 10], "cells": [["품명", "수량"], ["볼트", "10"], ["너트", "20"]] }));
+    let t = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    select(&mut s, &[t]);
+    let out = run(&mut s, "cktblcsv", json!({}));
+    assert_eq!(out["source"], "table");
+    assert_eq!(out["rows"], 3);
+    assert_eq!(out["cols"], 2);
+    assert_eq!(out["csv"], "품명,수량\n볼트,10\n너트,20");
+    // Two rows of three texts, the lower row slightly off the line but within the tolerance.
+    let _t1 = text(&mut s, [0.0, 20.0], "A");
+    let _t2 = text(&mut s, [10.0, 20.2], "B,C");
+    let _t3 = text(&mut s, [20.0, 19.9], "세");
+    let _t4 = text(&mut s, [0.0, 10.0], "1");
+    let _t5 = text(&mut s, [10.0, 10.0], "2");
+    let _t6 = text(&mut s, [20.0, 10.0], "3");
+    let hs: Vec<Handle> = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Text(_))).map(|e| e.handle).collect();
+    select(&mut s, &hs);
+    let out = run(&mut s, "cktblcsv", json!({}));
+    assert_eq!(out["source"], "text");
+    assert_eq!(out["rows"], 2);
+    assert_eq!(out["cols"], 3);
+    assert_eq!(out["csv"], "A,\"B,C\",세\n1,2,3");
+    // Nothing to export: a clear message.
+    select(&mut s, &[]);
+    assert!(s.execute("cktblcsv", &json!({})).is_err());
+}
+
+#[test]
+fn ckdwgno_numbers_frames_in_reading_order_and_can_fill_an_attribute() {
+    let mut s = Session::new();
+    // Two frames on the top row and one below: DWG-001 top-left, 002 top-right, 003 bottom.
+    let top_left = rect_frame(&mut s, [0.0, 100.0], [10.0, 90.0]);
+    let top_right = rect_frame(&mut s, [20.0, 100.0], [30.0, 90.0]);
+    let bottom = rect_frame(&mut s, [0.0, 50.0], [10.0, 40.0]);
+    select(&mut s, &[bottom, top_right, top_left]);
+    let r = run(&mut s, "ckdwgno", json!({ "prefix": "DWG-", "start": 1, "pad": 3 }));
+    assert_eq!(r["numbered"], 3);
+    assert_eq!(r["codes"], json!(["DWG-001", "DWG-002", "DWG-003"]));
+    assert_eq!(r["created"], 3);
+    let mut placed: Vec<(String, Vec2)> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Text(t) => Some((t.value.clone(), t.justify_point())),
+            _ => None,
+        })
+        .collect();
+    placed.sort_by(|a, b| b.1.y.total_cmp(&a.1.y).then_with(|| a.1.x.total_cmp(&b.1.x)));
+    assert_eq!(placed[0], ("DWG-001".to_string(), Vec2::new(5.0, 95.0)));
+    assert_eq!(placed[1], ("DWG-002".to_string(), Vec2::new(25.0, 95.0)));
+    assert_eq!(placed[2], ("DWG-003".to_string(), Vec2::new(5.0, 45.0)));
+    s.undo().unwrap();
+    assert!(!s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Text(_))));
+    // Column order goes down the left column first.
+    select(&mut s, &[top_left, top_right, bottom]);
+    let r = run(&mut s, "ckdwgno", json!({ "order": "cols", "pad": 2, "prefix": "A" }));
+    assert_eq!(r["codes"], json!(["A01", "A02", "A03"]));
+    assert_eq!(r["created"], 3);
+    s.undo().unwrap();
+    // Attribute tag: a block reference with the tag gets the number in its attribute.
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    let a = Handle::parse_hex(run(&mut s, "attdef", json!({ "tag": "DWGNO", "at": [0, 0], "height": 2.5 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "FRAME", &[c, a]);
+    let f1 = insert_at(&mut s, "FRAME", [100.0, 0.0], json!({}));
+    let f2 = insert_at(&mut s, "FRAME", [50.0, 0.0], json!({}));
+    select(&mut s, &[f1, f2]);
+    let r = run(&mut s, "ckdwgno", json!({ "tag": "DWGNO", "order": "cols" }));
+    assert_eq!(r["updated"], 2);
+    let value = |h: Handle| match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Insert(i) => i.attribs.iter().find(|a| a.tag.eq_ignore_ascii_case("DWGNO")).map(|a| a.text.value.clone()),
+        _ => None,
+    };
+    assert_eq!(value(f2).as_deref(), Some("DWG-001"), "left reference first");
+    assert_eq!(value(f1).as_deref(), Some("DWG-002"));
+}
+
+#[test]
+fn ckrevdiff_clouds_added_deleted_and_changed_objects() {
+    let mut s = Session::new();
+    // Area 1: a line and a circle. Area 2 (offset +100 in X): the same circle moved over unchanged,
+    // the line moved a little (changed) and an extra line (added). Nothing deleted.
+    run(&mut s, "line", json!({ "points": [[0, 0], [10, 0]] }));
+    run(&mut s, "circle", json!({ "center": [5, 5], "radius": 2 }));
+    run(&mut s, "line", json!({ "points": [[100, 0], [110.5, 0]] }));
+    run(&mut s, "circle", json!({ "center": [105, 5], "radius": 2 }));
+    run(&mut s, "line", json!({ "points": [[100, 8], [110, 8]] }));
+    let r = run(&mut s, "ckrevdiff", json!({ "area1": [0, 0, 10, 10], "offset": [100, 0], "tolerance": 0.5 }));
+    assert_eq!(r["added"], 1);
+    assert_eq!(r["changed"], 1);
+    assert_eq!(r["deleted"], 0);
+    assert_eq!(r["clouds"], 2);
+    let clouds = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).count();
+    assert_eq!(clouds, 2, "two revision cloud polylines added");
+    assert!(r["message"].as_str().unwrap().contains("구름"));
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::LwPolyline(_))).count(), 0);
+    // A deleted object: the circle exists only in area 1.
+    let mut s = Session::new();
+    run(&mut s, "circle", json!({ "center": [5, 5], "radius": 2 }));
+    let r = run(&mut s, "ckrevdiff", json!({ "area1": [0, 0, 10, 10], "area2": [100, 0, 110, 10], "tolerance": 0.5 }));
+    assert_eq!(r["deleted"], 1);
+    assert_eq!(r["clouds"], 1);
+    // Identical areas: no change, no cloud.
+    let r = run(&mut s, "ckrevdiff", json!({ "area1": [0, 0, 10, 10], "area2": [0, 0, 10, 10] }));
+    assert_eq!(r["clouds"], 0);
+    assert!(r["message"].as_str().unwrap().contains("변경점 없음"));
+    // Missing areas: an explanation.
+    assert!(s.execute("ckrevdiff", &json!({})).is_err());
+}
+
+#[test]
+fn cksplit_refuses_safely_without_a_folder_or_valid_frames() {
+    let mut s = Session::new();
+    let f1 = rect_frame(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let f2 = rect_frame(&mut s, [20.0, 0.0], [30.0, 10.0]);
+    let l1 = Handle::parse_hex(run(&mut s, "line", json!({ "points": [[2, 5], [8, 5]] }))["handles"][0].as_str().unwrap()).unwrap();
+    let _outside = Handle::parse_hex(run(&mut s, "line", json!({ "points": [[40, 5], [48, 5]] }))["handles"][0].as_str().unwrap()).unwrap();
+    select(&mut s, &[f1, f2]);
+    // No folder: a safe message, never a write somewhere guessed.
+    let err = s.execute("cksplit", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("폴더"), "{err}");
+    // A prefix with a path separator or parent reference is refused.
+    assert!(s.execute("cksplit", &json!({ "dir": "/tmp/x", "prefix": "../evil" })).is_err());
+    assert!(s.execute("cksplit", &json!({ "dir": "/tmp/x", "prefix": "a/b" })).is_err());
+    // Without a closed frame: a clear message.
+    select(&mut s, &[l1]);
+    assert!(s.execute("cksplit", &json!({ "dir": "/tmp/x" })).is_err());
+    // A frame around empty space only: nothing to save, a clear message.
+    let _ = f2;
+    let empty = rect_frame(&mut s, [60.0, 0.0], [70.0, 10.0]);
+    select(&mut s, &[empty]);
+    assert!(s.execute("cksplit", &json!({ "dir": "/tmp/x" })).is_err());
+}
+
+#[test]
+fn cklaymerge_moves_every_object_and_protects_layer_zero_and_the_current_layer() {
+    let mut s = Session::new();
+    run(&mut s, "layer.new", json!({ "name": "OLD" }));
+    run(&mut s, "layer.new", json!({ "name": "NEW" }));
+    let l = Handle::parse_hex(run(&mut s, "line", json!({ "points": [[0, 0], [5, 0]] }))["handles"][0].as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(l, |e| e.common.layer = "OLD".into()).unwrap();
+    let r = run(&mut s, "cklaymerge", json!({ "from": "OLD", "to": "NEW" }));
+    assert_eq!(r["moved"], 1);
+    assert_eq!(s.doc().unwrap().entity(l).unwrap().common.layer, "NEW");
+    assert!(s.doc().unwrap().layer("OLD").is_none(), "the emptied source layer is deleted");
+    assert!(s.doc().unwrap().layer("NEW").is_some());
+    s.undo().unwrap();
+    assert_eq!(s.doc().unwrap().entity(l).unwrap().common.layer, "OLD");
+    assert!(s.doc().unwrap().layer("OLD").is_some());
+    // Protected layers and bad names.
+    let err = s.execute("cklaymerge", &json!({ "from": "0", "to": "NEW" })).unwrap_err().to_string();
+    assert!(err.contains("보호"), "{err}");
+    // The current layer (0 by default) is protected; make NEW current and try to merge it away.
+    run(&mut s, "layer.current", json!({ "name": "NEW" }));
+    let err = s.execute("cklaymerge", &json!({ "from": "NEW", "to": "OLD" })).unwrap_err().to_string();
+    assert!(err.contains("현재 레이어"), "{err}");
+    assert!(s.execute("cklaymerge", &json!({ "from": "OLD", "to": "NOPE" })).is_err());
+    // From the selection's layer when `from` is left out.
+    run(&mut s, "layer.current", json!({ "name": "0" }));
+    select(&mut s, &[l]);
+    let r = run(&mut s, "cklaymerge", json!({ "to": "NEW" }));
+    assert_eq!(r["moved"], 1);
+    assert_eq!(s.doc().unwrap().entity(l).unwrap().common.layer, "NEW");
+}
+
+#[test]
+fn cklaycheck_counts_layer_zero_and_lists_off_frozen_and_locked_layers() {
+    let mut s = Session::new();
+    let _l0 = run(&mut s, "line", json!({ "points": [[0, 0], [5, 0]] }));
+    run(&mut s, "layer.new", json!({ "name": "OFFL" }));
+    run(&mut s, "layer.new", json!({ "name": "LOCKL" }));
+    run(&mut s, "layer.set", json!({ "name": "OFFL", "on": false }));
+    run(&mut s, "layer.set", json!({ "name": "LOCKL", "locked": true }));
+    let l = Handle::parse_hex(run(&mut s, "line", json!({ "points": [[0, 5], [5, 5]] }))["handles"][0].as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(l, |e| e.common.layer = "Defpoints".into()).unwrap();
+    let r = run(&mut s, "cklaycheck", json!({ "select": true }));
+    assert_eq!(r["zeroLayer"], 1);
+    assert_eq!(r["defpoints"], 1);
+    assert_eq!(r["offLayers"], json!(["OFFL"]));
+    assert_eq!(r["frozenLayers"], json!([]));
+    assert_eq!(r["lockedLayers"], json!(["LOCKL"]));
+    assert_eq!(r["selected"], 2, "the objects on 0 and Defpoints are selected");
+    let sel = s.selection();
+    assert_eq!(sel.len(), 2);
+    let msg = r["message"].as_str().unwrap();
+    assert!(msg.contains("OFFL") && msg.contains("LOCKL"), "{msg}");
+    // Without `select` the selection stays as it was.
+    select(&mut s, &[]);
+    let r = run(&mut s, "cklaycheck", json!({}));
+    assert_eq!(r["selected"], 0);
+    assert!(s.selection().is_empty());
+}
+
+#[test]
+fn ckdeeppurge_removes_unused_blocks_layers_and_styles_and_reports_counts() {
+    let mut s = Session::new();
+    let c = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [0, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    // An unused block, and an empty layer nothing sits on.
+    let c2 = Handle::parse_hex(run(&mut s, "circle", json!({ "center": [10, 0], "radius": 1 }))["handle"].as_str().unwrap()).unwrap();
+    block_of(&mut s, "UNUSED", &[c2]);
+    run(&mut s, "layer.new", json!({ "name": "EMPTYLAY" }));
+    run(&mut s, "layer.new", json!({ "name": "USEDLAY" }));
+    s.doc_mut().unwrap().modify_entity(c, |e| e.common.layer = "USEDLAY".into()).unwrap();
+    let before_layers = s.doc().unwrap().layers.len();
+    let r = run(&mut s, "ckdeeppurge", json!({}));
+    assert_eq!(r["removed"]["blocks"], 1, "UNUSED removed");
+    assert_eq!(r["removed"]["layers"], 1, "EMPTYLAY removed");
+    assert!(r["total"].as_u64().unwrap() >= 2);
+    assert!(s.doc().unwrap().block("UNUSED").is_none());
+    assert!(s.doc().unwrap().layer("EMPTYLAY").is_none());
+    assert!(s.doc().unwrap().layer("USEDLAY").is_some(), "a layer with objects stays");
+    assert_eq!(s.doc().unwrap().layers.len(), before_layers - 1);
+    assert!(r["message"].as_str().unwrap().contains("제거"));
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().block("UNUSED").is_some(), "undo brings the purged items back");
+    // Running it again on the restored-then-cleaned drawing: nothing left to remove.
+    let r = run(&mut s, "ckdeeppurge", json!({}));
+    let r2 = run(&mut s, "ckdeeppurge", json!({}));
+    assert_eq!(r2["total"], 0);
+    assert!(r2["message"].as_str().unwrap().contains("깔끔"));
+    let _ = r;
+}

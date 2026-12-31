@@ -2331,8 +2331,65 @@ menu	Util	유틸
 	Enter a slope ratio such as 1:1.5.	기울기 비율을 입력하세요 (예: 1:1.5).
 	Enter the offset distance.	오프셋 거리를 입력하세요.
 	Copy CSV	CSV 복사
-	Copy the hole table as CSV text to the clipboard	홀 좌표표를 CSV 글자로 클립보드에 복사합니다
-	Hole table CSV ready	홀 좌표표 CSV 준비됨
+	Copy the result as CSV text to the clipboard	결과를 CSV 글자로 클립보드에 복사합니다
+	CSV ready	CSV 준비됨
 	CSV copied to the clipboard	CSV를 클립보드에 복사했습니다
-	Coming next: block count, explode keeping attributes, replace blocks, export table to Excel, drawing number auto-fill, save drawings separately, revision cloud on changes	다음 단계 예정: 블록 집계 · 속성 유지 분해 · 블록 일괄 교체 · 표 엑셀 내보내기 · 도번 자동 입력 · 도면 개별 분할 저장 · 도면 변경점 자동 구름
-	Coming next: merge layers, check layers, purge all, toggle background colour	다음 단계 예정: 레이어 병합 · 레이어 점검 · 전체 퍼지 · 배경색 토글
+	Block Count	블록 개수 세기
+	Blk Count	블록 세기
+	Explode Keeping Attributes	속성 남기고 분해
+	Burst	속성 분해
+	Select Same Block	같은 블록 한 번에 고르기
+	Same Block	같은 블록
+	Replace Blocks	블록 일괄 교체
+	Block Swap	블록 교체
+	Export Table to Excel	표 엑셀로 내보내기
+	Table CSV	표 CSV
+	Auto Drawing Number	도번 자동 매기기
+	Dwg No.	도번
+	Revision Cloud on Changes	변경점 구름 표시
+	Change Cloud	변경 구름
+	Save Each Drawing Separately	여러 도면 따로 저장
+	Split Save	분할 저장
+	Merge Layers	레이어 합치기
+	Merge Layer	레이어 합치기
+	Check Layer Mistakes	레이어 실수 점검
+	Layer Check	레이어 점검
+	Deep Purge	전체 깔끔히 비우기
+	Deep Clean	깔끔 정리
+	Toggle Background Colour	배경색 바꾸기
+	Background	배경색
+	Count the block references by block name, draw a count table and return it as CSV	블록 참조를 블록 이름별로 세어 수량표를 그리고 CSV로 돌려줍니다
+	Explode the selected blocks with their attribute values kept as plain text	선택한 블록을 속성 값을 일반 글자로 남기고 분해합니다
+	Select every block reference in the current space with the same block name	현재 공간에서 같은 이름의 블록 참조를 모두 선택합니다
+	Replace the references of one block with another block, keeping position, rotation and scale	블록 참조를 다른 블록으로 바꿉니다 (위치·회전·축척 유지)
+	Turn the selected table or the selected texts (rows and columns) into CSV text to paste into Excel	선택한 표나 줄·칸으로 놓인 글자를 엑셀에 붙여넣을 CSV 글자로 만듭니다
+	Number the selected frames or blocks DWG-001, DWG-002 … in reading order (or fill an attribute tag)	선택한 도곽·블록에 읽는 순서대로 DWG-001, DWG-002 … 도번을 매깁니다 (속성 태그에 넣기 선택 가능)
+	Compare two areas and draw a revision cloud around every added, deleted or changed object	두 영역을 비교해 추가·삭제·변경된 객체 둘레에 구름 폴리선을 그립니다
+	Save the objects inside each selected closed frame as its own DXF file in the chosen folder	선택한 닫힌 도곽 안의 객체만 뽑아 고른 폴더에 도곽별 DXF 파일로 저장합니다
+	Move every object of a layer into another layer and delete the emptied layer	한 레이어의 모든 객체를 다른 레이어로 옮기고 빈 레이어를 지웁니다
+	Count objects on layer 0 and Defpoints and list off, frozen or locked layers, with an option to select them	`0`·`Defpoints` 레이어의 객체 수와 꺼짐·동결·잠김 레이어를 알려 주고, 문제 객체를 선택하는 옵션이 있습니다
+	Repeatedly remove unused blocks, layers and styles, and report how many were removed	미사용 블록·레이어·스타일을 반복해 정리하고 제거 건수를 알려 줍니다
+	Switch the drawing area background between dark and white	도면 영역 배경을 어둡게와 흰색 사이에서 바꿉니다
+	Exclude hidden blocks	숨긴 블록 제외
+	Exclude anonymous blocks (*…)	익명 블록(*…) 제외
+	Draw count table	개수 표 그리기
+	Source block name (blank = selected block)	원본 블록명 (비우면 선택한 블록)
+	Target block name	바꿀 블록명
+	Number prefix	번호 접두사
+	Attribute tag (blank = add text)	속성 태그 (비우면 글자 추가)
+	Row by row (top → bottom)	줄 순서 (위→아래)
+	Column by column (left → right)	칸 순서 (좌→우)
+	Area 1 (x1,y1,x2,y2)	비교 영역 1 (x1,y1,x2,y2)
+	Area 2 (x1,y1,x2,y2)	비교 영역 2 (x1,y1,x2,y2)
+	Offset (dx,dy)	오프셋 (dx,dy)
+	Save folder	저장 폴더
+	File name prefix (blank = dwg)	파일 이름 접두사 (비우면 dwg)
+	Source layer (blank = layer of selection)	원본 레이어 (비우면 선택 객체의 레이어)
+	Target layer	대상 레이어
+	Select problem objects	문제 객체 자동 선택
+	Enter the block name to replace with.	바꿀 블록명을 입력하세요.
+	Enter a comparison area or an offset.	비교 영역이나 오프셋을 입력하세요.
+	Enter a folder to save to.	저장할 폴더를 입력하세요.
+	Enter the target layer name.	대상 레이어명을 입력하세요.
+	Background switched to dark.	배경을 어둡게 바꿨습니다.
+	Background switched to white.	배경을 흰색으로 바꿨습니다.

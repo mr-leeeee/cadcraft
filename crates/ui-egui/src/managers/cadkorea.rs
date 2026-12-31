@@ -82,6 +82,28 @@ pub struct CadKoreaParams {
     pub shadow_offset: String,
     pub arc_count: String,
     pub arc_spacing: String,
+    // ---- stage 3 (도면·필터·레이어, v5.22) ----
+    pub blk_exclude_hidden: bool,
+    pub blk_exclude_anon: bool,
+    pub blk_place_table: bool,
+    pub blk_height: String,
+    pub blk_from: String,
+    pub blk_to: String,
+    pub dwg_prefix: String,
+    pub dwg_start: String,
+    pub dwg_pad: String,
+    pub dwg_tag: String,
+    pub dwg_order: String,
+    pub dwg_height: String,
+    pub diff_area1: String,
+    pub diff_area2: String,
+    pub diff_offset: String,
+    pub diff_tol: String,
+    pub split_dir: String,
+    pub split_prefix: String,
+    pub lay_from: String,
+    pub lay_to: String,
+    pub lay_select: bool,
 }
 
 impl Default for CadKoreaParams {
@@ -131,6 +153,27 @@ impl Default for CadKoreaParams {
             shadow_offset: String::new(),
             arc_count: String::new(),
             arc_spacing: String::new(),
+            blk_exclude_hidden: true,
+            blk_exclude_anon: true,
+            blk_place_table: false,
+            blk_height: String::new(),
+            blk_from: String::new(),
+            blk_to: String::new(),
+            dwg_prefix: "DWG-".into(),
+            dwg_start: "1".into(),
+            dwg_pad: "3".into(),
+            dwg_tag: String::new(),
+            dwg_order: "rows".into(),
+            dwg_height: String::new(),
+            diff_area1: String::new(),
+            diff_area2: String::new(),
+            diff_offset: String::new(),
+            diff_tol: "0.5".into(),
+            split_dir: String::new(),
+            split_prefix: "dwg".into(),
+            lay_from: String::new(),
+            lay_to: String::new(),
+            lay_select: false,
         }
     }
 }
@@ -267,6 +310,23 @@ impl CadKoreaState {
             &mut p.shadow_offset,
             &mut p.arc_count,
             &mut p.arc_spacing,
+            &mut p.blk_height,
+            &mut p.blk_from,
+            &mut p.blk_to,
+            &mut p.dwg_prefix,
+            &mut p.dwg_start,
+            &mut p.dwg_pad,
+            &mut p.dwg_tag,
+            &mut p.dwg_order,
+            &mut p.dwg_height,
+            &mut p.diff_area1,
+            &mut p.diff_area2,
+            &mut p.diff_offset,
+            &mut p.diff_tol,
+            &mut p.split_dir,
+            &mut p.split_prefix,
+            &mut p.lay_from,
+            &mut p.lay_to,
         ] {
             cap(s, 120);
         }
@@ -331,6 +391,13 @@ pub fn has_form(id: &str) -> bool {
             | "ckholetable"
             | "ckshadow"
             | "ckarclen"
+            | "ckblkcount"
+            | "ckblkrep"
+            | "ckdwgno"
+            | "ckrevdiff"
+            | "cksplit"
+            | "cklaymerge"
+            | "cklaycheck"
     )
 }
 
@@ -589,6 +656,105 @@ pub fn build_params(id: &str, p: &CadKoreaParams) -> Result<Value, String> {
             }
             Value::Object(v)
         }
+        // ---- stage 3 (도면·필터·레이어, v5.22) ----
+        "ckblkcount" => {
+            let mut v = serde_json::Map::new();
+            v.insert("excludeHidden".into(), json!(p.blk_exclude_hidden));
+            v.insert("excludeAnonymous".into(), json!(p.blk_exclude_anon));
+            v.insert("placeTable".into(), json!(p.blk_place_table));
+            if let Some(h) = parse_number(&p.blk_height, "Text height (blank = 2.5)")? {
+                if h <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Text height (blank = 2.5)")));
+                }
+                v.insert("height".into(), json!(h));
+            }
+            Value::Object(v)
+        }
+        "ckblkrep" => {
+            let to = p.blk_to.trim();
+            if to.is_empty() {
+                return Err(crate::i18n::t("Enter the block name to replace with.").to_string());
+            }
+            let mut v = serde_json::Map::new();
+            v.insert("to".into(), json!(to));
+            let from = p.blk_from.trim();
+            if !from.is_empty() {
+                v.insert("from".into(), json!(from));
+            }
+            Value::Object(v)
+        }
+        "ckdwgno" => {
+            let start = parse_number(&p.dwg_start, "Start number")?.unwrap_or(1.0);
+            let pad = parse_count(&p.dwg_pad, "Digits (zero-pad)")?;
+            if pad > 12 {
+                return Err(format!("{}: 0–12", crate::i18n::t("Digits (zero-pad)")));
+            }
+            let order = if p.dwg_order == "cols" { "cols" } else { "rows" };
+            let mut v = serde_json::Map::new();
+            v.insert("prefix".into(), json!(p.dwg_prefix));
+            v.insert("start".into(), json!(start));
+            v.insert("step".into(), json!(1));
+            v.insert("pad".into(), json!(pad));
+            v.insert("order".into(), json!(order));
+            let tag = p.dwg_tag.trim();
+            if !tag.is_empty() {
+                v.insert("tag".into(), json!(tag));
+            }
+            if let Some(h) = parse_number(&p.dwg_height, "Text height (blank = 2.5)")? {
+                if h <= 0.0 {
+                    return Err(format!("{}: > 0", crate::i18n::t("Text height (blank = 2.5)")));
+                }
+                v.insert("height".into(), json!(h));
+            }
+            Value::Object(v)
+        }
+        "ckrevdiff" => {
+            let area1 = parse_rect(&p.diff_area1, "Area 1 (x1,y1,x2,y2)")?;
+            let area2 = parse_rect(&p.diff_area2, "Area 2 (x1,y1,x2,y2)")?;
+            let offset = parse_point(&p.diff_offset);
+            if area1.is_none() || (area2.is_none() && offset.is_none()) {
+                return Err(crate::i18n::t("Enter a comparison area or an offset.").to_string());
+            }
+            let mut v = serde_json::Map::new();
+            if let Some(a) = area1 {
+                v.insert("area1".into(), json!([a.0, a.1, a.2, a.3]));
+            }
+            if let Some(a) = area2 {
+                v.insert("area2".into(), json!([a.0, a.1, a.2, a.3]));
+            }
+            if let Some((dx, dy)) = offset {
+                v.insert("offset".into(), json!([dx, dy]));
+            }
+            let tol = parse_number(&p.diff_tol, "Tolerance")?.unwrap_or(0.5);
+            if tol < 0.0 {
+                return Err(format!("{}: ≥ 0", crate::i18n::t("Tolerance")));
+            }
+            v.insert("tolerance".into(), json!(tol));
+            Value::Object(v)
+        }
+        "cksplit" => {
+            let dir = p.split_dir.trim();
+            if dir.is_empty() {
+                return Err(crate::i18n::t("Enter a folder to save to.").to_string());
+            }
+            let prefix = p.split_prefix.trim();
+            let prefix = if prefix.is_empty() { "dwg" } else { prefix };
+            json!({ "dir": dir, "prefix": prefix })
+        }
+        "cklaymerge" => {
+            let to = p.lay_to.trim();
+            if to.is_empty() {
+                return Err(crate::i18n::t("Enter the target layer name.").to_string());
+            }
+            let mut v = serde_json::Map::new();
+            v.insert("to".into(), json!(to));
+            let from = p.lay_from.trim();
+            if !from.is_empty() {
+                v.insert("from".into(), json!(from));
+            }
+            Value::Object(v)
+        }
+        "cklaycheck" => json!({ "select": p.lay_select }),
         _ => json!({}),
     })
 }
@@ -602,6 +768,25 @@ fn parse_point(text: &str) -> Option<(f64, f64)> {
     let x: f64 = parts[0].parse().ok()?;
     let y: f64 = parts[1].parse().ok()?;
     (x.is_finite() && y.is_finite()).then_some((x, y))
+}
+
+/// `"x1,y1,x2,y2"` (commas or spaces) as four finite numbers; `None` when blank.
+fn parse_rect(text: &str, label_key: &str) -> Result<Option<(f64, f64, f64, f64)>, String> {
+    let s = text.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = s.split(|c: char| c == ',' || c.is_whitespace()).filter(|x| !x.is_empty()).collect();
+    if parts.len() == 4
+        && let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>(), parts[2].parse::<f64>(), parts[3].parse::<f64>())
+        && x1.is_finite()
+        && y1.is_finite()
+        && x2.is_finite()
+        && y2.is_finite()
+    {
+        return Ok(Some((x1, y1, x2, y2)));
+    }
+    Err(format!("{}: x1,y1,x2,y2", crate::i18n::t(label_key)))
 }
 
 /// Parameters for an action without a form: the engine takes the current selection; `overkill`
@@ -621,6 +806,9 @@ fn immediate_params(id: &str, app: &CadApp) -> Value {
 fn execute(app: &mut CadApp, ck: &mut CadKoreaState, id: &str) {
     let Some(a) = action(id) else { return };
     match a.invoke {
+        Invoke::Ui if id == "ckbg" => {
+            toggle_background(app, ck);
+        }
         Invoke::Ui => {
             ck.active = Some(id.to_string());
             ck.collapsed = false;
@@ -648,6 +836,22 @@ fn execute(app: &mut CadApp, ck: &mut CadKoreaState, id: &str) {
                 },
             }
         }
+    }
+}
+
+/// 배경색 바꾸기: flip the drawing-area model background between dark (the theme's default) and
+/// white through the options command, so the choice is kept as any Options change is.
+fn toggle_background(app: &mut CadApp, ck: &mut CadKoreaState) {
+    let light_now = app.options.model_background.is_some_and(|c| crate::theme::luminance(c) > 0.5);
+    let arg = if light_now { Value::Null } else { json!("#ffffff") };
+    match app.run("options", json!({ "modelBackground": arg })) {
+        Ok(_) => {
+            crate::theme::set_canvas(app.options.canvas());
+            app.session.touch();
+            let key = if light_now { "Background switched to dark." } else { "Background switched to white." };
+            ck.status = Some(CadKoreaStatus { text: crate::i18n::t(key).to_string(), error: false });
+        }
+        Err(e) => ck.status = Some(CadKoreaStatus { text: e, error: true }),
     }
 }
 
@@ -912,9 +1116,6 @@ fn draw_expanded(ctx: &egui::Context, t: &Tokens, ck: &mut CadKoreaState, sel_co
             for a in &visible {
                 action_row(ui, t, ck, a, req);
             }
-            if !searching {
-                next_stage_note(ui, t, &ck.tab);
-            }
         });
         ui.separator();
         // ---- opacity + selection + status ----
@@ -932,12 +1133,11 @@ fn draw_expanded(ctx: &egui::Context, t: &Tokens, ck: &mut CadKoreaState, sel_co
         }
         if ck.csv.is_some() {
             ui.horizontal(|ui| {
-                let copy =
-                    ui.small_button(crate::i18n::t("Copy CSV")).on_hover_text(crate::i18n::t("Copy the hole table as CSV text to the clipboard"));
+                let copy = ui.small_button(crate::i18n::t("Copy CSV")).on_hover_text(crate::i18n::t("Copy the result as CSV text to the clipboard"));
                 if copy.clicked() {
                     req.copy_csv = true;
                 }
-                ui.label(RichText::new(crate::i18n::t("Hole table CSV ready")).size(11.0).color(t.text_dim));
+                ui.label(RichText::new(crate::i18n::t("CSV ready")).size(11.0).color(t.text_dim));
             });
         }
     });
@@ -964,7 +1164,7 @@ fn action_row(ui: &mut egui::Ui, t: &Tokens, ck: &CadKoreaState, a: &Action, req
                     // Opening the form (or switching to another action's form).
                     req.set_active = Some(a.id.to_string());
                 }
-            } else if a.invoke == Invoke::Ui {
+            } else if a.invoke == Invoke::Ui && a.id != "ckbg" {
                 req.set_active = Some(a.id.to_string());
             } else {
                 req.clicked = Some(a.id.to_string());
@@ -979,21 +1179,6 @@ fn action_row(ui: &mut egui::Ui, t: &Tokens, ck: &CadKoreaState, a: &Action, req
             req.toggle_favorite = Some(a.id.to_string());
         }
     });
-}
-
-fn next_stage_note(ui: &mut egui::Ui, t: &Tokens, tab: &str) {
-    let note = match tab {
-        "text" => Some(crate::i18n::t("Coming next: round numbers, upper/lower case, split text")),
-        "drawing" => Some(crate::i18n::t(
-            "Coming next: block count, explode keeping attributes, replace blocks, export table to Excel, drawing number auto-fill, save drawings separately, revision cloud on changes",
-        )),
-        "filter" => Some(crate::i18n::t("Coming next: merge layers, check layers, purge all, toggle background colour")),
-        _ => None,
-    };
-    if let Some(note) = note {
-        ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(note).size(10.5).color(t.text_faint)).wrap());
-    }
 }
 
 fn field_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
@@ -1222,6 +1407,68 @@ fn form_panel(ui: &mut egui::Ui, t: &Tokens, p: &mut CadKoreaParams, id: &str, r
                         field_row(ui, &crate::i18n::t("Copies (blank = 0)"), |ui| text_field(ui, &mut p.arc_count, 90.0));
                         field_row(ui, &crate::i18n::t("Spacing (distance along arc)"), |ui| text_field(ui, &mut p.arc_spacing, 90.0));
                     }
+                    // ---- stage 3 (도면·필터·레이어, v5.22) ----
+                    "ckblkcount" => {
+                        ui.label(RichText::new(crate::i18n::t("Exclude hidden blocks")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.blk_exclude_hidden, "");
+                        });
+                        ui.end_row();
+                        ui.label(RichText::new(crate::i18n::t("Exclude anonymous blocks (*…)")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.blk_exclude_anon, "");
+                        });
+                        ui.end_row();
+                        ui.label(RichText::new(crate::i18n::t("Draw count table")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.blk_place_table, "");
+                        });
+                        ui.end_row();
+                        field_row(ui, &crate::i18n::t("Text height (blank = 2.5)"), |ui| text_field(ui, &mut p.blk_height, 90.0));
+                    }
+                    "ckblkrep" => {
+                        field_row(ui, &crate::i18n::t("Source block name (blank = selected block)"), |ui| text_field(ui, &mut p.blk_from, 130.0));
+                        field_row(ui, &crate::i18n::t("Target block name"), |ui| text_field(ui, &mut p.blk_to, 130.0));
+                    }
+                    "ckdwgno" => {
+                        field_row(ui, &crate::i18n::t("Number prefix"), |ui| text_field(ui, &mut p.dwg_prefix, 100.0));
+                        field_row(ui, &crate::i18n::t("Start number"), |ui| text_field(ui, &mut p.dwg_start, 90.0));
+                        field_row(ui, &crate::i18n::t("Digits (zero-pad)"), |ui| text_field(ui, &mut p.dwg_pad, 90.0));
+                        field_row(ui, &crate::i18n::t("Attribute tag (blank = add text)"), |ui| text_field(ui, &mut p.dwg_tag, 110.0));
+                        ui.label(RichText::new(crate::i18n::t("Order")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::ComboBox::from_id_salt("cadkorea_dwg_order").selected_text(dwg_order_label(&p.dwg_order)).width(170.0).show_ui(
+                                ui,
+                                |ui| {
+                                    ui.selectable_value(&mut p.dwg_order, "rows".into(), crate::i18n::t("Row by row (top → bottom)"));
+                                    ui.selectable_value(&mut p.dwg_order, "cols".into(), crate::i18n::t("Column by column (left → right)"));
+                                },
+                            );
+                        });
+                        ui.end_row();
+                        field_row(ui, &crate::i18n::t("Text height (blank = 2.5)"), |ui| text_field(ui, &mut p.dwg_height, 90.0));
+                    }
+                    "ckrevdiff" => {
+                        field_row(ui, &crate::i18n::t("Area 1 (x1,y1,x2,y2)"), |ui| text_field(ui, &mut p.diff_area1, 150.0));
+                        field_row(ui, &crate::i18n::t("Area 2 (x1,y1,x2,y2)"), |ui| text_field(ui, &mut p.diff_area2, 150.0));
+                        field_row(ui, &crate::i18n::t("Offset (dx,dy)"), |ui| text_field(ui, &mut p.diff_offset, 110.0));
+                        field_row(ui, &crate::i18n::t("Tolerance"), |ui| text_field(ui, &mut p.diff_tol, 90.0));
+                    }
+                    "cksplit" => {
+                        field_row(ui, &crate::i18n::t("Save folder"), |ui| text_field(ui, &mut p.split_dir, 150.0));
+                        field_row(ui, &crate::i18n::t("File name prefix (blank = dwg)"), |ui| text_field(ui, &mut p.split_prefix, 110.0));
+                    }
+                    "cklaymerge" => {
+                        field_row(ui, &crate::i18n::t("Source layer (blank = layer of selection)"), |ui| text_field(ui, &mut p.lay_from, 130.0));
+                        field_row(ui, &crate::i18n::t("Target layer"), |ui| text_field(ui, &mut p.lay_to, 130.0));
+                    }
+                    "cklaycheck" => {
+                        ui.label(RichText::new(crate::i18n::t("Select problem objects")).size(12.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.checkbox(&mut p.lay_select, "");
+                        });
+                        ui.end_row();
+                    }
                     _ => {}
                 }
             });
@@ -1236,6 +1483,13 @@ fn form_panel(ui: &mut egui::Ui, t: &Tokens, p: &mut CadKoreaParams, id: &str, r
             });
         });
     ui.add_space(4.0);
+}
+
+fn dwg_order_label(v: &str) -> String {
+    match v {
+        "cols" => crate::i18n::t("Column by column (left → right)").to_string(),
+        _ => crate::i18n::t("Row by row (top → bottom)").to_string(),
+    }
 }
 
 fn order_label(v: &str) -> String {

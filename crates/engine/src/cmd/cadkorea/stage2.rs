@@ -20,12 +20,12 @@ use crate::{EngineError, Result, Session};
 // ---------------------------------------------------------------------------------------------
 
 /// A finite number parameter, `None` when absent, null or not a finite number.
-fn num(p: &Value, key: &str) -> Option<f64> {
+pub(super) fn num(p: &Value, key: &str) -> Option<f64> {
     p.get(key).and_then(Value::as_f64).filter(|x| x.is_finite())
 }
 
 /// `decimals` 0..=10 (default `default`).
-fn decimals_param(cmd: &str, p: &Value, default: usize) -> Result<usize> {
+pub(super) fn decimals_param(cmd: &str, p: &Value, default: usize) -> Result<usize> {
     match p.get("decimals") {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v.as_u64().filter(|n| *n <= 10).map(|n| n as usize).ok_or_else(|| bad(cmd, "`decimals`는 0~10 정수여야 합니다.")),
@@ -34,7 +34,7 @@ fn decimals_param(cmd: &str, p: &Value, default: usize) -> Result<usize> {
 
 /// `tolerance` (distance, 0 or more; default `default`), never below 1e-12 so a zero tolerance
 /// still matches coincident points.
-fn tolerance_param(cmd: &str, p: &Value, default: f64) -> Result<f64> {
+pub(super) fn tolerance_param(cmd: &str, p: &Value, default: f64) -> Result<f64> {
     match p.get("tolerance") {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v
@@ -47,17 +47,17 @@ fn tolerance_param(cmd: &str, p: &Value, default: f64) -> Result<f64> {
 
 /// A text height parameter: the given positive height, else `fallback` (the largest selected
 /// text height) when it is above zero, else 2.5.
-fn label_height(p: &Value, fallback: f64) -> f64 {
+pub(super) fn label_height(p: &Value, fallback: f64) -> f64 {
     num(p, "height").filter(|h| *h > 0.0 && *h <= 1e6).unwrap_or(if fallback > 0.0 { fallback } else { 2.5 })
 }
 
 /// The drawing's current text style name.
-fn text_style(s: &Session) -> Result<String> {
+pub(super) fn text_style(s: &Session) -> Result<String> {
     Ok(s.doc()?.header.str("TEXTSTYLE", "Standard").to_string())
 }
 
 /// A text placed at `at` with `rotation`, centred on the point (`Middle` / `Center`).
-fn centred_text(s: &Session, style: &str, at: Vec2, value: &str, height: f64, rotation: f64) -> EntityKind {
+pub(super) fn centred_text(s: &Session, style: &str, at: Vec2, value: &str, height: f64, rotation: f64) -> EntityKind {
     make_text(s, style, at, value, height, rotation, (HAlign::Center, VAlign::Middle))
 }
 
@@ -1291,12 +1291,12 @@ fn run_ckxy(s: &mut Session, p: &Value) -> Result<Value> {
 // ---------------------------------------------------------------------------------------------
 
 /// CSV field: quoted when it holds a comma, a quote or a line break.
-fn csv_field(s: &str) -> String {
+pub(super) fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
 }
 
 /// A table cell's width for `text` at text height `th`.
-fn cell_width(text: &str, th: f64) -> f64 {
+pub(super) fn cell_width(text: &str, th: f64) -> f64 {
     text.chars().count() as f64 * th * 0.72 + th * 1.2
 }
 

@@ -123,7 +123,7 @@ fn command_toggles_and_collapse_helpers_change_only_the_window_state() {
     assert!(!app.ui.cadkorea.open);
     // The automation call with JSON {} is the catalogue, never the toggle.
     let v = app.run("cadkorea", json!({})).unwrap();
-    assert_eq!(v["version"], "5.20");
+    assert_eq!(v["version"], "5.22");
     assert!(!app.ui.cadkorea.open);
     // The CADKOREA command is in the Util menu with the F6 shortcut (F9 is Snap).
     let spec = cadcraft_engine::find_command("cadkorea").unwrap();
@@ -569,5 +569,174 @@ fn shape_tab_shows_stage2_tools_and_the_window_copies_the_hole_table_csv() {
         let st = h.state().ui.cadkorea.status.clone().expect("status after copy");
         assert!(!st.error, "{}", st.text);
         assert!(st.text.contains("복사"), "{}", st.text);
+    });
+}
+
+// =============================================================================================
+// Stage 3 (`도면` + `필터·레이어`) — v5.22
+// =============================================================================================
+
+#[test]
+fn stage3_form_values_build_the_engine_parameters() {
+    let d = CadKoreaParams::default;
+    assert_eq!(build_params("ckblkcount", &d()).unwrap(), json!({ "excludeHidden": true, "excludeAnonymous": true, "placeTable": false }));
+    assert_eq!(
+        build_params(
+            "ckblkcount",
+            &CadKoreaParams { blk_exclude_hidden: false, blk_exclude_anon: false, blk_place_table: true, blk_height: "3".into(), ..d() }
+        )
+        .unwrap(),
+        json!({ "excludeHidden": false, "excludeAnonymous": false, "placeTable": true, "height": 3.0 })
+    );
+    assert!(build_params("ckblkcount", &CadKoreaParams { blk_height: "-1".into(), ..d() }).is_err());
+    assert_eq!(build_params("ckblkrep", &CadKoreaParams { blk_to: "NEW".into(), ..d() }).unwrap(), json!({ "to": "NEW" }));
+    assert_eq!(
+        build_params("ckblkrep", &CadKoreaParams { blk_from: "OLD".into(), blk_to: "NEW".into(), ..d() }).unwrap(),
+        json!({ "to": "NEW", "from": "OLD" })
+    );
+    assert!(build_params("ckblkrep", &d()).is_err(), "the target block name is required");
+    assert_eq!(build_params("ckdwgno", &d()).unwrap(), json!({ "prefix": "DWG-", "start": 1.0, "step": 1, "pad": 3, "order": "rows" }));
+    assert_eq!(
+        build_params(
+            "ckdwgno",
+            &CadKoreaParams {
+                dwg_prefix: "D".into(),
+                dwg_start: "10".into(),
+                dwg_pad: "2".into(),
+                dwg_tag: "DWGNO".into(),
+                dwg_order: "cols".into(),
+                dwg_height: "4".into(),
+                ..d()
+            }
+        )
+        .unwrap(),
+        json!({ "prefix": "D", "start": 10.0, "step": 1, "pad": 2, "order": "cols", "tag": "DWGNO", "height": 4.0 })
+    );
+    assert!(build_params("ckdwgno", &CadKoreaParams { dwg_pad: "99".into(), ..d() }).is_err());
+    assert_eq!(
+        build_params("ckrevdiff", &CadKoreaParams { diff_area1: "0,0,10,10".into(), diff_offset: "100,0".into(), ..d() }).unwrap(),
+        json!({ "area1": [0.0, 0.0, 10.0, 10.0], "offset": [100.0, 0.0], "tolerance": 0.5 })
+    );
+    assert_eq!(
+        build_params("ckrevdiff", &CadKoreaParams { diff_area1: "0 0 10 10".into(), diff_area2: "0,0,20,20".into(), diff_tol: "1".into(), ..d() })
+            .unwrap(),
+        json!({ "area1": [0.0, 0.0, 10.0, 10.0], "area2": [0.0, 0.0, 20.0, 20.0], "tolerance": 1.0 })
+    );
+    assert!(build_params("ckrevdiff", &d()).is_err(), "an area and an offset (or two areas) are required");
+    assert!(build_params("ckrevdiff", &CadKoreaParams { diff_area1: "0,0,10".into(), diff_offset: "1,1".into(), ..d() }).is_err());
+    assert_eq!(
+        build_params("cksplit", &CadKoreaParams { split_dir: "C:/out".into(), split_prefix: String::new(), ..d() }).unwrap(),
+        json!({ "dir": "C:/out", "prefix": "dwg" })
+    );
+    assert!(build_params("cksplit", &d()).is_err(), "a folder is required");
+    assert_eq!(build_params("cklaymerge", &CadKoreaParams { lay_to: "NEW".into(), ..d() }).unwrap(), json!({ "to": "NEW" }));
+    assert_eq!(
+        build_params("cklaymerge", &CadKoreaParams { lay_from: "OLD".into(), lay_to: "NEW".into(), ..d() }).unwrap(),
+        json!({ "to": "NEW", "from": "OLD" })
+    );
+    assert!(build_params("cklaymerge", &d()).is_err());
+    assert_eq!(build_params("cklaycheck", &d()).unwrap(), json!({ "select": false }));
+    assert_eq!(build_params("cklaycheck", &CadKoreaParams { lay_select: true, ..d() }).unwrap(), json!({ "select": true }));
+    // Forms exist for these, and the immediate stage-3 tools have none.
+    for id in ["ckblkcount", "ckblkrep", "ckdwgno", "ckrevdiff", "cksplit", "cklaymerge", "cklaycheck"] {
+        assert!(has_form(id), "{id} has a form");
+    }
+    for id in ["ckburst", "cksameblk", "cktblcsv", "ckdeeppurge", "ckbg"] {
+        assert!(!has_form(id), "{id} runs right away");
+        assert!(action(id).is_some(), "{id} is in the catalogue");
+    }
+}
+
+#[test]
+fn stage3_tools_run_on_the_selection_and_report_the_csv() {
+    let mut app = app();
+    // A block with two references, counted through the form's default values.
+    let c = app.session.execute("circle", &json!({ "center": [0.0, 0.0], "radius": 1.0 })).unwrap();
+    let c = Handle::parse_hex(c["handle"].as_str().unwrap()).unwrap();
+    app.session.execute("block", &json!({ "name": "BOLT", "base": [0, 0], "handles": [c.hex()], "keep": "delete" })).unwrap();
+    for x in [0.0, 10.0] {
+        app.session.execute("insert", &json!({ "name": "BOLT", "at": [x, 0.0] })).unwrap();
+    }
+    let params = build_params("ckblkcount", &CadKoreaParams::default()).unwrap();
+    let r = app.run("ckblkcount", params).unwrap();
+    assert_eq!(r["count"], 2);
+    assert_eq!(r["csv"].as_str().unwrap(), "블록명,개수\nBOLT,2\n합계,2");
+    assert!(r["message"].as_str().unwrap().contains("BOLT") || r["message"].as_str().unwrap().contains("블록"));
+    // 글자 2줄을 표로: CSV 문자열이 결과에 담긴다.
+    let a = text_at(&mut app, [0.0, 10.0], "품명");
+    let b = text_at(&mut app, [10.0, 10.0], "수량");
+    let c = text_at(&mut app, [0.0, 0.0], "볼트");
+    let e = text_at(&mut app, [10.0, 0.0], "10");
+    app.session.set_selection(vec![a, b, c, e]);
+    let r = app.run("cktblcsv", json!({})).unwrap();
+    assert_eq!(r["rows"], 2);
+    assert_eq!(r["csv"].as_str().unwrap(), "품명,수량\n볼트,10");
+    // 레이어 실수 점검: 기본(선택 안 함).
+    let r = app.run("cklaycheck", build_params("cklaycheck", &CadKoreaParams::default()).unwrap()).unwrap();
+    assert!(r["zeroLayer"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn drawing_and_filter_tabs_show_the_stage3_tools_and_toggle_the_background() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable as _;
+    let _g = crate::managers::ks_parts::tests::lock();
+    crate::i18n::with_language("ko", || {
+        let mut app = app();
+        app.ui.interface_language = Preference::Korean;
+        open(&mut app);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_accessibility_check(false)
+            .allow_missing_glyphs()
+            .build_ui_state(|ui, app: &mut CadApp| window(app, ui), app);
+        h.run_steps(2);
+        // 도면 tab: every stage-3 drawing tool shows in Korean, with no coming-next note.
+        h.get_by_label("도면").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.cadkorea.tab, "drawing");
+        for label in [
+            "블록 개수 세기",
+            "속성 남기고 분해",
+            "같은 블록 한 번에 고르기",
+            "블록 일괄 교체",
+            "표 엑셀로 내보내기",
+            "도번 자동 매기기",
+            "변경점 구름 표시",
+            "여러 도면 따로 저장",
+            "상세 정보 보기",
+        ] {
+            assert!(h.query_by_label(label).is_some(), "도면 tab shows {label}");
+        }
+        assert!(h.query_by_label("번호 자동매기기").is_none());
+        // 필터·레이어 tab: the four clean-up tools, then the connected ones.
+        h.get_by_label("필터·레이어").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.cadkorea.tab, "filter");
+        for label in ["레이어 합치기", "레이어 실수 점검", "전체 깔끔히 비우기", "배경색 바꾸기", "조건으로 고르기"]
+        {
+            assert!(h.query_by_label(label).is_some(), "필터·레이어 tab shows {label}");
+        }
+        // The background toggle flips the model background to white and back to the dark default.
+        assert!(h.state().options.model_background.is_none());
+        h.get_by_label("배경색 바꾸기").click();
+        h.run_steps(2);
+        let bg = h.state().options.model_background.expect("white background set");
+        assert!(crate::theme::luminance(bg) > 0.5, "background is light: {bg:?}");
+        let st = h.state().ui.cadkorea.status.clone().expect("status after toggle");
+        assert!(!st.error, "{}", st.text);
+        assert!(st.text.contains("흰색"), "{}", st.text);
+        h.get_by_label("배경색 바꾸기").click();
+        h.run_steps(2);
+        assert!(h.state().options.model_background.is_none(), "back to the theme's dark background");
+        // A form action opens its form; the 도번 form has its Korean fields.
+        h.get_by_label("도면").click();
+        h.run_steps(2);
+        h.get_by_label("도번 자동 매기기").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.cadkorea.active.as_deref(), Some("ckdwgno"));
+        assert!(h.query_by_label("번호 접두사").is_some());
+        assert!(h.query_by_label("속성 태그 (비우면 글자 추가)").is_some());
+        assert!(h.query_by_label("실행").is_some());
     });
 }

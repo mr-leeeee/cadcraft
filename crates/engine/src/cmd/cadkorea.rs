@@ -1,11 +1,12 @@
 //! CADKOREA — the floating utility palette's tools: stage 1 (text and numbers, v5.19) and stage 2
-//! (lines and shapes, v5.20; fork `feat/multiplot-v2` only).
+//! (lines and shapes, v5.20) and stage 3 (blocks, tables, drawing management and layers, v5.22;
+//! fork `feat/multiplot-v2` only).
 //!
 //! Every button of the CADKOREA window runs one of these engine commands (or an existing command
 //! such as `FIND`, `QSELECT`, `LAYOFF` …), so each tool also works headless through the automation
 //! interface. The window's catalogue ([`ACTIONS`], [`TABS`]) lives here too, so the panel and the
-//! headless `cadkorea` command describe the same tabs and buttons. The stage-2 commands live in
-//! the `stage2` submodule.
+//! headless `cadkorea` command describe the same tabs and buttons. The stage-2 and stage-3 commands
+//! live in the `stage2` and `stage3` submodules.
 //!
 //! The text tools work on the selected `TEXT` and `MTEXT` objects (or explicit `handles`), change
 //! them through the drawing so Undo (`U`) and Redo restore the whole step, and report what they
@@ -19,13 +20,14 @@ use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
 mod stage2;
+mod stage3;
 
 use super::draw::make_text;
 use super::{CommandSpec, bad, bool_or, f64_or, helpers, point_param, size_param, str_param, targets};
 use crate::{Result, Session};
 
 /// Version the CADKOREA window and its command catalogue belong to.
-pub const VERSION: &str = "5.20";
+pub const VERSION: &str = "5.22";
 
 // ---------------------------------------------------------------------------------------------
 // The palette's tabs, actions and default favorites
@@ -456,7 +458,88 @@ pub const ACTIONS: &[Action] = &[
         tip: "Measure the area of picked points or a selected closed object",
         keywords: &["면적", "넓이", "AREA", "area", "measure"],
     },
-    // ---- 도면 (Drawing) ----
+    // ---- 도면 (Drawing) — 3단계 (v5.22) ----
+    Action {
+        id: "ckblkcount",
+        command: "ckblkcount",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Block Count",
+        short: "Blk Count",
+        tip: "Count the block references by block name, draw a count table and return it as CSV",
+        keywords: &["블록", "개수", "세기", "집계", "블록집계", "수량표", "BCOUNT", "COUNTBLOCKS", "ckblkcount", "block count"],
+    },
+    Action {
+        id: "ckburst",
+        command: "ckburst",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Explode Keeping Attributes",
+        short: "Burst",
+        tip: "Explode the selected blocks with their attribute values kept as plain text",
+        keywords: &["분해", "속성", "속성유지", "블록분해", "BURST", "EXPLODE", "ckburst", "attribute", "explode"],
+    },
+    Action {
+        id: "cksameblk",
+        command: "cksameblk",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Select Same Block",
+        short: "Same Block",
+        tip: "Select every block reference in the current space with the same block name",
+        keywords: &["같은블록", "블록선택", "동일블록", "SELECTSIMILAR", "SAME", "cksameblk", "same block"],
+    },
+    Action {
+        id: "ckblkrep",
+        command: "ckblkrep",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Replace Blocks",
+        short: "Block Swap",
+        tip: "Replace the references of one block with another block, keeping position, rotation and scale",
+        keywords: &["블록교체", "교체", "바꾸기", "일괄교체", "BLOCKREPLACE", "ckblkrep", "replace block"],
+    },
+    Action {
+        id: "cktblcsv",
+        command: "cktblcsv",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Export Table to Excel",
+        short: "Table CSV",
+        tip: "Turn the selected table or the selected texts (rows and columns) into CSV text to paste into Excel",
+        keywords: &["표", "엑셀", "내보내기", "CSV", "TABLEEXPORT", "cktblcsv", "export table", "excel"],
+    },
+    Action {
+        id: "ckdwgno",
+        command: "ckdwgno",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Auto Drawing Number",
+        short: "Dwg No.",
+        tip: "Number the selected frames or blocks DWG-001, DWG-002 … in reading order (or fill an attribute tag)",
+        keywords: &["도번", "도면번호", "번호", "매기기", "자동", "DWGNO", "ckdwgno", "drawing number"],
+    },
+    Action {
+        id: "ckrevdiff",
+        command: "ckrevdiff",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Revision Cloud on Changes",
+        short: "Change Cloud",
+        tip: "Compare two areas and draw a revision cloud around every added, deleted or changed object",
+        keywords: &["변경", "변경점", "구름", "차이", "비교", "리비전", "REVDIFF", "REVCLOUD", "ckrevdiff", "revision cloud", "diff"],
+    },
+    Action {
+        id: "cksplit",
+        command: "cksplit",
+        tab: Tab::Drawing,
+        invoke: Invoke::Run,
+        label: "Save Each Drawing Separately",
+        short: "Split Save",
+        tip: "Save the objects inside each selected closed frame as its own DXF file in the chosen folder",
+        keywords: &["분할", "따로", "저장", "도면", "DXF", "SPLIT", "ck.split", "cksplit", "split", "save separately"],
+    },
+    // ---- 도면 (Drawing) — 기존 명령 연결 ----
     Action {
         id: "list",
         command: "list",
@@ -517,6 +600,47 @@ pub const ACTIONS: &[Action] = &[
         short: "All On",
         tip: "Turn every layer on",
         keywords: &["레이어켜기", "전체켜기", "층켜기", "LAYON", "layers on"],
+    },
+    // ---- 필터·레이어 (Filter & Layers) — 3단계 (v5.22) ----
+    Action {
+        id: "cklaymerge",
+        command: "cklaymerge",
+        tab: Tab::Filter,
+        invoke: Invoke::Run,
+        label: "Merge Layers",
+        short: "Merge Layer",
+        tip: "Move every object of a layer into another layer and delete the emptied layer",
+        keywords: &["레이어", "합치기", "합치기", "병합", "LAYMRG", "cklaymerge", "merge layer"],
+    },
+    Action {
+        id: "cklaycheck",
+        command: "cklaycheck",
+        tab: Tab::Filter,
+        invoke: Invoke::Run,
+        label: "Check Layer Mistakes",
+        short: "Layer Check",
+        tip: "Count objects on layer 0 and Defpoints and list off, frozen or locked layers, with an option to select them",
+        keywords: &["레이어", "점검", "실수", "검사", "0 레이어", "Defpoints", "LAYERCHECK", "cklaycheck", "layer check"],
+    },
+    Action {
+        id: "ckdeeppurge",
+        command: "ckdeeppurge",
+        tab: Tab::Filter,
+        invoke: Invoke::Run,
+        label: "Deep Purge",
+        short: "Deep Clean",
+        tip: "Repeatedly remove unused blocks, layers and styles, and report how many were removed",
+        keywords: &["퍼지", "정리", "비우기", "청소", "깔끔", "PURGE", "ckdeeppurge", "deep purge"],
+    },
+    Action {
+        id: "ckbg",
+        command: "",
+        tab: Tab::Filter,
+        invoke: Invoke::Ui,
+        label: "Toggle Background Colour",
+        short: "Background",
+        tip: "Switch the drawing area background between dark and white",
+        keywords: &["배경", "배경색", "화이트", "검정", "다크", "라이트", "BGCOLOR", "ckbg", "background"],
     },
 ];
 
@@ -849,7 +973,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .key("F6")
             .alias(&["ck"])
             .params(
-                "{} → {version, tabs: [{id, label}], actions: [{id, command, tab, label, short, tip, invoke, keywords}], defaultFavorites, message}: the CADKOREA floating utility window's catalogue (typed CADKOREA, F6 or Util ▸ CADKOREA opens the window; every action runs as its own command: cknum, cksum, ckcalc, ckswap, ckcopy, ckcomma, ckspace, ckaffix, cktrim, ckstyle, ckalign, ckbox, ckduptext, ckcount, cklen, ckflat, ckrad, cklwidth, ckjoin, ckslope, ckbbox, ckdoffset, ckchain, ckpbrk, ckmidlen, ckxy, ckholetable, ckshadow, ckarclen)",
+                "{} → {version, tabs: [{id, label}], actions: [{id, command, tab, label, short, tip, invoke, keywords}], defaultFavorites, message}: the CADKOREA floating utility window's catalogue (typed CADKOREA, F6 or Util ▸ CADKOREA opens the window; every action runs as its own command: cknum, cksum, ckcalc, ckswap, ckcopy, ckcomma, ckspace, ckaffix, cktrim, ckstyle, ckalign, ckbox, ckduptext, ckcount, cklen, ckflat, ckrad, cklwidth, ckjoin, ckslope, ckbbox, ckdoffset, ckchain, ckpbrk, ckmidlen, ckxy, ckholetable, ckshadow, ckarclen, ckblkcount, ckburst, cksameblk, ckblkrep, cktblcsv, ckdwgno, ckrevdiff, cksplit, cklaymerge, cklaycheck, ckdeeppurge)",
             )
             .noundo(),
         CommandSpec::new("cknum", "Auto Number Text", run_cknum).alias(&["tcount"]).params(
@@ -895,6 +1019,10 @@ pub fn specs() -> Vec<CommandSpec> {
     // `ckbbox`, `ckdoffset`, `ckchain`, `ckpbrk`, `ckmidlen`, `ckxy`, `ckholetable`, `ckshadow`,
     // `ckarclen`).
     v.extend(stage2::specs());
+    // Stage 3 (v5.22): the 도면 tools (`ckblkcount`, `ckburst`, `cksameblk`, `ckblkrep`, `cktblcsv`,
+    // `ckdwgno`, `ckrevdiff`, `cksplit`) and 필터·레이어 tools (`cklaymerge`, `cklaycheck`,
+    // `ckdeeppurge`).
+    v.extend(stage3::specs());
     v
 }
 

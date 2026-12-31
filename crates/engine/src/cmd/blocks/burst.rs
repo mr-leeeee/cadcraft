@@ -25,7 +25,7 @@ fn run_burst(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// What a block reference bursts into: EXPLODE's pieces without the attribute definitions, then
 /// a text (multiline text for a multiline attribute) for each visible attribute.
-fn burst_pieces(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
+pub(crate) fn burst_pieces(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let EntityKind::Insert(ins) = &e.kind else { return None };
     let mut out: Vec<Entity> = explode_kind(d, e)?.into_iter().filter(|p| !matches!(p.kind, EntityKind::AttDef(_))).collect();
     // The block's definitions by tag, gathered once for all the attributes (#1923).

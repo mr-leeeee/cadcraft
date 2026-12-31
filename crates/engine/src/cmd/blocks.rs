@@ -20,7 +20,7 @@ use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Ori
 mod attdef;
 pub(crate) mod attedit;
 mod attin;
-mod burst;
+pub(crate) mod burst;
 mod description;
 mod dyngrip;
 mod extract;
