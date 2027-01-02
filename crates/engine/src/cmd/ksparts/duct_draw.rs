@@ -1849,6 +1849,8 @@ mod tests {
         let shown = s.prompt_text();
         assert!(shown.contains("[Size/Undo]"), "prompt shows [Size/Undo]: {shown}");
         assert!(shown.contains("Ø350"), "current size in prompt: {shown}");
+        // 첫 구간은 Ø350으로 찍고 나서 Size로 다음 구간 크기를 바꾼다.
+        s.input(Input::Point(Vec2::new(2000.0, 0.0))).unwrap();
         // Size → 직접 입력 프롬프트(텍스트) → "250" → 다음 구간 크기 Ø250.
         s.input(Input::Keyword("Size".into())).unwrap();
         let sp = s.current_prompt().unwrap();
@@ -1856,11 +1858,11 @@ mod tests {
         assert!(sp.display().contains("새 덕트 크기"), "size entry prompt: {}", sp.display());
         s.input(Input::Text("250".into())).unwrap();
         assert!(s.prompt_text().contains("Ø250"), "next size is Ø250: {}", s.prompt_text());
-        s.input(Input::Point(Vec2::new(2000.0, 0.0))).unwrap();
         // 커서 미리보기: Ø350 구간 + 엘보(호 3) + 레듀서(선 5) + Ø250 예정 직관이 모두 보인다.
         let pv = s.running.as_ref().map(|r| r.machine.preview(&s, Vec2::new(2000.0, 1500.0))).unwrap_or_default();
         assert!(pv.iter().filter(|k| matches!(k, EntityKind::Arc(_))).count() >= 3, "elbow arcs in preview: {}", pv.len());
-        assert!(pv.iter().filter(|k| matches!(k, EntityKind::Line(_))).count() >= 11, "runs + reducer lines in preview: {}", pv.len());
+        let pv_lines = pv.iter().filter(|k| matches!(k, EntityKind::Line(_))).count();
+        assert!(pv_lines >= 13, "runs 6 + reducer 5 + elbow caps 2 = 13 lines in preview (got {pv_lines} of {})", pv.len());
         s.input(Input::Point(Vec2::new(2000.0, 1500.0))).unwrap();
         s.input(Input::Enter).unwrap();
         assert!(s.running.is_none(), "Enter finishes the route");
