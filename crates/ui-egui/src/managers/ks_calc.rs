@@ -2356,7 +2356,8 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         _ => st.duct_tool_params(st.place_tool),
     };
     if st.picking && st.active_params.as_ref() != Some(&params) {
-        let _ = start_placement(app, &mut st, st.place_tool);
+        let tool = st.place_tool;
+        let _ = start_placement(app, &mut st, tool);
     }
 
     let t = Tokens::get();

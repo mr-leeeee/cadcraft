@@ -1215,7 +1215,7 @@ mod tests {
                         walls += 1;
                     }
                 }
-                EntityKind::Text(t) => assert_eq!(t.text, "Ø350"),
+                EntityKind::Text(t) => assert_eq!(t.value, "Ø350"),
                 other => panic!("unexpected entity {other:?}"),
             }
         }
@@ -1238,7 +1238,7 @@ mod tests {
             .collect();
         assert_eq!(xs.len(), 2);
         assert!(xs.iter().all(|x| (x - 250.0).abs() < 1e-9), "rectangular walls at ±W/2: {xs:?}");
-        assert!(d2.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "500×300")));
+        assert!(d2.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "500×300")));
     }
 
     #[test]
@@ -1390,7 +1390,7 @@ mod tests {
             .expect("circle");
         assert!((c.radius - 175.0).abs() < 1e-9);
         assert!((c.center.xy() - Vec2::new(10.0, 20.0)).len() < 1e-9);
-        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "Ø350")));
+        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "Ø350")));
         let rr = s.execute(CMD_SECTION, &json!({ "at": [500, 0], "shape": "rect", "W": 500, "H": 300 })).unwrap();
         assert_eq!(rr["label"], json!("500×300"));
         assert_eq!(rr["entities"], json!(7), "4 sides + 2 center lines + label");
@@ -1409,7 +1409,7 @@ mod tests {
             let dy = (a.y - b.y).abs();
             (dx - 500.0).abs() < 1e-9 && dy < 1e-9 || (dy - 300.0).abs() < 1e-9 && dx < 1e-9
         }));
-        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "500×300")));
+        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "500×300")));
     }
 
     #[test]
@@ -1694,15 +1694,15 @@ mod tests {
         assert!(s.running.is_some(), "run waits for the end point");
         s.input(Input::Point(Vec2::new(1000.0, 0.0))).unwrap();
         assert!(s.running.is_none());
-        let rect_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "400×300"));
+        let rect_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "400×300"));
         assert!(rect_label, "rect run labelled 400×300");
         s.start_duct_placement(&json!({ "kind": "elbow", "shape": "rect", "W": 500, "H": 300, "angle": 90, "k": 1.5 })).unwrap();
         s.input(Input::Point(Vec2::new(3000.0, 0.0))).unwrap();
-        let elbow_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "500×300"));
+        let elbow_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "500×300"));
         assert!(elbow_label, "rect elbow labelled 500×300 (R = 750 on W)");
         s.start_duct_placement(&json!({ "kind": "reducer", "shape": "circle", "D": 400, "D2": 350, "length": 400 })).unwrap();
         s.input(Input::Point(Vec2::new(0.0, 500.0))).unwrap();
-        let reducer_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.text == "Ø400→Ø350"));
+        let reducer_label = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "Ø400→Ø350"));
         assert!(reducer_label, "circle reducer labelled Ø400→Ø350");
         // A reducer with D2 ≥ D is refused before starting (palette shows the error).
         assert!(s.start_duct_placement(&json!({ "kind": "reducer", "shape": "circle", "D": 350, "D2": 400, "length": 400 })).is_err());
