@@ -1,5 +1,5 @@
-//! 설계 계산기 팔레트 (`kscalc`): right-dock palette with 7 tabs — 볼트 체결력 · 축 설계 · 평행 키 ·
-//! 베어링 수명 · 평기어 · V벨트 · 스프링(압축·인장·비틀림). Every calculation lives in the engine's pure `cmd::ksparts::calc`;
+//! 설계 계산기 팔레트 (`kscalc`): right-dock palette with 8 tabs — 볼트 체결력 · 축 설계 · 평행 키 ·
+//! 베어링 수명 · 평기어 · V벨트 · 스프링(압축·인장·비틀림) · 덕트·풍량(집진기 v6 1단계, 덕트 그리기 버튼 포함). Every calculation lives in the engine's pure `cmd::ksparts::calc`;
 //! this file holds the palette state, input widgets, the result/verdict box and the
 //! "Insert Summary to Drawing" placement (a formatted 2-column table on the KSP layers).
 
@@ -7,9 +7,10 @@ use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_8, TAU};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use cadcraft_engine::cmd::ksparts::{
-    BOLT_GRADES, CalcRecommendation, CalcResult, CalcTab, FRICTION_PRESETS, GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, SpringEnd,
-    SpringKind, VBELT_SECTIONS, Verdict, bearing_rating, bearing_sizes, bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length,
-    find_key, keyways, recommend_calc_json, spring_torsion_e_for_key, vbelt_section,
+    BOLT_GRADES, CalcRecommendation, CalcResult, CalcTab, DUCT_DUST_CLASSES, DUCT_REF_STATES, DUCT_ROUGHNESS, DuctShape, FRICTION_PRESETS,
+    GEAR_MATERIALS, GEAR_MODULES, KEY_MATERIALS, SHAFT_MATERIALS, SpringEnd, SpringKind, VBELT_SECTIONS, Verdict, bearing_rating, bearing_sizes,
+    bolt_grade_for_size, bolt_sizes, compute_calc_json, default_key_length, duct_dust_class, duct_roughness, find_key, keyways, recommend_calc_json,
+    spring_torsion_e_for_key, vbelt_section,
 };
 use cadcraft_engine::cmd::spring::{MATERIALS as SPRING_MATERIALS, Material as SpringMaterial};
 use egui::{Color32, RichText, Stroke, vec2};
@@ -36,6 +37,47 @@ pub(crate) fn tab_label_key(tab: CalcTab) -> &'static str {
         CalcTab::Gear => "Calc tab gear",
         CalcTab::Vbelt => "Calc tab vbelt",
         CalcTab::Spring => "Calc tab spring",
+        CalcTab::Duct => "Calc tab duct",
+    }
+}
+
+/// The drawing tools the palette can place on the drawing. Each one runs its own interactive
+/// command (`id`) so the palette can tell which placement is still running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlaceTool {
+    /// 계산표(요약표) 넣기 — `kscalc`.
+    Table,
+    /// 덕트 단면.
+    Section,
+    /// 직관.
+    Run,
+    /// 엘보.
+    Elbow,
+    /// 레듀서.
+    Reducer,
+    /// 중심선 다점 라우트.
+    Route,
+}
+
+impl PlaceTool {
+    fn id(self) -> &'static str {
+        match self {
+            PlaceTool::Table => "kscalc",
+            PlaceTool::Section => "ductsection",
+            PlaceTool::Run => "ductline",
+            PlaceTool::Elbow => "ductelbow",
+            PlaceTool::Reducer => "ductreducer",
+            PlaceTool::Route => "ductroute",
+        }
+    }
+    fn duct_kind(self) -> &'static str {
+        match self {
+            PlaceTool::Table | PlaceTool::Section => "section",
+            PlaceTool::Run => "run",
+            PlaceTool::Elbow => "elbow",
+            PlaceTool::Reducer => "reducer",
+            PlaceTool::Route => "route",
+        }
     }
 }
 
@@ -157,9 +199,40 @@ struct State {
     spring_e: f64,
     /// Set by the `상세 도면` button: the palette opens the SPRING dialog after the panel.
     open_spring_detail: bool,
+    // Duct · airflow (집진기 v6 1단계)
+    duct_shape: DuctShape,
+    duct_flow_normal: bool,
+    duct_q: f64,
+    duct_t: f64,
+    duct_pg_mmaq: bool,
+    duct_pg: f64,
+    duct_p0: f64,
+    duct_ref: String,
+    duct_d: f64,
+    duct_w: f64,
+    duct_h: f64,
+    duct_dust: String,
+    duct_v_target: f64,
+    duct_roughness_key: String,
+    duct_eps: f64,
+    duct_length: f64,
+    duct_leq: f64,
+    duct_zeta: f64,
+    // Duct drawing
+    duct_elbow_angle: f64,
+    duct_elbow_k: f64,
+    duct_red_d2: f64,
+    duct_red_w2: f64,
+    duct_red_h2: f64,
+    duct_red_len: f64,
+    duct_red_ecc: bool,
     // UI
     error: Option<String>,
     picking: bool,
+    /// Which drawing tool the running placement is for (valid while `picking`).
+    place_tool: PlaceTool,
+    /// Set by a duct drawing button inside the tab: the palette starts this placement after the panel.
+    request_tool: Option<PlaceTool>,
     active_params: Option<Value>,
     /// The plain-language help card under the tabs is unfolded (starts closed).
     help_open: bool,
@@ -233,11 +306,65 @@ impl State {
             spring_theta: 90.0,
             spring_e: 206.0,
             open_spring_detail: false,
+            duct_shape: DuctShape::Circle,
+            duct_flow_normal: true,
+            duct_q: 100.0,
+            duct_t: 60.0,
+            duct_pg_mmaq: true,
+            duct_pg: 0.0,
+            duct_p0: 101325.0,
+            duct_ref: "n".into(),
+            duct_d: 350.0,
+            duct_w: 400.0,
+            duct_h: 300.0,
+            duct_dust: "general".into(),
+            duct_v_target: 19.0,
+            duct_roughness_key: "galvanized".into(),
+            duct_eps: 0.15,
+            duct_length: 20.0,
+            duct_leq: 0.0,
+            duct_zeta: 0.0,
+            duct_elbow_angle: 90.0,
+            duct_elbow_k: 1.5,
+            duct_red_d2: 250.0,
+            duct_red_w2: 300.0,
+            duct_red_h2: 200.0,
+            duct_red_len: 500.0,
+            duct_red_ecc: false,
             error: None,
             picking: false,
+            place_tool: PlaceTool::Table,
+            request_tool: None,
             active_params: None,
             help_open: false,
         }
+    }
+
+    /// Duct drawing tool JSON params (same `kind` the engine's `start_duct_placement` reads).
+    fn duct_tool_params(&self, tool: PlaceTool) -> Value {
+        let shape = self.duct_shape.key();
+        let base = json!({
+            "kind": tool.duct_kind(), "shape": shape,
+            "D": self.duct_d, "W": self.duct_w, "H": self.duct_h,
+            "D2": self.duct_red_d2, "W2": self.duct_red_w2, "H2": self.duct_red_h2,
+        });
+        let mut v = base;
+        match tool {
+            PlaceTool::Elbow => {
+                v["angle"] = json!(self.duct_elbow_angle);
+                v["k"] = json!(self.duct_elbow_k);
+            }
+            PlaceTool::Reducer => {
+                v["length"] = json!(self.duct_red_len);
+                v["eccentric"] = json!(self.duct_red_ecc);
+            }
+            PlaceTool::Route => {
+                v["k"] = json!(self.duct_elbow_k);
+                v["reducerLength"] = json!(self.duct_red_len);
+            }
+            PlaceTool::Table | PlaceTool::Section | PlaceTool::Run => {}
+        }
+        v
     }
 
     /// The `kscalc` JSON parameters for the active tab.
@@ -319,6 +446,17 @@ impl State {
                 }
                 v
             }
+            CalcTab::Duct => {
+                let (pg, pg_unit) = if self.duct_pg_mmaq { (self.duct_pg, "mmAq") } else { (self.duct_pg, "Pa") };
+                let shape = self.duct_shape.key();
+                json!({
+                    "tab": "duct", "shape": shape, "flowMode": if self.duct_flow_normal { "n2a" } else { "a2n" },
+                    "Q": self.duct_q, "T": self.duct_t, "Pg": pg, "pgUnit": pg_unit, "P0": self.duct_p0,
+                    "ref": self.duct_ref, "D": self.duct_d, "W": self.duct_w, "H": self.duct_h,
+                    "dust": self.duct_dust, "vTarget": self.duct_v_target, "material": self.duct_roughness_key,
+                    "epsilon": self.duct_eps, "L": self.duct_length, "Leq": self.duct_leq, "zeta": self.duct_zeta,
+                })
+            }
         }
     }
 
@@ -359,12 +497,20 @@ pub(crate) fn close(ctx: &egui::Context) {
     }
 }
 
-fn start_placement(app: &mut CadApp, st: &mut State) -> bool {
-    let params = st.params();
+fn start_placement(app: &mut CadApp, st: &mut State, tool: PlaceTool) -> bool {
+    let params = match tool {
+        PlaceTool::Table => st.params(),
+        _ => st.duct_tool_params(tool),
+    };
     st.error = None;
-    match app.session.start_kscalc_placement(&params) {
+    let started = match tool {
+        PlaceTool::Table => app.session.start_kscalc_placement(&params),
+        _ => app.session.start_duct_placement(&params),
+    };
+    match started {
         Ok(()) => {
             st.picking = true;
+            st.place_tool = tool;
             st.active_params = Some(params);
             true
         }
@@ -377,6 +523,15 @@ fn start_placement(app: &mut CadApp, st: &mut State) -> bool {
     }
 }
 
+/// Cancel the placement this palette started (if it is still the running command).
+fn cancel_placement(app: &mut CadApp, st: &mut State) {
+    if st.picking && app.session.running.as_ref().map(|r| r.id.as_str()) == Some(st.place_tool.id()) {
+        app.session.cancel();
+    }
+    st.picking = false;
+    st.active_params = None;
+}
+
 /// Called each logic frame: when the `kscalc` placement started from the palette has ended, clear
 /// the palette's placing flag. The docked palette stays open.
 pub(crate) fn resume(app: &mut CadApp, ctx: &egui::Context) {
@@ -384,7 +539,7 @@ pub(crate) fn resume(app: &mut CadApp, ctx: &egui::Context) {
     if !st.picking {
         return;
     }
-    if app.session.running.as_ref().map(|r| r.id.as_str()) != Some("kscalc") {
+    if app.session.running.as_ref().map(|r| r.id.as_str()) != Some(st.place_tool.id()) {
         st.picking = false;
         st.active_params = None;
         set_temp(ctx, STATE_KEY, st);
@@ -712,6 +867,138 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         }
+        CalcTab::Duct => {
+            ui.label(RichText::new(crate::i18n::t("Duct shape")).weak());
+            ui.horizontal(|ui| {
+                for shape in [DuctShape::Circle, DuctShape::Rect] {
+                    let key = if shape == DuctShape::Circle { "Circular (ØD)" } else { "Rectangular (W×H)" };
+                    if selectable(ui, st.duct_shape == shape, crate::i18n::t(key)).clicked() && st.duct_shape != shape {
+                        st.duct_shape = shape;
+                        st.error = None;
+                    }
+                }
+            });
+            match st.duct_shape {
+                DuctShape::Circle => {
+                    num_row(ui, crate::i18n::t("Inner diameter D"), &mut st.duct_d, 10.0..=5000.0, 5.0, " mm", 0);
+                }
+                DuctShape::Rect => {
+                    num_row(ui, crate::i18n::t("Width W"), &mut st.duct_w, 10.0..=5000.0, 5.0, " mm", 0);
+                    num_row(ui, crate::i18n::t("Height H"), &mut st.duct_h, 10.0..=5000.0, 5.0, " mm", 0);
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(crate::i18n::t("Standard-state flow conversion")).weak());
+            if toggle_row(ui, &[(true, "Standard → actual (Nm³→Am³)"), (false, "Actual → standard (Am³→Nm³)")], &mut st.duct_flow_normal)
+            {
+                st.error = None;
+            }
+            let q_suffix = if st.duct_flow_normal { " Nm³/min" } else { " Am³/min" };
+            num_row(ui, crate::i18n::t("Flow rate Q"), &mut st.duct_q, 0.001..=1000000.0, 1.0, q_suffix, 1);
+            num_row(ui, crate::i18n::t("Gas temperature T"), &mut st.duct_t, -50.0..=1000.0, 1.0, " ℃", 1);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(crate::i18n::t("Gauge pressure unit")).weak());
+                if selectable(ui, st.duct_pg_mmaq, "mmAq").clicked() && !st.duct_pg_mmaq {
+                    st.duct_pg *= 9.80665;
+                    st.duct_pg_mmaq = true;
+                }
+                if selectable(ui, !st.duct_pg_mmaq, "Pa").clicked() && st.duct_pg_mmaq {
+                    st.duct_pg /= 9.80665;
+                    st.duct_pg_mmaq = false;
+                }
+            });
+            if st.duct_pg_mmaq {
+                num_row(ui, crate::i18n::t("Gauge pressure Pg"), &mut st.duct_pg, -5000.0..=100000.0, 10.0, " mmAq", 1);
+            } else {
+                num_row(ui, crate::i18n::t("Gauge pressure Pg"), &mut st.duct_pg, -50000.0..=1000000.0, 50.0, " Pa", 1);
+            }
+            num_row(ui, crate::i18n::t("Reference atmospheric pressure P0"), &mut st.duct_p0, 50000.0..=110000.0, 100.0, " Pa", 0);
+            let ref_labels: Vec<String> = DUCT_REF_STATES.iter().map(|r| r.label.to_string()).collect();
+            let ref_disp =
+                DUCT_REF_STATES.iter().find(|r| r.key == st.duct_ref.as_str()).map_or_else(|| st.duct_ref.clone(), |r| r.label.to_string());
+            if let Some(pick) = combo_row(ui, "ksc_duct_ref", crate::i18n::t("Standard reference state"), &ref_disp, &ref_labels)
+                && let Some(r) = DUCT_REF_STATES.iter().find(|r| r.label == pick.as_str())
+            {
+                st.duct_ref = r.key.to_string();
+                st.error = None;
+            }
+            let dust_text = |d: &cadcraft_engine::cmd::ksparts::DustClass| format!("{} ({}~{} m/s)", d.label, fnum(d.v_min, 1), fnum(d.v_max, 1));
+            let dust_labels: Vec<String> = DUCT_DUST_CLASSES.iter().map(dust_text).collect();
+            let dust_disp = DUCT_DUST_CLASSES.iter().find(|d| d.key == st.duct_dust.as_str()).map_or_else(|| st.duct_dust.clone(), dust_text);
+            if let Some(pick) = combo_row(ui, "ksc_duct_dust", crate::i18n::t("Dust class (conveying velocity)"), &dust_disp, &dust_labels)
+                && let Some(d) = DUCT_DUST_CLASSES.iter().find(|d| dust_text(*d) == pick)
+            {
+                st.duct_dust = d.key.to_string();
+                st.duct_v_target = ((d.v_min + d.v_max) * 0.5 * 2.0).round() / 2.0;
+                st.error = None;
+            }
+            num_row(ui, crate::i18n::t("Target velocity v_target"), &mut st.duct_v_target, 1.0..=60.0, 0.5, " m/s", 1);
+            let rough_text = |r: &cadcraft_engine::cmd::ksparts::DuctRoughness| format!("{} · ε = {} mm", r.label, fnum(r.eps_mm, 3));
+            let rough_labels: Vec<String> = DUCT_ROUGHNESS.iter().map(rough_text).collect();
+            let rough_disp =
+                DUCT_ROUGHNESS.iter().find(|r| r.key == st.duct_roughness_key.as_str()).map_or_else(|| st.duct_roughness_key.clone(), rough_text);
+            if let Some(pick) = combo_row(ui, "ksc_duct_rough", crate::i18n::t("Duct material (roughness ε)"), &rough_disp, &rough_labels)
+                && let Some(r) = DUCT_ROUGHNESS.iter().find(|r| rough_text(*r) == pick)
+            {
+                st.duct_roughness_key = r.key.to_string();
+                st.duct_eps = r.eps_mm;
+                st.error = None;
+            }
+            num_row(ui, crate::i18n::t("Roughness ε"), &mut st.duct_eps, 0.0..=10.0, 0.005, " mm", 4);
+            num_row(ui, crate::i18n::t("Straight length L"), &mut st.duct_length, 0.1..=10000.0, 1.0, " m", 1);
+            num_row(ui, crate::i18n::t("Equivalent length Leq"), &mut st.duct_leq, 0.0..=10000.0, 1.0, " m", 1);
+            num_row(ui, crate::i18n::t("Local loss Σζ"), &mut st.duct_zeta, 0.0..=100.0, 0.1, "", 2);
+            ui.add_space(6.0);
+            ui.separator();
+            ui.label(RichText::new(crate::i18n::t("Duct drawing (uses the size above)")).strong());
+            num_row(ui, crate::i18n::t("Elbow angle"), &mut st.duct_elbow_angle, 1.0..=179.0, 5.0, " °", 1);
+            ui.horizontal(|ui| {
+                for a in [45.0_f64, 90.0_f64] {
+                    let txt = format!("{a:.0}°");
+                    if selectable(ui, (st.duct_elbow_angle - a).abs() < 1e-9, &txt).clicked() {
+                        st.duct_elbow_angle = a;
+                    }
+                }
+            });
+            num_row(ui, crate::i18n::t("Elbow R/D"), &mut st.duct_elbow_k, 0.6..=5.0, 0.1, "", 2);
+            match st.duct_shape {
+                DuctShape::Circle => {
+                    num_row(ui, crate::i18n::t("Reducer small diameter D2"), &mut st.duct_red_d2, 10.0..=4900.0, 5.0, " mm", 0);
+                }
+                DuctShape::Rect => {
+                    num_row(ui, crate::i18n::t("Reducer small width W2"), &mut st.duct_red_w2, 10.0..=4900.0, 5.0, " mm", 0);
+                    num_row(ui, crate::i18n::t("Reducer small height H2"), &mut st.duct_red_h2, 10.0..=4900.0, 5.0, " mm", 0);
+                }
+            }
+            num_row(ui, crate::i18n::t("Reducer length"), &mut st.duct_red_len, 10.0..=10000.0, 10.0, " mm", 0);
+            ui.checkbox(&mut st.duct_red_ecc, crate::i18n::t("Eccentric reducer (one side flat)"));
+            ui.add_space(4.0);
+            let tk = Tokens::get();
+            let tool_buttons: [(PlaceTool, &'static str); 5] = [
+                (PlaceTool::Route, "Draw duct from centerline"),
+                (PlaceTool::Section, "Draw section"),
+                (PlaceTool::Run, "Draw straight duct"),
+                (PlaceTool::Elbow, "Draw elbow"),
+                (PlaceTool::Reducer, "Draw reducer"),
+            ];
+            for (tool, key) in tool_buttons {
+                let active = st.picking && st.place_tool == tool;
+                let rich = RichText::new(crate::i18n::t(key)).color(if active { Color32::WHITE } else { tk.text });
+                let btn = egui::Button::new(rich)
+                    .fill(if active { ACTIVE_BLUE } else { tk.control })
+                    .stroke(Stroke::NONE)
+                    .min_size(vec2(ui.available_width(), 24.0));
+                if ui.add(btn).clicked() {
+                    st.request_tool = Some(tool);
+                    st.error = None;
+                }
+            }
+            if st.picking && matches!(st.place_tool, PlaceTool::Route) {
+                ui.label(
+                    RichText::new(crate::i18n::t("Clicks add centerline points · [Size] switches to the small size · Enter ends")).weak().small(),
+                );
+            }
+        }
     }
 }
 
@@ -907,6 +1194,7 @@ fn reference_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagr
         CalcTab::Gear => gear_diagram(st, computed),
         CalcTab::Vbelt => vbelt_diagram(st, computed),
         CalcTab::Spring => spring_diagram(st, computed),
+        CalcTab::Duct => duct_diagram(st, computed),
     }
 }
 
@@ -1316,6 +1604,39 @@ fn vbelt_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
     dg
 }
 
+/// 8 · 덕트·풍량 — 직관의 원형/사각 외곽과 중심선 위에 흐름 화살표, 입력 크기·유속·압력손실·적정 범위.
+fn duct_diagram(st: &State, computed: &Result<CalcResult, String>) -> Diagram {
+    let mut dg = Diagram::default();
+    let v = cv(computed, "velocity").unwrap_or(f64::NAN);
+    let dp = cv(computed, "totalLossMmAq").unwrap_or(f64::NAN);
+    let re = cv(computed, "reynolds").unwrap_or(f64::NAN);
+    let vmin = cv(computed, "vMin").or_else(|| duct_dust_class(&st.duct_dust).map(|d| d.v_min)).unwrap_or(f64::NAN);
+    let vmax = cv(computed, "vMax").or_else(|| duct_dust_class(&st.duct_dust).map(|d| d.v_max)).unwrap_or(f64::NAN);
+    let cy = 66.0_f32;
+    let hh = 20.0_f32;
+    let x0 = 34.0_f32;
+    let x1 = 266.0_f32;
+    // 덕트 외곽 2줄, 양단, 중심선, 흐름 화살표.
+    dg.line([x0, cy - hh], [x1, cy - hh], DiagStroke::Outline);
+    dg.line([x0, cy + hh], [x1, cy + hh], DiagStroke::Outline);
+    dg.line([x0, cy - hh], [x0, cy + hh], DiagStroke::Thin);
+    dg.line([x1, cy - hh], [x1, cy + hh], DiagStroke::Thin);
+    dg.line([x0 - 10.0, cy], [x1 + 10.0, cy], DiagStroke::Center);
+    dg.arrow([x0 + 30.0, cy], [x0 + 86.0, cy], DiagStroke::Load);
+    let q_unit = if st.duct_flow_normal { "Nm³/min" } else { "Am³/min" };
+    let size_text = match st.duct_shape {
+        DuctShape::Circle => format!("D = {} mm", fnum(st.duct_d, 0)),
+        DuctShape::Rect => format!("W×H = {}×{} mm", fnum(st.duct_w, 0), fnum(st.duct_h, 0)),
+    };
+    dg.label([8.0, 13.0], egui::Align2::LEFT_CENTER, format!("Q = {} {q_unit}", fnum(st.duct_q, 1)), true);
+    dg.label([292.0, 13.0], egui::Align2::RIGHT_CENTER, format!("ΔP = {} mmAq", fnum(dp, 2)), true);
+    dg.label([150.0, 38.0], egui::Align2::CENTER_BOTTOM, format!("v = {} m/s", fnum(v, 2)), true);
+    dg.label([8.0, 102.0], egui::Align2::LEFT_CENTER, size_text, true);
+    dg.label([292.0, 102.0], egui::Align2::RIGHT_CENTER, format!("{}~{} m/s", fnum(vmin, 1), fnum(vmax, 1)), true);
+    dg.label([150.0, 118.0], egui::Align2::CENTER_CENTER, format!("Re = {}", fnum(re, 0)), true);
+    dg
+}
+
 /// Design-space → screen mapping and the theme strokes of one painted diagram.
 struct DiagPaint {
     origin: egui::Pos2,
@@ -1500,6 +1821,7 @@ fn apply_changes(st: &mut State, changes: &[(String, Value)]) -> bool {
             CalcTab::Gear => apply_gear_change(st, key, value),
             CalcTab::Vbelt => apply_vbelt_change(st, key, value),
             CalcTab::Spring => apply_spring_change(st, key, value),
+            CalcTab::Duct => apply_duct_change(st, key, value),
         };
     }
     if touched {
@@ -1658,6 +1980,55 @@ fn apply_spring_change(st: &mut State, key: &str, value: &Value) -> bool {
         "d" => with_number(value, |v| st.spring_d = v),
         "D" => with_number(value, |v| st.spring_dm = v),
         "Na" => with_number(value, |v| st.spring_na = v),
+        _ => false,
+    }
+}
+
+/// Duct: `D`, `W`, `H`, `vTarget`, `Q`, `T`, `L`, `zeta`, `epsilon`, `dust`, `material`, `shape`, `flowMode`.
+fn apply_duct_change(st: &mut State, key: &str, value: &Value) -> bool {
+    match key {
+        "D" => with_number(value, |v| st.duct_d = v),
+        "W" => with_number(value, |v| st.duct_w = v),
+        "H" => with_number(value, |v| st.duct_h = v),
+        "vTarget" => with_number(value, |v| st.duct_v_target = v),
+        "Q" => with_number(value, |v| st.duct_q = v),
+        "T" => with_number(value, |v| st.duct_t = v),
+        "L" => with_number(value, |v| st.duct_length = v),
+        "zeta" => with_number(value, |v| st.duct_zeta = v),
+        "epsilon" => with_number(value, |v| st.duct_eps = v),
+        "dust" | "dustClass" => match value.as_str().and_then(duct_dust_class) {
+            Some(d) => {
+                st.duct_dust = d.key.to_string();
+                true
+            }
+            None => false,
+        },
+        "material" | "roughness" => match value.as_str().and_then(duct_roughness) {
+            Some(r) => {
+                st.duct_roughness_key = r.key.to_string();
+                st.duct_eps = r.eps_mm;
+                true
+            }
+            None => false,
+        },
+        "shape" => match value.as_str().and_then(DuctShape::from_key) {
+            Some(s) => {
+                st.duct_shape = s;
+                true
+            }
+            None => false,
+        },
+        "flowMode" => match value.as_str() {
+            Some("n2a") => {
+                st.duct_flow_normal = true;
+                true
+            }
+            Some("a2n") => {
+                st.duct_flow_normal = false;
+                true
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -1864,6 +2235,50 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 "If the result is Amber or Red, make the wire thicker, make the coil smaller or pick a stronger material. The detail button opens the full 1:1 SPRING drawing.",
             ],
         },
+        CalcTab::Duct => TabHelp {
+            uses: "A dust collector pulls dusty air through ducts. This tab corrects the air flow for temperature and pressure, checks the dust speed in the duct and adds up the pressure loss.",
+            inputs: &[
+                (
+                    "Circular (ØD) / Rectangular (W×H)",
+                    "Pick round (one inside diameter D) or rectangular (width W and height H). Corners add a little friction.",
+                ),
+                (
+                    "Flow Q and direction (Nm³ → Am³ / Am³ → Nm³)",
+                    "Nm³/min is air counted at 0 ℃ and 1 atm. 100 Nm³/min at 60 ℃ is about 122 Am³/min of real air in the duct.",
+                ),
+                (
+                    "Gas temperature T / Gauge pressure Pg",
+                    "T is the gas temperature (℃). Pg is the pressure above atmospheric (1 mmAq = 9.80665 Pa); absolute pressure is P0 + Pg.",
+                ),
+                (
+                    "Standard reference state (0 ℃ Nm³ / 20 ℃)",
+                    "0 ℃ normal air weighs 1.293 kg/m³ and 20 ℃ standard air 1.204 kg/m³. Pick the one your flow number uses.",
+                ),
+                (
+                    "Dust class and target velocity v_target",
+                    "Dust must move fast enough not to settle (ACGIH: general dust 17.8~20.3 m/s, heavy metal 20.3~22.9 m/s).",
+                ),
+                (
+                    "Duct material and roughness ε",
+                    "Roughness is the bump height inside the wall (mm): galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015.",
+                ),
+                (
+                    "Straight length L / Equivalent length Leq / Local loss Σζ",
+                    "L is the straight duct length (m); Leq stands in for elbows and branches; Σζ sums their loss factors: (f·(L+Leq)/De + Σζ) × dynamic pressure.",
+                ),
+                (
+                    "Duct drawing buttons (centerline, section, straight, elbow, reducer)",
+                    "They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.",
+                ),
+            ],
+            result: "Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.",
+            materials: &[
+                "Default is general industrial dust (17.8~20.3 m/s); fine light dust 12.7~15.3 m/s, heavy metal 20.3~22.9 m/s, wet heavy 22.9 m/s or more (ACGIH).",
+                "Rectangular ducts use Dh = 2WH/(W+H) for Reynolds number and Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25 for friction (300×500 mm ≈ Ø420 mm).",
+                "Roughness presets: galvanized 0.15 mm, steel 0.045 mm, stainless 0.015 mm, PVC 0.0015 mm — or type the maker's ε.",
+                "On Amber or Red pick a standard round size (Ø75~Ø1200) near the recommendation or change H. The drawing buttons draw the same size and one Ctrl+Z undoes it.",
+            ],
+        },
     }
 }
 
@@ -1931,19 +2346,23 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     }
 
-    // Sync with the interactive table placement.
-    if st.picking && app.session.running.as_ref().map(|r| r.id.as_str()) != Some("kscalc") {
+    // Sync with the running placement (the summary table or a duct drawing tool).
+    if st.picking && app.session.running.as_ref().map(|r| r.id.as_str()) != Some(st.place_tool.id()) {
         st.picking = false;
         st.active_params = None;
     }
-    let params = st.params();
+    let params = match st.place_tool {
+        PlaceTool::Table => st.params(),
+        _ => st.duct_tool_params(st.place_tool),
+    };
     if st.picking && st.active_params.as_ref() != Some(&params) {
-        let _ = start_placement(app, &mut st);
+        let _ = start_placement(app, &mut st, st.place_tool);
     }
 
     let t = Tokens::get();
     let mut close_clicked = false;
     let mut insert_clicked = false;
+    let mut tool_clicked: Option<PlaceTool> = None;
     egui::Panel::right("cc_ks_calc")
         .exact_size(PALETTE_WIDTH)
         .resizable(false)
@@ -1974,7 +2393,7 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                 });
             });
             ui.separator();
-            // 7 tabs in two rows: 4 on top (볼트 · 축 · 키 · 베어링), 3 below (기어 · V벨트 · 스프링).
+            // 8 tabs in two rows of 4: 볼트 · 축 · 키 · 베어링 / 기어 · V벨트 · 스프링 · 덕트·풍량.
             let spacing = ui.spacing().item_spacing.x;
             let w = ((ui.available_width() - 3.0 * spacing) / 4.0).max(60.0);
             for row in [&CalcTab::ALL[..4], &CalcTab::ALL[4..]] {
@@ -2025,12 +2444,16 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
                     computed
                 })
                 .inner;
+            if let Some(tool) = st.request_tool.take() {
+                tool_clicked = Some(tool);
+            }
             ui.separator();
             if let Some(err) = &st.error {
                 ui.label(RichText::new(err.as_str()).color(t.warn));
             }
+            let placing_table = st.picking && st.place_tool == PlaceTool::Table;
             let ok = computed.is_ok() || st.picking;
-            let label = if st.picking { crate::i18n::t("Placing table... (Esc ends)") } else { crate::i18n::t("Insert Summary to Drawing") };
+            let label = if placing_table { crate::i18n::t("Placing table... (Esc ends)") } else { crate::i18n::t("Insert Summary to Drawing") };
             let btn = egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(ACTIVE_BLUE).stroke(Stroke::NONE).truncate();
             let resp = ui
                 .add_enabled_ui(ok, |ui| ui.add_sized(vec2(ui.available_width(), 30.0), btn))
@@ -2042,21 +2465,19 @@ pub(crate) fn palette(app: &mut CadApp, ui: &mut egui::Ui) {
         });
 
     if close_clicked {
-        if st.picking && app.session.running.as_ref().map(|r| r.id.as_str()) == Some("kscalc") {
-            app.session.cancel();
-        }
-        st.picking = false;
-        st.active_params = None;
+        cancel_placement(app, &mut st);
         st.open = false;
+    } else if let Some(tool) = tool_clicked {
+        let same = st.picking && st.place_tool == tool;
+        cancel_placement(app, &mut st);
+        if !same {
+            start_placement(app, &mut st, tool);
+        }
     } else if insert_clicked {
         if st.picking {
-            if app.session.running.as_ref().map(|r| r.id.as_str()) == Some("kscalc") {
-                app.session.cancel();
-            }
-            st.picking = false;
-            st.active_params = None;
+            cancel_placement(app, &mut st);
         } else {
-            start_placement(app, &mut st);
+            start_placement(app, &mut st, PlaceTool::Table);
         }
     }
     // `상세 도면` button: open the existing SPRING dialog (1:1 drawing, half section, load stages).
@@ -2131,7 +2552,7 @@ mod tests {
             .build_ui_state(|ui, app: &mut CadApp| palette(app, ui), app);
         h.run_steps(2);
         assert!(is_open(&h.ctx), "kscalc opened the palette");
-        // Switch through all 7 tabs by clicking the tab buttons.
+        // Switch through all 8 tabs by clicking the tab buttons.
         for tab in CalcTab::ALL {
             let label = crate::i18n::t(tab_label_key(tab));
             // Headless runs in English, where the source keys (`Calc tab bearing`…) are long enough
@@ -2220,6 +2641,7 @@ mod tests {
                 CalcTab::Gear => &["m = 2", "z1 = 20", "z2 = 40", "d1 = 40 mm", "d2 = 80 mm", "a = 60 mm"],
                 CalcTab::Vbelt => &["D1 = 100 mm", "D2 = 200 mm", "N1 = 1450 rpm", "C = 300 mm", "L = 1079.6 mm"],
                 CalcTab::Spring => &["d = 2 mm", "D = 20 mm", "L0 = 80 mm", "k = 1.9625 N/mm", "Hs = 26 mm", "δ = 15 mm"],
+                CalcTab::Duct => &["D = 350 mm", "Q = 100 Nm³/min", "v = ", "ΔP = ", "Re = "],
             };
             for needle in needles {
                 assert!(texts.iter().any(|t| t.contains(needle)), "{what}: missing {needle:?} in {joined}");
@@ -2885,6 +3307,24 @@ mod tests {
                 st.vb_n1 = 1450.0;
             }
             CalcTab::Spring => return spring_ng_state(SpringKind::Compression),
+            CalcTab::Duct => {
+                st.duct_shape = DuctShape::Circle;
+                st.duct_d = 500.0;
+                st.duct_q = 100.0;
+                st.duct_t = 60.0;
+                st.duct_pg = 0.0;
+                st.duct_pg_mmaq = true;
+                st.duct_p0 = 101325.0;
+                st.duct_ref = "n".into();
+                st.duct_dust = "general".into();
+                st.duct_v_target = 19.0;
+                st.duct_roughness_key = "galvanized".into();
+                st.duct_eps = 0.15;
+                st.duct_length = 20.0;
+                st.duct_leq = 0.0;
+                st.duct_zeta = 0.0;
+                st.duct_flow_normal = true;
+            }
         }
         st
     }
@@ -2979,5 +3419,188 @@ mod tests {
         let mut applied = st.clone();
         assert!(apply_changes(&mut applied, &got));
         assert_eq!(compute_state(&applied).unwrap().verdict, Verdict::Ok);
+    }
+
+    #[test]
+    fn duct_tab_params_shapes_and_reference_diagram_labels() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Duct;
+        // Default circle: Ø350, 100 Nm³/min, 60 ℃, general dust → 21.13 m/s is over-speed (Warn).
+        let p = st.params();
+        assert_eq!(p["tab"], json!("duct"));
+        assert_eq!(p["shape"], json!("circle"));
+        assert_eq!(p["flowMode"], json!("n2a"));
+        assert_eq!(p["pgUnit"], json!("mmAq"));
+        assert_eq!(p["D"], json!(350.0));
+        let r = compute_state(&st).unwrap();
+        assert_eq!(r.tab, CalcTab::Duct);
+        assert_eq!(r.verdict, Verdict::Warn);
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("D = 350 mm"), "{texts}");
+        assert!(texts.contains("Q = 100 Nm³/min"), "{texts}");
+        assert!(texts.contains("v = 21.13 m/s"), "{texts}");
+        assert!(texts.contains("17.8~20.3 m/s"), "{texts}");
+        assert!(texts.contains("ΔP = ") && texts.contains("mmAq"), "{texts}");
+        // Rectangular: confirm the width W and height H separately, label W×H and show the Huebscher values.
+        st.duct_shape = DuctShape::Rect;
+        let pr = st.params();
+        assert_eq!(pr["shape"], json!("rect"));
+        assert_eq!(pr["W"], json!(400.0));
+        assert_eq!(pr["H"], json!(300.0));
+        let rr = compute_state(&st).unwrap();
+        assert_eq!(rr.tab, CalcTab::Duct);
+        assert!(rr.results.iter().any(|row| row.label.contains("등가직경") && row.unit == "mm"), "Huebscher row");
+        assert!(rr.summary.contains("유속"), "{}", rr.summary);
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("W×H = 400×300 mm"), "{texts}");
+        assert!(!texts.contains("D = "), "rect diagram has no circle diameter: {texts}");
+        for needle in ["Q = 100 Nm³/min", "v = ", "ΔP = ", "Re = "] {
+            assert!(texts.contains(needle), "rect diagram missing {needle:?}: {texts}");
+        }
+        // Actual → normal and Pa pressure flow through the params and the engine.
+        st.duct_flow_normal = false;
+        st.duct_pg_mmaq = false;
+        st.duct_pg = 500.0;
+        let pa = st.params();
+        assert_eq!(pa["flowMode"], json!("a2n"));
+        assert_eq!(pa["pgUnit"], json!("Pa"));
+        assert_eq!(pa["Pg"], json!(500.0));
+        assert!(compute_state(&st).is_ok());
+        let texts = diagram_of(&st).texts().join(" | ");
+        assert!(texts.contains("Q = 100 Am³/min"), "{texts}");
+    }
+
+    #[test]
+    fn duct_rect_ng_recommendation_applies_and_turns_ok() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Duct;
+        st.duct_shape = DuctShape::Rect;
+        st.duct_w = 500.0;
+        st.duct_h = 300.0;
+        // 13.55 m/s at 500×300 is below the general dust range 17.8~20.3 m/s → NG.
+        let before = compute_state(&st).unwrap();
+        assert_eq!(before.verdict, Verdict::Ng, "{}", before.summary);
+        let recs = recommend_calc_json(&st.params()).unwrap();
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].changes, vec![("H".to_string(), json!(210.0))]);
+        let mut applied = st.clone();
+        assert!(apply_changes(&mut applied, &recs[0].changes));
+        assert_eq!(applied.duct_h, 210.0);
+        let after = compute_state(&applied).unwrap();
+        assert_eq!(after.verdict, Verdict::Ok, "{}", after.summary);
+        assert_eq!(Some(&after.summary), recs[0].result.as_ref().map(|r| &r.summary));
+    }
+
+    #[test]
+    fn duct_drawing_tool_params_use_the_current_shape_and_sizes() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Duct;
+        // Circle: every tool carries shape circle, D 350, D2 250 and its own geometry.
+        let sec = st.duct_tool_params(PlaceTool::Section);
+        assert_eq!(sec["kind"], json!("section"));
+        assert_eq!(sec["shape"], json!("circle"));
+        assert_eq!(sec["D"], json!(350.0));
+        assert!(sec.get("angle").is_none());
+        let run = st.duct_tool_params(PlaceTool::Run);
+        assert_eq!(run["kind"], json!("run"));
+        let el = st.duct_tool_params(PlaceTool::Elbow);
+        assert_eq!(el["kind"], json!("elbow"));
+        assert_eq!(el["angle"], json!(90.0));
+        assert_eq!(el["k"], json!(1.5));
+        let red = st.duct_tool_params(PlaceTool::Reducer);
+        assert_eq!(red["kind"], json!("reducer"));
+        assert_eq!(red["D2"], json!(250.0));
+        assert_eq!(red["length"], json!(500.0));
+        assert_eq!(red["eccentric"], json!(false));
+        let route = st.duct_tool_params(PlaceTool::Route);
+        assert_eq!(route["kind"], json!("route"));
+        assert_eq!(route["k"], json!(1.5));
+        assert_eq!(route["reducerLength"], json!(500.0));
+        assert_eq!(route["D2"], json!(250.0));
+        // Rect: the same tools follow W×H and W2×H2; elbow angle preset 45° is passed through.
+        st.duct_shape = DuctShape::Rect;
+        st.duct_w = 500.0;
+        st.duct_h = 300.0;
+        st.duct_red_w2 = 400.0;
+        st.duct_red_h2 = 250.0;
+        st.duct_elbow_angle = 45.0;
+        st.duct_red_ecc = true;
+        let red = st.duct_tool_params(PlaceTool::Reducer);
+        assert_eq!(red["shape"], json!("rect"));
+        assert_eq!(red["W"], json!(500.0));
+        assert_eq!(red["H"], json!(300.0));
+        assert_eq!(red["W2"], json!(400.0));
+        assert_eq!(red["H2"], json!(250.0));
+        assert_eq!(red["eccentric"], json!(true));
+        let el = st.duct_tool_params(PlaceTool::Elbow);
+        assert_eq!(el["angle"], json!(45.0));
+        assert_eq!(el["W"], json!(500.0));
+        // The tool sizes are exactly what the engine's placement entry point reads.
+        assert!(st.duct_tool_params(PlaceTool::Route).get("tab").is_none(), "tool params are not the calculator params");
+    }
+
+    #[test]
+    fn duct_shape_and_flow_changes_apply_back_to_the_palette_state() {
+        let mut st = State::new(1, None);
+        st.tab = CalcTab::Duct;
+        assert!(apply_duct_change(&mut st, "shape", &json!("rect")));
+        assert_eq!(st.duct_shape, DuctShape::Rect);
+        assert!(apply_duct_change(&mut st, "W", &json!(500.0)));
+        assert!(apply_duct_change(&mut st, "H", &json!(210.0)));
+        assert!(apply_duct_change(&mut st, "vTarget", &json!(18.5)));
+        assert!(apply_duct_change(&mut st, "dust", &json!("heavy")));
+        assert_eq!(st.duct_dust, "heavy");
+        assert!(apply_duct_change(&mut st, "material", &json!("stainless")));
+        assert_eq!(st.duct_roughness_key, "stainless");
+        assert_eq!(st.duct_eps, 0.015);
+        assert!(apply_duct_change(&mut st, "flowMode", &json!("a2n")));
+        assert!(!st.duct_flow_normal);
+        assert!(!apply_duct_change(&mut st, "shape", &json!("triangle")));
+        assert!(!apply_duct_change(&mut st, "dust", &json!("nope")));
+        assert_eq!(st.params()["shape"], json!("rect"));
+        assert_eq!(st.params()["W"], json!(500.0));
+    }
+
+    #[test]
+    fn kscalc_duct_tab_button_starts_centerline_placement() {
+        let _palette = lock_palette_open();
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("new", &json!({})).unwrap();
+        OPEN_REQUEST.store(true, Ordering::Relaxed);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let raw = || egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(raw(), |ui| palette(&mut app, ui));
+        out.textures_delta.clear();
+        assert!(is_open(&ctx), "palette open");
+        // Open on the duct tab with the route tool requested as if its button was pressed.
+        let uid = drawing_uid(&app);
+        let generation = CALC_GEN.load(Ordering::Relaxed);
+        let mut st = State::new(generation, uid);
+        st.open = true;
+        st.tab = CalcTab::Duct;
+        st.request_tool = Some(PlaceTool::Route);
+        set_temp(&ctx, STATE_KEY, st);
+        let mut out = ctx.run_ui(raw(), |ui| palette(&mut app, ui));
+        out.textures_delta.clear();
+        let st = temp::<State>(&ctx, STATE_KEY).expect("state");
+        assert!(st.picking, "duct drawing placement started");
+        assert_eq!(st.place_tool, PlaceTool::Route);
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("ductroute"));
+        // Clicking the same tool's button again cancels it.
+        let mut st = temp::<State>(&ctx, STATE_KEY).expect("state");
+        st.request_tool = Some(PlaceTool::Route);
+        set_temp(&ctx, STATE_KEY, st);
+        let mut out = ctx.run_ui(raw(), |ui| palette(&mut app, ui));
+        out.textures_delta.clear();
+        let st = temp::<State>(&ctx, STATE_KEY).expect("state");
+        assert!(!st.picking, "second click of the same tool cancels the placement");
+        assert!(app.session.running.is_none());
+        // The palette stays open and the × button still closes it.
+        assert!(is_open(&ctx));
+        close(&ctx);
+        assert!(!is_open(&ctx));
     }
 }

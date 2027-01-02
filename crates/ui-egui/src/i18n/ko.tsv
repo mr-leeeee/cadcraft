@@ -2393,3 +2393,62 @@ menu	Util	유틸
 	Enter the target layer name.	대상 레이어명을 입력하세요.
 	Background switched to dark.	배경을 어둡게 바꿨습니다.
 	Background switched to white.	배경을 흰색으로 바꿨습니다.
+	Calc tab duct	덕트·풍량
+	Duct shape	덕트 단면 모양
+	Circular (ØD)	원형 (ØD)
+	Rectangular (W×H)	사각 (W×H)
+	Inner diameter D	내경 D
+	Width W	가로 W
+	Height H	세로 H
+	Standard-state flow conversion	표준상태 풍량 보정
+	Standard → actual (Nm³→Am³)	표준 → 실제 (Nm³→Am³)
+	Actual → standard (Am³→Nm³)	실제 → 표준 (Am³→Nm³)
+	Flow rate Q	기준 풍량 Q
+	Gas temperature T	가스 온도 T
+	Gauge pressure unit	게이지 압력 단위
+	Gauge pressure Pg	게이지 압력 Pg
+	Reference atmospheric pressure P0	기준 대기압 P0
+	Standard reference state	표준 기준 상태
+	Dust class (conveying velocity)	분진 종류 (반송 유속)
+	Target velocity v_target	목표 유속 v_target
+	Duct material (roughness ε)	덕트 재질 (거칠기 ε)
+	Roughness ε	거칠기 ε
+	Straight length L	직관 길이 L
+	Equivalent length Leq	등가 길이 Leq
+	Local loss Σζ	국부손실 Σζ
+	Duct drawing (uses the size above)	덕트 그리기 (위 크기 사용)
+	Elbow angle	엘보 각도
+	Elbow R/D	엘보 곡률비 R/D
+	Reducer small diameter D2	레듀서 작은 지름 D2
+	Reducer small width W2	레듀서 작은 가로 W2
+	Reducer small height H2	레듀서 작은 세로 H2
+	Reducer length	레듀서 길이
+	Eccentric reducer (one side flat)	편심 레듀서 (한쪽 면 일직선)
+	Draw duct from centerline	중심선으로 덕트 그리기
+	Draw section	단면 그리기
+	Draw straight duct	직관 그리기
+	Draw elbow	엘보 그리기
+	Draw reducer	레듀서 그리기
+	Clicks add centerline points · [Size] switches to the small size · Enter ends	클릭으로 중심선 점 추가 · [Size] 작은 크기로 전환 · Enter 종료
+	A dust collector pulls dusty air through ducts. This tab corrects the air flow for temperature and pressure, checks the dust speed in the duct and adds up the pressure loss.	집진기는 덕트로 먼지 섞인 공기를 빨아들입니다. 이 탭은 온도·압력에 맞게 풍량을 보정하고, 덕트 안 유속이 분진에 맞는지 보며, 압력손실을 더해 줍니다.
+	Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.	초록 OK는 유속이 적정 범위 안이고 표준 호칭경이며 난류일 때입니다. 주황은 과속·비표준 호칭·너무 납작한 사각·천이역, 빨강 NG는 너무 느릴 때이니 추천 호칭경의 [적용]을 누르세요.
+	Circular (ØD) / Rectangular (W×H)	원형(안지름 D 하나) 또는 사각(가로 W, 세로 H)을 고릅니다. 모서리 때문에 마찰이 조금 더 생깁니다.
+	Pick round (one inside diameter D) or rectangular (width W and height H). Corners add a little friction.	원형(안지름 D 하나) 또는 사각(가로 W, 세로 H)을 고릅니다. 모서리 때문에 마찰이 조금 더 생깁니다.
+	Flow Q and direction (Nm³ → Am³ / Am³ → Nm³)	Nm³/min은 0℃·1기압 기준 공기 양입니다. 60℃에서는 100 Nm³/min이 덕트 안 실제 공기 약 122 Am³/min이 됩니다.
+	Nm³/min is air counted at 0 ℃ and 1 atm. 100 Nm³/min at 60 ℃ is about 122 Am³/min of real air in the duct.	Nm³/min은 0℃·1기압 기준 공기 양입니다. 60℃에서는 100 Nm³/min이 덕트 안 실제 공기 약 122 Am³/min이 됩니다.
+	Gas temperature T / Gauge pressure Pg	T는 가스 온도(℃), Pg는 대기압보다 높은 압력입니다(1 mmAq = 9.80665 Pa). 절대 압력은 P0 + Pg입니다.
+	T is the gas temperature (℃). Pg is the pressure above atmospheric (1 mmAq = 9.80665 Pa); absolute pressure is P0 + Pg.	T는 가스 온도(℃), Pg는 대기압보다 높은 압력입니다(1 mmAq = 9.80665 Pa). 절대 압력은 P0 + Pg입니다.
+	Standard reference state (0 ℃ Nm³ / 20 ℃)	0℃ 표준 공기는 1.293 kg/m³, 20℃ 공기는 1.204 kg/m³입니다. 풍량 숫자가 어느 기준인지 고르세요.
+	0 ℃ normal air weighs 1.293 kg/m³ and 20 ℃ standard air 1.204 kg/m³. Pick the one your flow number uses.	0℃ 표준 공기는 1.293 kg/m³, 20℃ 공기는 1.204 kg/m³입니다. 풍량 숫자가 어느 기준인지 고르세요.
+	Dust class and target velocity v_target	분진은 가라앉지 않을 만큼 빨리 흘러야 합니다(ACGIH: 일반 분진 17.8~20.3 m/s, 무거운 금속 20.3~22.9 m/s).
+	Dust must move fast enough not to settle (ACGIH: general dust 17.8~20.3 m/s, heavy metal 20.3~22.9 m/s).	분진은 가라앉지 않을 만큼 빨리 흘러야 합니다(ACGIH: 일반 분진 17.8~20.3 m/s, 무거운 금속 20.3~22.9 m/s).
+	Duct material and roughness ε	거칠기는 안벽 요철 높이(mm)입니다. 아연도금 0.15, 강판 0.045, 스테인리스 0.015, PVC 0.0015입니다.
+	Roughness is the bump height inside the wall (mm): galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015.	거칠기는 안벽 요철 높이(mm)입니다. 아연도금 0.15, 강판 0.045, 스테인리스 0.015, PVC 0.0015입니다.
+	Straight length L / Equivalent length Leq / Local loss Σζ	L은 직관 길이(m), Leq는 엘보·분기와 같은 손실을 내는 직관 길이, Σζ는 손실계수 합입니다: (f·(L+Leq)/De + Σζ) × 동압.
+	L is the straight duct length (m); Leq stands in for elbows and branches; Σζ sums their loss factors: (f·(L+Leq)/De + Σζ) × dynamic pressure.	L은 직관 길이(m), Leq는 엘보·분기와 같은 손실을 내는 직관 길이, Σζ는 손실계수 합입니다: (f·(L+Leq)/De + Σζ) × 동압.
+	Duct drawing buttons (centerline, section, straight, elbow, reducer)	위 크기를 그대로 씁니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, Size로 작은 크기로 바꾸며 Enter로 끝냅니다.
+	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.	위 크기를 그대로 씁니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, Size로 작은 크기로 바꾸며 Enter로 끝냅니다.
+	Default is general industrial dust (17.8~20.3 m/s); fine light dust 12.7~15.3 m/s, heavy metal 20.3~22.9 m/s, wet heavy 22.9 m/s or more (ACGIH).	기본은 일반 공업 분진(17.8~20.3 m/s)입니다. 가벼운 분진 12.7~15.3, 무거운 금속 20.3~22.9, 젖은 분진 22.9 m/s 이상(ACGIH).
+	Rectangular ducts use Dh = 2WH/(W+H) for Reynolds number and Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25 for friction (300×500 mm ≈ Ø420 mm).	사각 덕트는 Reynolds 수에 Dh = 2WH/(W+H), 마찰에 Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25를 씁니다(300×500 mm ≈ Ø420 mm).
+	Roughness presets: galvanized 0.15 mm, steel 0.045 mm, stainless 0.015 mm, PVC 0.0015 mm — or type the maker's ε.	거칠기 프리셋: 아연도금 0.15 mm, 강판 0.045 mm, 스테인리스 0.015 mm, PVC 0.0015 mm. 제작사 ε이 있으면 직접 입력하세요.
+	On Amber or Red pick a standard round size (Ø75~Ø1200) near the recommendation or change H. The drawing buttons draw the same size and one Ctrl+Z undoes it.	주황·빨강이면 추천 근처의 표준 원형 호칭경(Ø75~Ø1200)을 고르거나 H를 바꾸세요. 그리기 버튼도 같은 크기로 그려지고 Ctrl+Z 한 번으로 되돌아갑니다.

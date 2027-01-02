@@ -2198,3 +2198,62 @@ menu	Util	实用工具
 	Check Layer Mistakes	图层错误检查
 	Deep Purge	深度清理
 	Toggle Background Colour	切换背景色
+	Calc tab duct	风管·风量
+	Duct shape	风管截面形状
+	Circular (ØD)	圆形 (ØD)
+	Rectangular (W×H)	矩形 (W×H)
+	Inner diameter D	内径 D
+	Width W	宽 W
+	Height H	高 H
+	Standard-state flow conversion	标准状态风量换算
+	Standard → actual (Nm³→Am³)	标准 → 实际 (Nm³→Am³)
+	Actual → standard (Am³→Nm³)	实际 → 标准 (Am³→Nm³)
+	Flow rate Q	基准风量 Q
+	Gas temperature T	气体温度 T
+	Gauge pressure unit	表压单位
+	Gauge pressure Pg	表压 Pg
+	Reference atmospheric pressure P0	基准大气压 P0
+	Standard reference state	标准参考状态
+	Dust class (conveying velocity)	粉尘种类 (输送风速)
+	Target velocity v_target	目标风速 v_target
+	Duct material (roughness ε)	风管材质 (粗糙度 ε)
+	Roughness ε	粗糙度 ε
+	Straight length L	直管长度 L
+	Equivalent length Leq	当量长度 Leq
+	Local loss Σζ	局部损失 Σζ
+	Duct drawing (uses the size above)	风管绘制 (使用上方尺寸)
+	Elbow angle	弯头角度
+	Elbow R/D	弯头曲率比 R/D
+	Reducer small diameter D2	变径管小径 D2
+	Reducer small width W2	变径管小宽 W2
+	Reducer small height H2	变径管小高 H2
+	Reducer length	变径管长度
+	Eccentric reducer (one side flat)	偏心变径管 (一面平直)
+	Draw duct from centerline	沿中心线画风管
+	Draw section	画截面
+	Draw straight duct	画直管
+	Draw elbow	画弯头
+	Draw reducer	画变径管
+	Clicks add centerline points · [Size] switches to the small size · Enter ends	单击添加中心线点 · [Size] 切换到小尺寸 · Enter 结束
+	A dust collector pulls dusty air through ducts. This tab corrects the air flow for temperature and pressure, checks the dust speed in the duct and adds up the pressure loss.	除尘器通过风管吸走含尘空气。此页按温度和压力修正风量，检查风管内风速是否适合该粉尘，并累加压力损失。
+	Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.	绿色 OK：风速在范围内、尺寸标准且为湍流。橙色：过快、非标准规格、矩形过扁或过渡流。红色 NG：风速太慢——请按推荐规格的 [应用]。
+	Circular (ØD) / Rectangular (W×H)	选圆形（一个内径 D）或矩形（宽 W、高 H）。边角会多出一些摩擦。
+	Pick round (one inside diameter D) or rectangular (width W and height H). Corners add a little friction.	选圆形（一个内径 D）或矩形（宽 W、高 H）。边角会多出一些摩擦。
+	Flow Q and direction (Nm³ → Am³ / Am³ → Nm³)	Nm³/min 是按 0℃、1 个大气压计算的风量。60℃ 时 100 Nm³/min 约为风管内 122 Am³/min 的实际空气。
+	Nm³/min is air counted at 0 ℃ and 1 atm. 100 Nm³/min at 60 ℃ is about 122 Am³/min of real air in the duct.	Nm³/min 是按 0℃、1 个大气压计算的风量。60℃ 时 100 Nm³/min 约为风管内 122 Am³/min 的实际空气。
+	Gas temperature T / Gauge pressure Pg	T 是气体温度 (℃)，Pg 是高于大气压的压力（1 mmAq = 9.80665 Pa）。绝对压力为 P0 + Pg。
+	T is the gas temperature (℃). Pg is the pressure above atmospheric (1 mmAq = 9.80665 Pa); absolute pressure is P0 + Pg.	T 是气体温度 (℃)，Pg 是高于大气压的压力（1 mmAq = 9.80665 Pa）。绝对压力为 P0 + Pg。
+	Standard reference state (0 ℃ Nm³ / 20 ℃)	0℃ 标准空气为 1.293 kg/m³，20℃ 为 1.204 kg/m³。请选风量数字所用的基准。
+	0 ℃ normal air weighs 1.293 kg/m³ and 20 ℃ standard air 1.204 kg/m³. Pick the one your flow number uses.	0℃ 标准空气为 1.293 kg/m³，20℃ 为 1.204 kg/m³。请选风量数字所用的基准。
+	Dust class and target velocity v_target	粉尘必须有足够风速才不会沉降（ACGIH：一般粉尘 17.8~20.3 m/s，重金属 20.3~22.9 m/s）。
+	Dust must move fast enough not to settle (ACGIH: general dust 17.8~20.3 m/s, heavy metal 20.3~22.9 m/s).	粉尘必须有足够风速才不会沉降（ACGIH：一般粉尘 17.8~20.3 m/s，重金属 20.3~22.9 m/s）。
+	Duct material and roughness ε	粗糙度是内壁凹凸高度 (mm)：镀锌 0.15，钢板 0.045，不锈钢 0.015，PVC 0.0015。
+	Roughness is the bump height inside the wall (mm): galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015.	粗糙度是内壁凹凸高度 (mm)：镀锌 0.15，钢板 0.045，不锈钢 0.015，PVC 0.0015。
+	Straight length L / Equivalent length Leq / Local loss Σζ	L 是直管长度 (m)，Leq 是等效的弯头、分支直管长度，Σζ 是损失系数之和：(f·(L+Leq)/De + Σζ) × 动压。
+	L is the straight duct length (m); Leq stands in for elbows and branches; Σζ sums their loss factors: (f·(L+Leq)/De + Σζ) × dynamic pressure.	L 是直管长度 (m)，Leq 是等效的弯头、分支直管长度，Σζ 是损失系数之和：(f·(L+Leq)/De + Σζ) × 动压。
+	Duct drawing buttons (centerline, section, straight, elbow, reducer)	直接使用上方尺寸。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 Size 切到小尺寸，Enter 结束。
+	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.	直接使用上方尺寸。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 Size 切到小尺寸，Enter 结束。
+	Default is general industrial dust (17.8~20.3 m/s); fine light dust 12.7~15.3 m/s, heavy metal 20.3~22.9 m/s, wet heavy 22.9 m/s or more (ACGIH).	默认一般工业粉尘 (17.8~20.3 m/s)；轻细粉尘 12.7~15.3，重金属 20.3~22.9，潮湿重粉尘 22.9 m/s 以上（ACGIH）。
+	Rectangular ducts use Dh = 2WH/(W+H) for Reynolds number and Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25 for friction (300×500 mm ≈ Ø420 mm).	矩形风管雷诺数用 Dh = 2WH/(W+H)，摩擦用 Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25（300×500 mm ≈ Ø420 mm）。
+	Roughness presets: galvanized 0.15 mm, steel 0.045 mm, stainless 0.015 mm, PVC 0.0015 mm — or type the maker's ε.	粗糙度预设：镀锌 0.15 mm，钢板 0.045 mm，不锈钢 0.015 mm，PVC 0.0015 mm。也可输入厂家给出的 ε。
+	On Amber or Red pick a standard round size (Ø75~Ø1200) near the recommendation or change H. The drawing buttons draw the same size and one Ctrl+Z undoes it.	橙色或红色时，选推荐附近的标准圆形规格（Ø75~Ø1200）或修改 H。绘制按钮用同一尺寸，一次 Ctrl+Z 即可撤销。

@@ -1,4 +1,4 @@
-//! KS 기계요소 설계 계산기 (`kscalc`) — 7탭(볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 · 스프링).
+//! KS 기계요소 설계 계산기 (`kscalc`) — 8탭(볼트 체결력 · 축 설계 · 평행 키 · 베어링 수명 · 평기어 · V벨트 · 스프링 · 덕트·풍량).
 //!
 //! 모든 계산은 순수 함수([`compute_calc`])이고, 이 파일은 입력 파싱([`parse_calc_params`]),
 //! 결과 행(입력·결과·판정), 도면 삽입용 요약표 지오메트리([`calc_table_drawing`])를 만든다.
@@ -22,6 +22,24 @@
 //!   인장은 KS B 2402 참고식 `k = G·d⁴/(8·D³·Na)`, `P = Fi + k·δ`, `τ = K·8·P·D/(π·d³)`, `n = τa/τ` (후크부 응력은 별도 검토).
 //!   비틀림은 `kθ = E·d⁴/(64·D·Na)` (N·mm/rad), `M = kθ·θ`, `σ = Ki·32·M/(π·d³)`,
 //!   `Ki = (4C²−C−1)/(4C(C−1))`, `n = σa/σ` (E·σa 는 참고값).
+//! - 덕트·풍량 (집진기 v6 1단계): 이상기체 법칙으로 표준상태 풍량을 보정한다 —
+//!   `Q_a = Q_n·(P_0/P_a)·(T_a/T_0)` (Nm³/min → Am³/min, `P_a = P_0 + P_g`, `T_a = T + 273.15 K`),
+//!   `Q_n = Q_a·(P_a/P_0)·(T_0/T_a)` (반대 방향), `ρ = ρ_0·(P_a/P_0)·(T_0/T_a)`.
+//!   기준 상태는 0 ℃·101.325 kPa·ρ0 1.293 kg/m³ (DIN 1343 Nm³) 또는 20 ℃·101.325 kPa·ρ0 1.204 kg/m³.
+//!   공기 점도는 Sutherland 법 `μ = μ0·(T/T0)^1.5·(T0+S)/(T+S)` (μ0 1.716e-5 Pa·s, T0 273.15 K, S 110.4 K;
+//!   U.S. Standard Atmosphere 1976).
+//!   원형 덕트 `A = πD²/4`, 사각 덕트 `A = W·H`, 수력직경 `D_h = 2WH/(W+H)` (ASHRAE Duct Design),
+//!   마찰손실용 등가직경 `D_e = 1.30·(W·H)^0.625/(W+H)^0.25` (Huebscher 1948; ASHRAE Handbook—Fundamentals
+//!   Duct Design Eq. 25, 300×500 mm → 420 mm). 유속 `v = Q_a/A`, `Re = ρ·v·D_h/μ`.
+//!   Darcy-Weisbach `ΔP = f·(L/D_e)·P_d`, 동압 `P_d = 0.5·ρ·v²`, `1 mmAq = 9.80665 Pa`.
+//!   마찰계수 f: 층류 `64/Re`, 난류는 Swamee-Jain (1976) `f = 0.25/[log10(ε/(3.7·D_e) + 5.74/Re^0.9)]²`
+//!   (원 논문 기준 Re 5×10³~10⁸, 10⁻⁶ ≤ ε/D ≤ 10⁻² 에서 Colebrook-White 와 1% 이내; 경계역은 근사).
+//!   국부손실은 `ΔP = (f·(L+L_eq)/D_e + Σζ)·P_d` 로 합산한다.
+//!   거칠기 ε (White, Fluid Mechanics Table 6.1 / Crane TP-410 / TiSoft 표): 아연도금 강판 0.15 mm,
+//!   일반 강판·용접 강관 0.045 mm, 스테인리스 0.015 mm, 경질 PVC 0.0015 mm.
+//!   분진 반송 유속 기준은 ACGIH Industrial Ventilation (23판, Table A.4.2.5; NFPA 91 Table A.4.2.5 인용)의
+//!   m/min 값을 m/s 로 환산했다 (예: 일반 공업 분진 1068~1220 m/min = 17.8~20.3 m/s).
+//!   원형 표준 호칭경은 국내 스파이럴 덕트 제작 호칭(제일스파이럴 카탈로그 2020, Ø75~Ø1200)을 쓴다.
 //!
 //! 판정 기준은 공통으로 **안전율 n ≥ 1.2 → OK, 1.0 ≤ n < 1.2 → 주의, n < 1.0 → NG** 다.
 //! 허용응력·정격하중은 설계 기준·제조사 카탈로그에 따라 달라지므로 입력으로 덮어쓸 수 있다.
@@ -41,7 +59,7 @@ use super::{
 // Presets / data
 // ---------------------------------------------------------------------------------------------
 
-/// 7개 탭.
+/// 8개 탭.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CalcTab {
     /// 볼트 체결력 (토크·강도).
@@ -58,11 +76,14 @@ pub enum CalcTab {
     Vbelt,
     /// 스프링 (압축·인장·비틀림 코일 스프링).
     Spring,
+    /// 덕트·풍량 (집진기 v6 1단계: 표준상태 보정·유속·덕트 직경·마찰손실).
+    Duct,
 }
 
 impl CalcTab {
     /// Every tab, in tab order.
-    pub const ALL: [CalcTab; 7] = [CalcTab::Bolt, CalcTab::Shaft, CalcTab::Key, CalcTab::Bearing, CalcTab::Gear, CalcTab::Vbelt, CalcTab::Spring];
+    pub const ALL: [CalcTab; 8] =
+        [CalcTab::Bolt, CalcTab::Shaft, CalcTab::Key, CalcTab::Bearing, CalcTab::Gear, CalcTab::Vbelt, CalcTab::Spring, CalcTab::Duct];
 
     /// JSON `tab` key.
     pub fn key(self) -> &'static str {
@@ -74,6 +95,7 @@ impl CalcTab {
             CalcTab::Gear => "gear",
             CalcTab::Vbelt => "vbelt",
             CalcTab::Spring => "spring",
+            CalcTab::Duct => "duct",
         }
     }
 
@@ -88,6 +110,7 @@ impl CalcTab {
             "gear" | "spurgear" | "spur" | "기어" | "평기어" => CalcTab::Gear,
             "vbelt" | "v벨트" | "벨트" => CalcTab::Vbelt,
             "spring" | "coilspring" | "스프링" | "용수철" | "압축스프링" | "인장스프링" | "비틀림스프링" => CalcTab::Spring,
+            "duct" | "ductflow" | "kcalsduct" | "덕트" | "덕트풍량" | "풍량" | "집진덕트" => CalcTab::Duct,
             _ => return None,
         })
     }
@@ -102,10 +125,11 @@ impl CalcTab {
             CalcTab::Gear => "평기어",
             CalcTab::Vbelt => "V벨트",
             CalcTab::Spring => "스프링",
+            CalcTab::Duct => "덕트·풍량",
         }
     }
 
-    /// Short tab label for the 7-tab button strip.
+    /// Short tab label for the 8-tab button strip.
     pub fn short_label(self) -> &'static str {
         match self {
             CalcTab::Bolt => "볼트",
@@ -115,6 +139,7 @@ impl CalcTab {
             CalcTab::Gear => "기어",
             CalcTab::Vbelt => "V벨트",
             CalcTab::Spring => "스프링",
+            CalcTab::Duct => "덕트",
         }
     }
 }
@@ -482,6 +507,255 @@ pub fn spring_torsion_e_for_key(key: &str) -> Option<f64> {
     crate::cmd::spring::Material::from_key(key).map(spring_torsion_e_gpa)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Duct / airflow (집진기 v6 1단계) — presets & constants
+// ---------------------------------------------------------------------------------------------
+
+/// `1 mmAq` (1 mm water column at standard gravity 9.80665 m/s², water 1000 kg/m³) in Pa.
+pub const MMAQ_PA: f64 = 9.80665;
+/// Standard atmosphere `101,325 Pa` = `10,332 mmAq`.
+pub const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
+/// Sutherland law constants for dry air (U.S. Standard Atmosphere 1976): μ0 (Pa·s) at T0 (K), S (K).
+pub const AIR_SUTHERLAND_MU0: f64 = 1.716e-5;
+pub const AIR_SUTHERLAND_T0: f64 = 273.15;
+pub const AIR_SUTHERLAND_S: f64 = 110.4;
+
+/// Duct cross-section shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DuctShape {
+    /// 원형 (내경 D).
+    Circle,
+    /// 사각 (가로 W × 세로 H).
+    Rect,
+}
+
+impl DuctShape {
+    /// JSON `shape` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            DuctShape::Circle => "circle",
+            DuctShape::Rect => "rect",
+        }
+    }
+    /// Parse a `shape` key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
+        Some(match k.as_str() {
+            "circle" | "round" | "circular" | "원" | "원형" | "원형관" => DuctShape::Circle,
+            "rect" | "rectangle" | "rectangular" | "사각" | "사각형" | "사각덕트" => DuctShape::Rect,
+            _ => return None,
+        })
+    }
+}
+
+/// Direction of the standard-state flow conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DuctFlowMode {
+    /// 표준 풍량 Nm³/min → 실제 풍량 Am³/min.
+    NormalToActual,
+    /// 실제 풍량 Am³/min → 표준 풍량 Nm³/min.
+    ActualToNormal,
+}
+
+impl DuctFlowMode {
+    /// JSON `flowMode` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            DuctFlowMode::NormalToActual => "n2a",
+            DuctFlowMode::ActualToNormal => "a2n",
+        }
+    }
+    /// Parse a `flowMode` key (Korean aliases accepted).
+    pub fn from_key(s: &str) -> Option<Self> {
+        let k = s.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
+        Some(match k.as_str() {
+            "n2a" | "n→a" | "n->a" | "normaltoactual" | "표준→실제" | "표준상태→실제" => DuctFlowMode::NormalToActual,
+            "a2n" | "a→n" | "a->n" | "actualtonormal" | "실제→표준" | "실제→표준상태" => DuctFlowMode::ActualToNormal,
+            _ => return None,
+        })
+    }
+}
+
+/// Reference state of the standard flow: normal (0 ℃, DIN 1343) or 20 ℃ standard air.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DuctRefState {
+    pub key: &'static str,
+    /// Korean label (UI).
+    pub label: &'static str,
+    /// Reference temperature T0 (K).
+    pub temp_k: f64,
+    /// Reference density ρ0 (kg/m³) at T0 and 101.325 kPa dry air.
+    pub rho: f64,
+}
+
+/// Reference states: `0 ℃·101.325 kPa (Nm³, 1.293 kg/m³)` is the default; 20 ℃ standard air is 1.204 kg/m³.
+pub const DUCT_REF_STATES: [DuctRefState; 2] = [
+    DuctRefState { key: "n", label: "0℃ · 101.325 kPa (Nm³ · 1.293 kg/m³)", temp_k: 273.15, rho: 1.293 },
+    DuctRefState { key: "s20", label: "20℃ · 101.325 kPa (상온 · 1.204 kg/m³)", temp_k: 293.15, rho: 1.204 },
+];
+
+/// Look up a reference state by key (`None` when unknown).
+pub fn duct_ref_state(key: &str) -> Option<&'static DuctRefState> {
+    let k = key.trim().to_ascii_lowercase().replace(' ', "");
+    DUCT_REF_STATES.iter().find(|r| r.key == k.as_str() || (k == "0c" && r.key == "n") || (k == "20c" && r.key == "s20"))
+}
+
+/// Dust class and its design (minimum conveying) velocity range in m/s.
+/// Source: ACGIH Industrial Ventilation 23rd ed. Table A.4.2.5 (quoted in NFPA 91 Table A.4.2.5),
+/// m/min converted to m/s (divide by 60). The wet/heavy upper bound 32 m/s follows Nordfab's
+/// practical range (25~32 m/s) because ACGIH leaves it open (`1373 and up`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DustClass {
+    pub key: &'static str,
+    /// Korean label (UI).
+    pub label: &'static str,
+    /// Lower end of the design velocity range (m/s).
+    pub v_min: f64,
+    /// Upper end of the design velocity range (m/s).
+    pub v_max: f64,
+}
+
+/// 분진 종류별 반송 유속 기준 (ACGIH Industrial Ventilation Table A.4.2.5).
+pub const DUCT_DUST_CLASSES: [DustClass; 7] = [
+    DustClass { key: "vapor", label: "증기·가스·연기", v_min: 305.0 / 60.0, v_max: 610.0 / 60.0 },
+    DustClass { key: "fume", label: "용접 흄", v_min: 610.0 / 60.0, v_max: 763.0 / 60.0 },
+    DustClass { key: "fine_light", label: "아주 가벼운 미세 분진 (솜먼지·목분)", v_min: 763.0 / 60.0, v_max: 915.0 / 60.0 },
+    DustClass { key: "dry_dust", label: "마른 분진·분말 (고무·가벼운 톱밥)", v_min: 915.0 / 60.0, v_max: 1220.0 / 60.0 },
+    DustClass { key: "general", label: "일반 공업 분진 (연삭·시멘트·석회석)", v_min: 1068.0 / 60.0, v_max: 1220.0 / 60.0 },
+    DustClass { key: "heavy", label: "무거운 분진 (금속 칩·모래·쇼트)", v_min: 1220.0 / 60.0, v_max: 1373.0 / 60.0 },
+    DustClass { key: "wet_heavy", label: "무겁고 젖은 분진 (젖은 톱밥·시멘트)", v_min: 1373.0 / 60.0, v_max: 32.0 },
+];
+
+/// Look up a dust class by key (`None` when unknown).
+pub fn duct_dust_class(key: &str) -> Option<&'static DustClass> {
+    let k = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    DUCT_DUST_CLASSES.iter().find(|d| d.key == k.as_str())
+}
+
+/// Duct wall roughness preset (absolute roughness ε in mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DuctRoughness {
+    pub key: &'static str,
+    /// Korean label (UI).
+    pub label: &'static str,
+    /// Absolute roughness ε (mm).
+    pub eps_mm: f64,
+}
+
+/// Roughness presets: galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015 mm
+/// (White, Fluid Mechanics Table 6.1; Crane TP-410 / TiSoft roughness table; hydraulics text table 5.1).
+pub const DUCT_ROUGHNESS: [DuctRoughness; 4] = [
+    DuctRoughness { key: "galvanized", label: "아연도금 강판 (스파이럴·GI)", eps_mm: 0.15 },
+    DuctRoughness { key: "steel", label: "일반 강판·용접 강관", eps_mm: 0.045 },
+    DuctRoughness { key: "stainless", label: "스테인리스 강판", eps_mm: 0.015 },
+    DuctRoughness { key: "pvc", label: "경질 PVC·플라스틱", eps_mm: 0.0015 },
+];
+
+/// Look up a roughness preset by key (`None` when unknown).
+pub fn duct_roughness(key: &str) -> Option<&'static DuctRoughness> {
+    let k = key.trim().to_ascii_lowercase().replace([' ', '-'], "_");
+    DUCT_ROUGHNESS.iter().find(|r| r.key == k.as_str())
+}
+
+/// Standard spiral duct nominal inside diameters (mm), Ø75~Ø1200 — domestic spiral duct shop
+/// sizes (제일스파이럴 카탈로그 2020; material KS D 3506 용융아연도금강판).
+pub const DUCT_NOMINAL_MM: [f64; 32] = [
+    75.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 375.0, 400.0, 425.0, 450.0, 475.0, 500.0, 550.0, 600.0, 650.0,
+    700.0, 750.0, 800.0, 850.0, 900.0, 950.0, 1000.0, 1050.0, 1100.0, 1150.0, 1200.0,
+];
+
+/// Dry-air dynamic viscosity μ (Pa·s) at `t_k` (K) by Sutherland's law.
+pub fn sutherland_air_mu(t_k: f64) -> f64 {
+    AIR_SUTHERLAND_MU0 * (t_k / AIR_SUTHERLAND_T0).powf(1.5) * (AIR_SUTHERLAND_T0 + AIR_SUTHERLAND_S) / (t_k + AIR_SUTHERLAND_S)
+}
+
+/// Huebscher equivalent diameter `D_e = 1.30·(W·H)^0.625/(W+H)^0.25` [mm] — the round duct with the
+/// same friction loss at the same airflow (Huebscher 1948; ASHRAE Handbook—Fundamentals, Duct
+/// Design Eq. 25: 300×500 mm → 420 mm).
+pub fn huebscher_equivalent_mm(w: f64, h: f64) -> f64 {
+    1.30 * (w * h).powf(0.625) / (w + h).powf(0.25)
+}
+
+/// Flow regime of the friction factor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowRegime {
+    /// Re < 2300 — `f = 64/Re`.
+    Laminar,
+    /// 2300 ≤ Re < 4000 — Swamee-Jain is applied as an estimate; the value is uncertain.
+    Transitional,
+    /// Re ≥ 4000 — Swamee-Jain (stated valid for 5×10³~10⁸, 10⁻⁶ ≤ ε/D ≤ 10⁻²).
+    Turbulent,
+}
+
+/// Darcy friction factor `f` and the flow regime from `Re` and relative roughness `ε/D_e`.
+/// Laminar `64/Re`; transitional and turbulent Swamee-Jain (1976)
+/// `f = 0.25/[log10(ε/(3.7·D) + 5.74/Re^0.9)]²`.
+pub fn darcy_friction_factor(re: f64, rel_roughness: f64) -> (f64, FlowRegime) {
+    if !(re > 0.0) || !rel_roughness.is_finite() || rel_roughness < 0.0 {
+        return (0.0, FlowRegime::Laminar);
+    }
+    if re < 2300.0 {
+        return (64.0 / re, FlowRegime::Laminar);
+    }
+    let inside = rel_roughness / 3.7 + 5.74 / re.powf(0.9);
+    let l = inside.log10();
+    let f = if l.abs() > 1e-12 { 0.25 / (l * l) } else { 0.0 };
+    let regime = if re < 4000.0 { FlowRegime::Transitional } else { FlowRegime::Turbulent };
+    (f, regime)
+}
+
+/// Best round nominal diameter whose velocity falls in `[v_min, v_max]` (closest to the middle of
+/// the range); when no nominal size fits, the one with the smallest violation.
+fn best_nominal_diameter(q_a_m3s: f64, v_min: f64, v_max: f64) -> Option<f64> {
+    let v_mid = 0.5 * (v_min + v_max);
+    let mut best_in: Option<(f64, f64)> = None;
+    let mut best_out: Option<(f64, f64)> = None;
+    for d in DUCT_NOMINAL_MM {
+        let d_m = d / 1000.0;
+        let area = PI * d_m * d_m / 4.0;
+        let v = q_a_m3s / area;
+        if v >= v_min && v <= v_max {
+            let score = (v - v_mid).abs();
+            if best_in.is_none_or(|(_, s)| score < s) {
+                best_in = Some((d, score));
+            }
+        } else {
+            let violation = if v < v_min { v_min - v } else { v - v_max };
+            if best_out.is_none_or(|(_, s)| violation < s) {
+                best_out = Some((d, violation));
+            }
+        }
+    }
+    best_in.or(best_out).map(|(d, _)| d)
+}
+
+/// Best rectangular height H (10 mm steps, W kept) whose velocity falls in `[v_min, v_max]`.
+fn best_rect_height(w_mm: f64, q_a_m3s: f64, v_min: f64, v_max: f64) -> Option<f64> {
+    if !(w_mm > 0.0) {
+        return None;
+    }
+    let v_mid = 0.5 * (v_min + v_max);
+    let mut best_in: Option<(f64, f64)> = None;
+    let mut best_out: Option<(f64, f64)> = None;
+    for step in 5..=500 {
+        let h = step as f64 * 10.0;
+        let area = w_mm * h / 1e6;
+        let v = q_a_m3s / area;
+        if v >= v_min && v <= v_max {
+            let score = (v - v_mid).abs();
+            if best_in.is_none_or(|(_, s)| score < s) {
+                best_in = Some((h, score));
+            }
+        } else {
+            let violation = if v < v_min { v_min - v } else { v - v_max };
+            if best_out.is_none_or(|(_, s)| violation < s) {
+                best_out = Some((h, violation));
+            }
+        }
+    }
+    best_in.or(best_out).map(|(h, _)| h)
+}
+
 /// Bearing rating row from `bearing_rating.tsv` (Cr, C0r in kN).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BearingRating {
@@ -527,7 +801,7 @@ pub fn bearing_rating(size: &str) -> Option<&'static BearingRating> {
 // Input / result
 // ---------------------------------------------------------------------------------------------
 
-/// Parsed calculator input (all seven tabs in one struct; unused fields hold defaults).
+/// Parsed calculator input (all eight tabs in one struct; unused fields hold default values).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalcInput {
     /// Active tab.
@@ -642,6 +916,38 @@ pub struct CalcInput {
     pub spring_tau_a: Option<f64>,
     /// Allowable bending stress σa override (MPa) of a torsion spring.
     pub spring_sigma_a: Option<f64>,
+    /// Duct cross-section (`circle` / `rect`).
+    pub duct_shape: DuctShape,
+    /// Flow conversion direction (`n2a` / `a2n`).
+    pub duct_flow_mode: DuctFlowMode,
+    /// Given flow rate Q (m³/min) — normal or actual as `duct_flow_mode` says.
+    pub duct_q: f64,
+    /// Gas temperature T (℃).
+    pub duct_temp_c: f64,
+    /// Gauge (static) pressure P_g (Pa).
+    pub duct_pg_pa: f64,
+    /// Reference atmospheric pressure P_0 (Pa, default 101325).
+    pub duct_p0_pa: f64,
+    /// Reference state key (`n` 0 ℃ / `s20` 20 ℃).
+    pub duct_ref: String,
+    /// Circular inside diameter D (mm).
+    pub duct_d: f64,
+    /// Rectangular width W (mm).
+    pub duct_w: f64,
+    /// Rectangular height H (mm).
+    pub duct_h: f64,
+    /// Dust class key (`DUCT_DUST_CLASSES`).
+    pub duct_dust: String,
+    /// Target velocity v_target (m/s) for the required diameter / height.
+    pub duct_v_target: f64,
+    /// Wall roughness ε (mm).
+    pub duct_epsilon_mm: f64,
+    /// Straight duct length L (m).
+    pub duct_length_m: f64,
+    /// Equivalent length of local fittings L_eq (m).
+    pub duct_le_eq_m: f64,
+    /// Sum of local loss coefficients Σζ.
+    pub duct_zeta: f64,
 }
 
 impl CalcInput {
@@ -704,6 +1010,22 @@ impl CalcInput {
             spring_sigma_b: None,
             spring_tau_a: None,
             spring_sigma_a: None,
+            duct_shape: DuctShape::Circle,
+            duct_flow_mode: DuctFlowMode::NormalToActual,
+            duct_q: 100.0,
+            duct_temp_c: 60.0,
+            duct_pg_pa: 0.0,
+            duct_p0_pa: STANDARD_ATMOSPHERE_PA,
+            duct_ref: "n".into(),
+            duct_d: 350.0,
+            duct_w: 400.0,
+            duct_h: 300.0,
+            duct_dust: "general".into(),
+            duct_v_target: 19.0,
+            duct_epsilon_mm: 0.15,
+            duct_length_m: 20.0,
+            duct_le_eq_m: 0.0,
+            duct_zeta: 0.0,
         };
         if tab == CalcTab::Gear {
             inp.torque_nm = None;
@@ -828,7 +1150,7 @@ pub fn parse_magnification(s: &str) -> Option<f64> {
 /// Parse `kscalc` JSON parameters into [`CalcInput`].
 pub fn parse_calc_params(p: &Value) -> Result<CalcInput, String> {
     let tab_s = sval(p, &["tab", "type", "calc"]).unwrap_or_else(|| "bolt".to_string());
-    let tab = CalcTab::from_key(&tab_s).ok_or_else(|| format!("알 수 없는 `tab` `{tab_s}`: bolt, shaft, key, bearing, gear, vbelt, spring"))?;
+    let tab = CalcTab::from_key(&tab_s).ok_or_else(|| format!("알 수 없는 `tab` `{tab_s}`: bolt, shaft, key, bearing, gear, vbelt, spring, duct"))?;
     let mut inp = CalcInput::defaults(tab);
     inp.tab = tab;
     match tab {
@@ -839,6 +1161,7 @@ pub fn parse_calc_params(p: &Value) -> Result<CalcInput, String> {
         CalcTab::Gear => parse_gear(p, &mut inp)?,
         CalcTab::Vbelt => parse_vbelt(p, &mut inp)?,
         CalcTab::Spring => parse_spring(p, &mut inp)?,
+        CalcTab::Duct => parse_duct(p, &mut inp)?,
     }
     Ok(inp)
 }
@@ -1040,6 +1363,74 @@ fn parse_spring(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
     Ok(())
 }
 
+fn parse_duct(p: &Value, inp: &mut CalcInput) -> Result<(), String> {
+    if let Some(s) = sval(p, &["shape"]) {
+        inp.duct_shape = DuctShape::from_key(&s).ok_or_else(|| format!("알 수 없는 덕트 단면 `{s}`: circle, rect"))?;
+    }
+    if let Some(s) = sval(p, &["flowMode", "direction", "basis"]) {
+        inp.duct_flow_mode = DuctFlowMode::from_key(&s).ok_or_else(|| format!("알 수 없는 `flowMode` `{s}`: n2a (Nm³→Am³), a2n (Am³→Nm³)"))?;
+    }
+    if let Some(v) = fval(p, &["Q", "q", "flow", "flowM3Min"])? {
+        inp.duct_q = v;
+    }
+    if let Some(v) = fval(p, &["T", "temp", "tempC", "temperature"])? {
+        inp.duct_temp_c = v;
+    }
+    let pg_unit = sval(p, &["pgUnit", "pressureUnit"]).unwrap_or_else(|| "mmAq".to_string()).to_ascii_lowercase();
+    if let Some(v) = fval(p, &["Pg", "pg", "gauge", "staticPressure"])? {
+        inp.duct_pg_pa = match pg_unit.as_str() {
+            "pa" => v,
+            "kpa" => v * 1000.0,
+            "mmaq" | "mmh2o" | "mm_aq" => v * MMAQ_PA,
+            other => return Err(format!("알 수 없는 압력 단위 `{other}`: mmAq, Pa, kPa")),
+        };
+    }
+    if let Some(v) = fval(p, &["P0", "p0", "atmospheric", "referencePressure"])? {
+        inp.duct_p0_pa = v;
+    }
+    if let Some(s) = sval(p, &["ref", "refState", "stdRef", "reference"]) {
+        let r = duct_ref_state(&s).ok_or_else(|| format!("알 수 없는 표준 기준 `{s}`: n (0℃ Nm³), s20 (20℃ 상온)"))?;
+        inp.duct_ref = r.key.to_string();
+    }
+    if let Some(v) = fval(p, &["D", "d", "diameter"])? {
+        inp.duct_d = v;
+    }
+    if let Some(v) = fval(p, &["W", "w", "width"])? {
+        inp.duct_w = v;
+    }
+    if let Some(v) = fval(p, &["H", "h", "height"])? {
+        inp.duct_h = v;
+    }
+    if let Some(s) = sval(p, &["dust", "dustClass"]) {
+        let d =
+            duct_dust_class(&s).ok_or_else(|| format!("알 수 없는 분진 종류 `{s}`: vapor, fume, fine_light, dry_dust, general, heavy, wet_heavy"))?;
+        inp.duct_dust = d.key.to_string();
+    }
+    if let Some(v) = fval(p, &["vTarget", "v_target", "targetVelocity"])? {
+        inp.duct_v_target = v;
+    }
+    if let Some(s) = sval(p, &["material", "roughnessPreset", "roughnessKey", "ductMaterial"]) {
+        if let Some(r) = duct_roughness(&s) {
+            inp.duct_epsilon_mm = r.eps_mm;
+        } else {
+            return Err(format!("알 수 없는 덕트 재질 `{s}`: galvanized, steel, stainless, pvc (또는 `epsilon` 직접 입력)"));
+        }
+    }
+    if let Some(v) = fval(p, &["epsilon", "roughness", "eps"])? {
+        inp.duct_epsilon_mm = v;
+    }
+    if let Some(v) = fval(p, &["L", "length", "lengthM"])? {
+        inp.duct_length_m = v;
+    }
+    if let Some(v) = fval(p, &["Leq", "lEq", "equivalentLength"])? {
+        inp.duct_le_eq_m = v;
+    }
+    if let Some(v) = fval(p, &["zeta", "sumZeta", "sigmaZeta", "localLoss"])? {
+        inp.duct_zeta = v;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // Formatting / check helpers
 // ---------------------------------------------------------------------------------------------
@@ -1087,6 +1478,7 @@ pub fn compute_calc(inp: &CalcInput) -> Result<CalcResult, String> {
         CalcTab::Gear => compute_gear(inp),
         CalcTab::Vbelt => compute_vbelt(inp),
         CalcTab::Spring => compute_spring(inp),
+        CalcTab::Duct => compute_duct(inp),
     }
 }
 
@@ -2526,6 +2918,282 @@ fn compute_spring_torsion(inp: &CalcInput, material: crate::cmd::spring::Materia
     ))
 }
 
+// ------------------------------- 8 · Duct · airflow ----------------------------------------------
+
+fn compute_duct(inp: &CalcInput) -> Result<CalcResult, String> {
+    // --- 입력 검증 ---
+    if not_positive(inp.duct_q) {
+        return Err("기준 풍량 Q는 0보다 커야 합니다".into());
+    }
+    if !inp.duct_temp_c.is_finite() || !(-50.0..=1000.0).contains(&inp.duct_temp_c) {
+        return Err(format!("가스 온도 T는 -50~1000 ℃여야 합니다 (입력: {})", num(inp.duct_temp_c, 1)));
+    }
+    if not_positive(inp.duct_p0_pa) {
+        return Err("기준 대기압 P0는 0보다 커야 합니다".into());
+    }
+    if !inp.duct_pg_pa.is_finite() {
+        return Err("게이지 압력 Pg가 유한한 숫자가 아닙니다".into());
+    }
+    let p_a = inp.duct_p0_pa + inp.duct_pg_pa;
+    if not_positive(p_a) {
+        return Err("절대 압력 P_a = P0 + Pg가 0 이하입니다 — 게이지 압력과 기준 대기압을 확인하세요".into());
+    }
+    let ref_state = duct_ref_state(&inp.duct_ref).ok_or_else(|| format!("알 수 없는 표준 기준 `{}`", inp.duct_ref))?;
+    let dust = duct_dust_class(&inp.duct_dust).ok_or_else(|| format!("알 수 없는 분진 종류 `{}`", inp.duct_dust))?;
+    if not_positive(inp.duct_v_target) {
+        return Err("목표 유속 v_target은 0보다 커야 합니다".into());
+    }
+    if !inp.duct_epsilon_mm.is_finite() || inp.duct_epsilon_mm < 0.0 {
+        return Err("거칠기 ε은 0 이상이어야 합니다".into());
+    }
+    if not_positive(inp.duct_length_m) {
+        return Err("직관 길이 L은 0보다 커야 합니다".into());
+    }
+    if !inp.duct_le_eq_m.is_finite() || inp.duct_le_eq_m < 0.0 {
+        return Err("등가 길이 Leq는 0 이상이어야 합니다".into());
+    }
+    if !inp.duct_zeta.is_finite() || inp.duct_zeta < 0.0 {
+        return Err("국부손실계수 Σζ는 0 이상이어야 합니다".into());
+    }
+    // --- 단면 기하 ---
+    let (area_mm2, width_mm, height_mm, d_h_mm, d_e_mm) = match inp.duct_shape {
+        DuctShape::Circle => {
+            if not_positive(inp.duct_d) {
+                return Err("원형 덕트 내경 D는 0보다 커야 합니다".into());
+            }
+            let a = PI * inp.duct_d * inp.duct_d / 4.0;
+            (a, inp.duct_d, inp.duct_d, inp.duct_d, inp.duct_d)
+        }
+        DuctShape::Rect => {
+            if not_positive(inp.duct_w) || not_positive(inp.duct_h) {
+                return Err("사각 덕트 가로 W와 세로 H는 0보다 커야 합니다".into());
+            }
+            let a = inp.duct_w * inp.duct_h;
+            let dh = 2.0 * inp.duct_w * inp.duct_h / (inp.duct_w + inp.duct_h);
+            let de = huebscher_equivalent_mm(inp.duct_w, inp.duct_h);
+            (a, inp.duct_w, inp.duct_h, dh, de)
+        }
+    };
+    let rel_rough = inp.duct_epsilon_mm / d_e_mm;
+    if rel_rough > 0.05 {
+        return Err(format!("상대 거칠기 ε/De = {rel_rough:.4} 가 0.05를 넘습니다 — Swamee-Jain 적용 범위를 벗어납니다"));
+    }
+    // --- 표준상태 보정 (이상기체 PV/T = 일정) ---
+    let t_a = inp.duct_temp_c + 273.15;
+    let t_ref = ref_state.temp_k;
+    let (q_n, q_a) = match inp.duct_flow_mode {
+        DuctFlowMode::NormalToActual => (inp.duct_q, inp.duct_q * (inp.duct_p0_pa / p_a) * (t_a / t_ref)),
+        DuctFlowMode::ActualToNormal => (inp.duct_q * (p_a / inp.duct_p0_pa) * (t_ref / t_a), inp.duct_q),
+    };
+    let rho = ref_state.rho * (p_a / inp.duct_p0_pa) * (t_ref / t_a);
+    let mu = sutherland_air_mu(t_a);
+    let nu = mu / rho;
+    // --- 유속·Reynolds·마찰계수 ---
+    let q_a_m3s = q_a / 60.0;
+    let area_m2 = area_mm2 / 1_000_000.0;
+    let v = q_a_m3s / area_m2;
+    let d_h_m = d_h_mm / 1000.0;
+    let d_e_m = d_e_mm / 1000.0;
+    let re = rho * v * d_h_m / mu;
+    let (f, regime) = darcy_friction_factor(re, rel_rough);
+    let p_d = 0.5 * rho * v * v;
+    let dp_straight = f * (inp.duct_length_m / d_e_m) * p_d;
+    let dp_eq = f * (inp.duct_le_eq_m / d_e_m) * p_d;
+    let dp_minor = inp.duct_zeta * p_d;
+    let dp_total = dp_straight + dp_eq + dp_minor;
+    let per_m = dp_straight / inp.duct_length_m;
+    // --- 덕트 크기 권장 ---
+    let d_req_mm = (4.0 * q_a_m3s / (PI * inp.duct_v_target)).sqrt() * 1000.0;
+    let (d_rec_mm, v_rec, h_rec_mm) = match inp.duct_shape {
+        DuctShape::Circle => {
+            let d_rec = best_nominal_diameter(q_a_m3s, dust.v_min, dust.v_max).unwrap_or(inp.duct_d);
+            let dm = d_rec / 1000.0;
+            (d_rec, q_a_m3s / (PI * dm * dm / 4.0), 0.0)
+        }
+        DuctShape::Rect => {
+            let h_rec = best_rect_height(inp.duct_w, q_a_m3s, dust.v_min, dust.v_max).unwrap_or(inp.duct_h);
+            (0.0, q_a_m3s / (inp.duct_w * h_rec / 1_000_000.0), h_rec)
+        }
+    };
+    // --- 판정 ---
+    let mut checks: Vec<KsCheck> = Vec::new();
+    let range_txt = format!("{}~{} m/s", num(dust.v_min, 1), num(dust.v_max, 1));
+    let (vel_verdict, vel_msg) = if v < dust.v_min {
+        (Verdict::Ng, format!("유속 {} m/s — 최소 {} m/s보다 느림 (저속: 분진 침강·막힘 위험, 적정 {range_txt})", num(v, 2), num(dust.v_min, 1)))
+    } else if v > dust.v_max {
+        (
+            Verdict::Warn,
+            format!("유속 {} m/s — 최대 {} m/s보다 빠름 (과속: 마모·소음·압력손실 증가, 적정 {range_txt})", num(v, 2), num(dust.v_max, 1)),
+        )
+    } else {
+        (Verdict::Ok, format!("유속 {} m/s — 적정 범위 {range_txt} 안 ({})", num(v, 2), dust.label))
+    };
+    checks.push(check("duct_velocity", "유속 판정", vel_verdict, vel_msg));
+    match inp.duct_shape {
+        DuctShape::Circle => {
+            let nominal = DUCT_NOMINAL_MM.iter().any(|n| (n - inp.duct_d).abs() < 0.5);
+            let nearest =
+                DUCT_NOMINAL_MM.iter().copied().min_by(|a, b| (a - inp.duct_d).abs().total_cmp(&(b - inp.duct_d).abs())).unwrap_or(inp.duct_d);
+            if nominal {
+                checks.push(check("duct_nominal", "표준 호칭경", Verdict::Ok, format!("Ø{} mm — 스파이럴 덕트 표준 호칭경", num(inp.duct_d, 0))));
+            } else {
+                checks.push(check(
+                    "duct_nominal",
+                    "표준 호칭경",
+                    Verdict::Warn,
+                    format!(
+                        "Ø{} mm는 표준 호칭경이 아닙니다 — 가까운 호칭 Ø{} mm (권장 Ø{} mm · 유속 {} m/s)",
+                        num(inp.duct_d, 0),
+                        num(nearest, 0),
+                        num(d_rec_mm, 0),
+                        num(v_rec, 2)
+                    ),
+                ));
+            }
+        }
+        DuctShape::Rect => {
+            let ratio = inp.duct_w.max(inp.duct_h) / inp.duct_w.min(inp.duct_h);
+            if ratio <= 8.0 {
+                checks.push(check(
+                    "duct_aspect",
+                    "단면 비율",
+                    Verdict::Ok,
+                    format!("W/H = {} — Huebscher 등가직경 적용 범위(8:1 이하)", num(ratio, 2)),
+                ));
+            } else {
+                checks.push(check(
+                    "duct_aspect",
+                    "단면 비율",
+                    Verdict::Warn,
+                    format!("W/H = {} — 8:1을 넘으면 모서리 마찰을 과소평가할 수 있습니다 (권장 H {} mm)", num(ratio, 2), num(h_rec_mm, 0)),
+                ));
+            }
+        }
+    }
+    let (regime_verdict, regime_msg) = match regime {
+        FlowRegime::Turbulent => (Verdict::Ok, format!("난류 (Re = {}) — Swamee-Jain 마찰계수", num(re, 0))),
+        FlowRegime::Transitional => (Verdict::Warn, format!("천이역 (Re = {}) — 마찰계수 추정값(불확실)", num(re, 0))),
+        FlowRegime::Laminar => (Verdict::Warn, format!("층류 (Re = {}) — f = 64/Re 적용, 덕트 반송으로는 너무 느림", num(re, 0))),
+    };
+    checks.push(check("duct_regime", "흐름 상태", regime_verdict, regime_msg));
+    // --- 표·값 ---
+    let shape_label = match inp.duct_shape {
+        DuctShape::Circle => format!("원형 Ø{} mm", num(inp.duct_d, 0)),
+        DuctShape::Rect => format!("사각 {}×{} mm", num(inp.duct_w, 0), num(inp.duct_h, 0)),
+    };
+    let title = format!("덕트·풍량 계산 — {shape_label}");
+    let subtitle = "이상기체 보정 · Darcy-Weisbach · Swamee-Jain · Huebscher 등가직경 · ACGIH 반송 유속".to_string();
+    let inputs = vec![
+        CalcRow::new("기준 풍량 Q", num(inp.duct_q, 1), if inp.duct_flow_mode == DuctFlowMode::NormalToActual { "Nm³/min" } else { "Am³/min" }),
+        CalcRow::new("변환 방향", if inp.duct_flow_mode == DuctFlowMode::NormalToActual { "Nm³→Am³" } else { "Am³→Nm³" }, ""),
+        CalcRow::new("가스 온도 T", num(inp.duct_temp_c, 1), "℃"),
+        CalcRow::new("게이지 압력 Pg", num(inp.duct_pg_pa, 1), "Pa"),
+        CalcRow::new("기준 대기압 P0", num(inp.duct_p0_pa, 0), "Pa"),
+        CalcRow::new("표준 기준", format!("{} ℃ · ρ0 {}", num(ref_state.temp_k - 273.15, 0), num(ref_state.rho, 3)), "kg/m³"),
+        CalcRow::new("단면", shape_label.clone(), ""),
+        CalcRow::new("분진 종류", format!("{} ({}~{})", dust.label, num(dust.v_min, 1), num(dust.v_max, 1)), "m/s"),
+        CalcRow::new("목표 유속 v_target", num(inp.duct_v_target, 1), "m/s"),
+        CalcRow::new("거칠기 ε", num(inp.duct_epsilon_mm, 3), "mm"),
+        CalcRow::new("직관 길이 L", num(inp.duct_length_m, 1), "m"),
+        CalcRow::new("등가 길이 Leq", num(inp.duct_le_eq_m, 1), "m"),
+        CalcRow::new("국부손실 Σζ", num(inp.duct_zeta, 2), ""),
+    ];
+    let mut results = vec![
+        CalcRow::new("표준 풍량 Q_n", num(q_n, 1), "Nm³/min"),
+        CalcRow::new("실제 풍량 Q_a", num(q_a, 1), "Am³/min"),
+        CalcRow::new("실제 풍량 Q_a", num(q_a_m3s, 3), "m³/s"),
+        CalcRow::new("절대 압력 P_a", num(p_a / 1000.0, 2), "kPa"),
+        CalcRow::new("실제 가스 밀도 ρ", num(rho, 3), "kg/m³"),
+        CalcRow::new("공기 점도 μ", num(mu * 1e5, 3), "×10⁻⁵ Pa·s"),
+        CalcRow::new("동점도 ν", num(nu * 1e6, 3), "×10⁻⁶ m²/s"),
+        CalcRow::new("단면적 A", num(area_m2, 4), "m²"),
+    ];
+    match inp.duct_shape {
+        DuctShape::Circle => {
+            results.push(CalcRow::new("내경 D", num(inp.duct_d, 0), "mm"));
+        }
+        DuctShape::Rect => {
+            results.push(CalcRow::new("사각 W×H", format!("{} × {}", num(inp.duct_w, 0), num(inp.duct_h, 0)), "mm"));
+            results.push(CalcRow::new("수력직경 D_h = 2WH/(W+H)", num(d_h_mm, 1), "mm"));
+            results.push(CalcRow::new("등가직경 D_e (Huebscher)", num(d_e_mm, 1), "mm"));
+        }
+    }
+    results.extend([
+        CalcRow::new("평균 유속 v", num(v, 2), "m/s"),
+        CalcRow::new("Reynolds 수 Re", num(re, 0), ""),
+        CalcRow::new("마찰계수 f", num(f, 4), ""),
+        CalcRow::new("동압 P_d", num(p_d, 1), "Pa"),
+        CalcRow::new("동압 P_d", num(p_d / MMAQ_PA, 2), "mmAq"),
+        CalcRow::new("직관 마찰손실 ΔP_f", num(dp_straight, 1), "Pa"),
+        CalcRow::new("직관 마찰손실 ΔP_f", num(dp_straight / MMAQ_PA, 2), "mmAq"),
+        CalcRow::new("국부손실 ΔP_l", num(dp_minor, 1), "Pa"),
+        CalcRow::new("국부손실 ΔP_l", num(dp_minor / MMAQ_PA, 2), "mmAq"),
+        CalcRow::new("등가길이 손실 ΔP_e", num(dp_eq, 1), "Pa"),
+        CalcRow::new("전체 압력손실 ΔP_total", num(dp_total, 1), "Pa"),
+        CalcRow::new("전체 압력손실 ΔP_total", num(dp_total / MMAQ_PA, 2), "mmAq"),
+        CalcRow::new("1 m당 압력손실", num(per_m, 2), "Pa/m"),
+        CalcRow::new("1 m당 압력손실", num(per_m / MMAQ_PA, 3), "mmAq/m"),
+    ]);
+    match inp.duct_shape {
+        DuctShape::Circle => {
+            results.push(CalcRow::new("권장 내경 D_req (v_target 기준)", num(d_req_mm, 0), "mm"));
+            results.push(CalcRow::new("권장 호칭경 (적정 유속)", num(d_rec_mm, 0), "mm"));
+            results.push(CalcRow::new("권장 호칭경의 유속", num(v_rec, 2), "m/s"));
+        }
+        DuctShape::Rect => {
+            results.push(CalcRow::new("권장 등가직경 D_req (v_target 기준)", num(d_req_mm, 0), "mm"));
+            results.push(CalcRow::new("권장 세로 H (가로 W 유지)", num(h_rec_mm, 0), "mm"));
+            results.push(CalcRow::new("권장 단면의 유속", num(v_rec, 2), "m/s"));
+        }
+    }
+    let verdict_word = vel_verdict.label();
+    let summary = format!(
+        "유속 {} m/s ({}) · 전체 압력손실 {} mmAq ({} Pa) · Q_a = {} Am³/min",
+        num(v, 2),
+        verdict_word,
+        num(dp_total / MMAQ_PA, 2),
+        num(dp_total, 1),
+        num(q_a, 1)
+    );
+    let mut values = Map::new();
+    values.insert("shape".into(), json!(inp.duct_shape.key()));
+    values.insert("flowMode".into(), json!(inp.duct_flow_mode.key()));
+    values.insert("qN".into(), json!(q_n));
+    values.insert("qA".into(), json!(q_a));
+    values.insert("qAM3s".into(), json!(q_a_m3s));
+    values.insert("pAbsPa".into(), json!(p_a));
+    values.insert("rho".into(), json!(rho));
+    values.insert("muPas".into(), json!(mu));
+    values.insert("nuM2s".into(), json!(nu));
+    values.insert("areaM2".into(), json!(area_m2));
+    values.insert("widthMm".into(), json!(width_mm));
+    values.insert("heightMm".into(), json!(height_mm));
+    values.insert("dHydraulicMm".into(), json!(d_h_mm));
+    values.insert("dEquivalentMm".into(), json!(d_e_mm));
+    values.insert("velocity".into(), json!(v));
+    values.insert("reynolds".into(), json!(re));
+    values.insert("frictionFactor".into(), json!(f));
+    values.insert("dynamicPressurePa".into(), json!(p_d));
+    values.insert("dynamicPressureMmAq".into(), json!(p_d / MMAQ_PA));
+    values.insert("frictionLossPa".into(), json!(dp_straight));
+    values.insert("frictionLossMmAq".into(), json!(dp_straight / MMAQ_PA));
+    values.insert("minorLossPa".into(), json!(dp_minor));
+    values.insert("minorLossMmAq".into(), json!(dp_minor / MMAQ_PA));
+    values.insert("equivalentLengthLossPa".into(), json!(dp_eq));
+    values.insert("totalLossPa".into(), json!(dp_total));
+    values.insert("totalLossMmAq".into(), json!(dp_total / MMAQ_PA));
+    values.insert("lossPerMeterPa".into(), json!(per_m));
+    values.insert("lossPerMeterMmAq".into(), json!(per_m / MMAQ_PA));
+    values.insert("vMin".into(), json!(dust.v_min));
+    values.insert("vMax".into(), json!(dust.v_max));
+    values.insert("vTarget".into(), json!(inp.duct_v_target));
+    values.insert("dReqMm".into(), json!(d_req_mm));
+    values.insert("dRecMm".into(), json!(d_rec_mm));
+    values.insert("hRecMm".into(), json!(h_rec_mm));
+    values.insert("vRec".into(), json!(v_rec));
+    Ok(finish_result(CalcTab::Duct, ResultDraft { title, subtitle, inputs, results, checks, summary, values }))
+}
+
 // ---------------------------------------------------------------------------------------------
 // JSON / summary table
 // ---------------------------------------------------------------------------------------------
@@ -2779,6 +3447,7 @@ fn apply_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
         CalcTab::Gear => apply_gear_change(inp, key, value),
         CalcTab::Vbelt => apply_vbelt_change(inp, key, value),
         CalcTab::Spring => apply_spring_change(inp, key, value),
+        CalcTab::Duct => apply_duct_change(inp, key, value),
     }
 }
 
@@ -3027,6 +3696,110 @@ fn apply_spring_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
     }
 }
 
+/// Duct: `D`, `W`, `H`, `vTarget`, `Q`, `T`, `L`, `zeta`, `epsilon`, `dust`, `material` (roughness), `shape`, `flowMode`.
+fn apply_duct_change(inp: &mut CalcInput, key: &str, value: &Value) -> bool {
+    match key {
+        "D" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_d = v;
+                true
+            }
+            None => false,
+        },
+        "W" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_w = v;
+                true
+            }
+            None => false,
+        },
+        "H" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_h = v;
+                true
+            }
+            None => false,
+        },
+        "vTarget" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_v_target = v;
+                true
+            }
+            None => false,
+        },
+        "Q" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_q = v;
+                true
+            }
+            None => false,
+        },
+        "L" => match positive_value(value) {
+            Some(v) => {
+                inp.duct_length_m = v;
+                true
+            }
+            None => false,
+        },
+        "zeta" => match value.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+            Some(v) => {
+                inp.duct_zeta = v;
+                true
+            }
+            None => false,
+        },
+        "epsilon" => match value.as_f64().filter(|v| v.is_finite() && *v >= 0.0) {
+            Some(v) => {
+                inp.duct_epsilon_mm = v;
+                true
+            }
+            None => false,
+        },
+        "T" => match value.as_f64().filter(|v| v.is_finite()) {
+            Some(v) => {
+                inp.duct_temp_c = v;
+                true
+            }
+            None => false,
+        },
+        "shape" => match text_value(value) {
+            Some(v) => match DuctShape::from_key(v) {
+                Some(s) => {
+                    inp.duct_shape = s;
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        },
+        "flowMode" => match text_value(value) {
+            Some(v) => match DuctFlowMode::from_key(v) {
+                Some(m) => {
+                    inp.duct_flow_mode = m;
+                    true
+                }
+                None => false,
+            },
+            None => false,
+        },
+        "dust" | "dustClass" => match text_value(value).and_then(duct_dust_class) {
+            Some(d) => {
+                inp.duct_dust = d.key.to_string();
+                true
+            }
+            None => false,
+        },
+        "material" | "roughness" => match text_value(value).and_then(duct_roughness) {
+            Some(r) => {
+                inp.duct_epsilon_mm = r.eps_mm;
+                true
+            }
+            None => false,
+        },
+        _ => false,
+    }
+}
+
 /// Recompute `inp` with `changes` applied. The recommendation is kept only when the recomputed
 /// verdict is really `Verdict::Ok`, and `detail` describes the passing numbers.
 fn verified(inp: &CalcInput, title: String, changes: &[(&str, Value)], detail: fn(&CalcResult) -> String) -> Option<CalcRecommendation> {
@@ -3069,6 +3842,7 @@ pub fn recommend_calc(inp: &CalcInput) -> Vec<CalcRecommendation> {
         CalcTab::Gear => recommend_gear(inp),
         CalcTab::Vbelt => recommend_vbelt(inp),
         CalcTab::Spring => recommend_spring(inp),
+        CalcTab::Duct => recommend_duct(inp),
     };
     out.truncate(2);
     out
@@ -3538,6 +4312,58 @@ fn recommend_spring(inp: &CalcInput) -> Vec<CalcRecommendation> {
                 break;
             }
             d_next = next_wire(d_next);
+        }
+    }
+    out
+}
+
+fn duct_detail(r: &CalcResult) -> String {
+    let v = value_of(r, "velocity").unwrap_or(f64::NAN);
+    let vmin = value_of(r, "vMin").unwrap_or(f64::NAN);
+    let vmax = value_of(r, "vMax").unwrap_or(f64::NAN);
+    let dp = value_of(r, "totalLossMmAq").unwrap_or(f64::NAN);
+    format!("유속 {} m/s (적정 {}~{} m/s) · 전체 압력손실 {} mmAq", num(v, 2), num(vmin, 1), num(vmax, 1), num(dp, 2))
+}
+
+/// Duct: when the velocity is below the dust class minimum (NG) recommend the nearest standard
+/// diameter (or 10 mm-step height, W kept) whose recomputed result is really OK.
+fn recommend_duct(inp: &CalcInput) -> Vec<CalcRecommendation> {
+    let mut out = Vec::new();
+    let Some(dust) = duct_dust_class(&inp.duct_dust) else { return out };
+    let Ok(res) = compute_duct(inp) else { return out };
+    let q_a_m3s = value_of(&res, "qAM3s").unwrap_or(0.0);
+    let v_now = value_of(&res, "velocity").unwrap_or(0.0);
+    if !(q_a_m3s > 0.0) {
+        return out;
+    }
+    match inp.duct_shape {
+        DuctShape::Circle => {
+            let Some(d) = best_nominal_diameter(q_a_m3s, dust.v_min, dust.v_max) else { return out };
+            if (d - inp.duct_d).abs() < 1e-6 {
+                return out;
+            }
+            let title = if v_now < dust.v_min {
+                format!("내경 Ø{} mm로 줄이기", num(d, 0))
+            } else {
+                format!("내경 Ø{} mm로 키우기", num(d, 0))
+            };
+            if let Some(rec) = verified(inp, title, &[("D", json!(d))], duct_detail) {
+                out.push(rec);
+            }
+        }
+        DuctShape::Rect => {
+            let Some(h) = best_rect_height(inp.duct_w, q_a_m3s, dust.v_min, dust.v_max) else { return out };
+            if (h - inp.duct_h).abs() < 1e-6 {
+                return out;
+            }
+            let title = if v_now < dust.v_min {
+                format!("세로 H = {} mm로 줄이기 (가로 W {} mm 유지)", num(h, 0), num(inp.duct_w, 0))
+            } else {
+                format!("세로 H = {} mm로 키우기 (가로 W {} mm 유지)", num(h, 0), num(inp.duct_w, 0))
+            };
+            if let Some(rec) = verified(inp, title, &[("H", json!(h))], duct_detail) {
+                out.push(rec);
+            }
         }
     }
     out
@@ -4181,8 +5007,9 @@ mod tests {
 
     #[test]
     fn spring_tab_is_in_the_calculator_and_builds_a_summary_table() {
-        assert_eq!(CalcTab::ALL.len(), 7);
+        assert_eq!(CalcTab::ALL.len(), 8);
         assert_eq!(CalcTab::ALL[6], CalcTab::Spring);
+        assert_eq!(CalcTab::ALL[7], CalcTab::Duct);
         assert_eq!(CalcTab::from_key("spring"), Some(CalcTab::Spring));
         assert_eq!(CalcTab::from_key("스프링"), Some(CalcTab::Spring));
         for kind in SpringKind::ALL {
@@ -4241,6 +5068,8 @@ mod tests {
                 json!({ "tab": "spring", "kind": "tension", "material": "swp_b", "d": 2.0, "D": 20.0, "Na": 10, "Fi": 10, "delta": 60 }),
             ),
             ("spring-torsion", json!({ "tab": "spring", "kind": "torsion", "material": "swp_b", "d": 2.0, "D": 20.0, "Na": 10, "theta": 180 })),
+            ("duct-circle", json!({ "tab": "duct", "shape": "circle", "D": 500, "Q": 100, "T": 60, "dust": "general" })),
+            ("duct-rect", json!({ "tab": "duct", "shape": "rect", "W": 500, "H": 300, "Q": 100, "T": 60, "dust": "general" })),
         ]
     }
 
@@ -4324,5 +5153,200 @@ mod tests {
         for rec in &recs {
             assert_eq!(rec.result.as_ref().unwrap().verdict, Verdict::Ok);
         }
+    }
+
+    // ------------------------------- Duct · airflow (v5.23) -------------------------------
+
+    #[test]
+    fn duct_circle_hand_calculation() {
+        // Q_n = 100 Nm³/min (0 ℃, 101.325 kPa, ρ0 1.293), T = 60 ℃, Pg = 0, D = 350 mm, L = 20 m, galvanized ε = 0.15 mm.
+        let inp = parse_calc_params(&json!({
+            "tab": "duct", "shape": "circle", "flowMode": "n2a", "Q": 100, "T": 60, "Pg": 0, "ref": "n",
+            "D": 350, "dust": "heavy", "vTarget": 19, "material": "galvanized", "L": 20
+        }))
+        .unwrap();
+        let r = compute_calc(&inp).unwrap();
+        // 이상기체 보정: Q_a = Q_n·(T_a/T_ref) = 100·333.15/273.15 = 121.966 Am³/min = 2.03277 m³/s.
+        let ta = 333.15;
+        let qa = 100.0 * ta / 273.15;
+        close(r.values["qN"].as_f64().unwrap(), 100.0, 1e-9);
+        close(r.values["qA"].as_f64().unwrap(), qa, 1e-6);
+        close(r.values["qA"].as_f64().unwrap(), 121.966, 0.001);
+        let qa_s = qa / 60.0;
+        let area = PI * 0.35 * 0.35 / 4.0;
+        let v = qa_s / area;
+        close(r.values["areaM2"].as_f64().unwrap(), area, 1e-9);
+        close(r.values["velocity"].as_f64().unwrap(), v, 1e-9);
+        close(v, 21.128, 0.001);
+        // 실제 밀도 ρ = ρ0·(T_ref/T_a) = 1.293·273.15/333.15 = 1.06013 kg/m³.
+        let rho = 1.293 * 273.15 / ta;
+        close(r.values["rho"].as_f64().unwrap(), rho, 1e-9);
+        close(rho, 1.0601, 0.0001);
+        // Sutherland 점도: μ = 1.716e-5·(333.15/273.15)^1.5·(383.55/443.55) = 1.9987e-5 Pa·s.
+        let mu = 1.716e-5 * (ta / 273.15).powf(1.5) * (273.15 + 110.4) / (ta + 110.4);
+        close(r.values["muPas"].as_f64().unwrap(), mu, 1e-12);
+        close(mu * 1e5, 1.9987, 0.0005);
+        // Re = ρ·v·D/μ = 392,225; Swamee-Jain f = 0.017567 (Colebrook-White 0.017456, 0.64 % 차이).
+        let re = rho * v * 0.35 / mu;
+        close(r.values["reynolds"].as_f64().unwrap(), re, 1e-6);
+        close(re, 392_225.0, 2.0);
+        let rel = 0.15 / 350.0;
+        let f = 0.25 / (rel / 3.7 + 5.74 / re.powf(0.9)).log10().powi(2);
+        close(r.values["frictionFactor"].as_f64().unwrap(), f, 1e-12);
+        close(f, 0.017567, 0.000002);
+        // 동압 P_d = 0.5·ρ·v² = 236.62 Pa = 24.129 mmAq.
+        let pd = 0.5 * rho * v * v;
+        close(r.values["dynamicPressurePa"].as_f64().unwrap(), pd, 1e-6);
+        close(pd, 236.62, 0.02);
+        close(r.values["dynamicPressureMmAq"].as_f64().unwrap(), pd / 9.80665, 1e-9);
+        // ΔP = f·(L/D)·P_d = 237.53 Pa = 24.221 mmAq, 11.876 Pa/m.
+        let dp = f * (20.0 / 0.35) * pd;
+        close(r.values["frictionLossPa"].as_f64().unwrap(), dp, 1e-6);
+        close(dp, 237.53, 0.02);
+        close(r.values["frictionLossMmAq"].as_f64().unwrap(), dp / 9.80665, 1e-9);
+        close(dp / 9.80665, 24.221, 0.002);
+        close(r.values["lossPerMeterPa"].as_f64().unwrap(), dp / 20.0, 1e-9);
+        close(r.values["lossPerMeterMmAq"].as_f64().unwrap(), dp / 20.0 / 9.80665, 1e-9);
+        // Heavy dust 20.3~22.9 m/s: 21.13 m/s is inside -> OK; D 350 is a nominal size.
+        assert_eq!(r.verdict, Verdict::Ok, "{}", r.summary);
+        assert!(r.checks.iter().any(|c| c.id == "duct_velocity" && c.verdict == Verdict::Ok));
+        assert!(r.checks.iter().any(|c| c.id == "duct_nominal" && c.verdict == Verdict::Ok));
+        close(r.values["dReqMm"].as_f64().unwrap(), (4.0 * qa_s / (PI * 19.0)).sqrt() * 1000.0, 1e-9);
+        close(r.values["dReqMm"].as_f64().unwrap(), 369.08, 0.02);
+        // The summary table builds with verdict, units and both shape labels.
+        let d = calc_table_drawing(&r, 3.0).unwrap();
+        assert!(d.check_finite().is_ok());
+        assert!(d.labels.iter().any(|t| t.text.contains("Ø350")));
+    }
+
+    #[test]
+    fn duct_rect_huebscher_equivalent_diameter_hand_calculation() {
+        // Huebscher: De = 1.30·(W·H)^0.625/(W+H)^0.25; 300×500 → 420 mm (ASHRAE table).
+        close(huebscher_equivalent_mm(300.0, 500.0), 419.98, 0.05);
+        close(huebscher_equivalent_mm(500.0, 300.0), 419.98, 0.05);
+        let inp = parse_calc_params(&json!({
+            "tab": "duct", "shape": "rect", "W": 500, "H": 300, "Q": 100, "T": 60, "dust": "general", "material": "galvanized", "L": 20
+        }))
+        .unwrap();
+        let r = compute_calc(&inp).unwrap();
+        let qa_s = (100.0 * 333.15 / 273.15) / 60.0;
+        // A = W·H = 0.15 m², v = 2.03277/0.15 = 13.552 m/s (일반 공업 분진 17.8~20.3 보다 느림 → NG).
+        close(r.values["areaM2"].as_f64().unwrap(), 0.15, 1e-12);
+        close(r.values["velocity"].as_f64().unwrap(), qa_s / 0.15, 1e-9);
+        close(r.values["velocity"].as_f64().unwrap(), 13.5518, 0.0002);
+        // 수력직경 Dh = 2·500·300/(800) = 375 mm; 등가직경 De = 419.98 mm.
+        close(r.values["dHydraulicMm"].as_f64().unwrap(), 375.0, 1e-9);
+        close(r.values["dEquivalentMm"].as_f64().unwrap(), 419.98, 0.05);
+        // Re = ρ·v·Dh/μ — Dh = 0.375 m.
+        let rho = 1.293 * 273.15 / 333.15;
+        let mu = sutherland_air_mu(333.15);
+        let re = rho * (qa_s / 0.15) * 0.375 / mu;
+        close(r.values["reynolds"].as_f64().unwrap(), re, 1e-6);
+        // 마찰손실은 등가직경 De 로: ΔP = f·(L/De)·P_d.
+        let pd = 0.5 * rho * (qa_s / 0.15).powi(2);
+        let rel = 0.15 / 419.98;
+        let f = 0.25 / (rel / 3.7 + 5.74 / re.powf(0.9)).log10().powi(2);
+        close(r.values["frictionFactor"].as_f64().unwrap(), f, 1e-6);
+        close(r.values["frictionLossPa"].as_f64().unwrap(), f * (20.0 / 0.41998) * pd, 0.05);
+        assert_eq!(r.verdict, Verdict::Ng);
+        assert!(r.checks.iter().any(|c| c.id == "duct_aspect" && c.verdict == Verdict::Ok));
+        // NG 추천: W 500 유지, H 를 10 mm 단위로 바꿔 적정 유속으로 (H = 210 → 19.36 m/s).
+        let recs = recommend_calc(&inp);
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert_eq!(recs[0].changes, vec![("H".to_string(), json!(210.0))]);
+        let fixed = recs[0].result.as_ref().unwrap();
+        assert_eq!(fixed.verdict, Verdict::Ok);
+        close(fixed.values["velocity"].as_f64().unwrap(), 19.36, 0.01);
+    }
+
+    #[test]
+    fn duct_velocity_verdicts_nominal_check_and_recommendation() {
+        // Default circle case (D 350, 100 Nm³/min, 60 ℃): 21.13 m/s is faster than the general dust
+        // range 17.8~20.3 → Warn (과속), not NG, so no recommendation card; D 375 is recommended.
+        let over = parse_calc_params(&json!({ "tab": "duct", "D": 350, "Q": 100, "T": 60, "dust": "general" })).unwrap();
+        let r = compute_calc(&over).unwrap();
+        assert_eq!(r.verdict, Verdict::Warn);
+        close(r.values["dRecMm"].as_f64().unwrap(), 375.0, 1e-9);
+        close(r.values["vRec"].as_f64().unwrap(), 18.405, 0.002);
+        assert!(recommend_calc(&over).is_empty(), "Warn has no recommendation card");
+        // Low speed: D 500 → 10.35 m/s < 17.8 → NG; the recommendation lowers D to Ø375 and passes.
+        let low = parse_calc_params(&json!({ "tab": "duct", "D": 500, "Q": 100, "T": 60, "dust": "general" })).unwrap();
+        let rl = compute_calc(&low).unwrap();
+        assert_eq!(rl.verdict, Verdict::Ng);
+        let recs = recommend_calc(&low);
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].changes, vec![("D".to_string(), json!(375.0))]);
+        assert_eq!(recs[0].result.as_ref().unwrap().verdict, Verdict::Ok);
+        // Non-nominal D 360 (v = 19.98 m/s, in range) → Warn only because 360 is not a nominal size.
+        let odd = parse_calc_params(&json!({ "tab": "duct", "D": 360, "Q": 100, "T": 60, "dust": "general" })).unwrap();
+        let ro = compute_calc(&odd).unwrap();
+        assert_eq!(ro.verdict, Verdict::Warn);
+        assert!(ro.checks.iter().any(|c| c.id == "duct_nominal" && c.verdict == Verdict::Warn && c.message.contains("Ø350")));
+        // Actual → normal and pressure: Q_a 100 Am³/min at 60 ℃ → Q_n = 100·273.15/333.15 = 81.99 Nm³/min.
+        let a2n = parse_calc_params(&json!({ "tab": "duct", "flowMode": "a2n", "Q": 100, "T": 60, "D": 350, "dust": "heavy" })).unwrap();
+        let ra = compute_calc(&a2n).unwrap();
+        close(ra.values["qN"].as_f64().unwrap(), 100.0 * 273.15 / 333.15, 1e-9);
+        close(ra.values["qA"].as_f64().unwrap(), 100.0, 1e-9);
+        // Gauge pressure 100 mmAq = 980.665 Pa: Q_a = 100·(101325/102305.665)·(333.15/273.15) = 120.797.
+        let pg = parse_calc_params(&json!({ "tab": "duct", "Q": 100, "T": 60, "Pg": 100, "pgUnit": "mmAq", "D": 350, "dust": "heavy" })).unwrap();
+        let rg = compute_calc(&pg).unwrap();
+        close(rg.values["pAbsPa"].as_f64().unwrap(), 102_305.665, 1e-6);
+        close(rg.values["qA"].as_f64().unwrap(), 120.797, 0.001);
+        close(rg.values["rho"].as_f64().unwrap(), 1.0704, 0.0002);
+        // Pa unit and 20 ℃ reference state: Q_a = 100·333.15/293.15 = 113.645, ρ = 1.204·293.15/333.15 = 1.05944.
+        let s20 = parse_calc_params(&json!({ "tab": "duct", "Q": 100, "T": 60, "Pg": 0, "pgUnit": "Pa", "ref": "s20", "D": 350, "dust": "heavy" }))
+            .unwrap();
+        let rs = compute_calc(&s20).unwrap();
+        close(rs.values["qA"].as_f64().unwrap(), 113.645, 0.001);
+        close(rs.values["rho"].as_f64().unwrap(), 1.05944, 0.0001);
+        // Kit losses: Σζ 2.0 and L_eq 5 m → ΔP_minor = 2·P_d, ΔP_eq = f·(5/D)·P_d.
+        let loc = parse_calc_params(&json!({ "tab": "duct", "D": 350, "Q": 100, "T": 60, "dust": "heavy", "zeta": 2.0, "Leq": 5, "L": 20 })).unwrap();
+        let rloc = compute_calc(&loc).unwrap();
+        let pd = rloc.values["dynamicPressurePa"].as_f64().unwrap();
+        let f = rloc.values["frictionFactor"].as_f64().unwrap();
+        close(rloc.values["minorLossPa"].as_f64().unwrap(), 2.0 * pd, 1e-6);
+        close(rloc.values["equivalentLengthLossPa"].as_f64().unwrap(), f * (5.0 / 0.35) * pd, 1e-6);
+        close(rloc.values["totalLossPa"].as_f64().unwrap(), rloc.values["frictionLossPa"].as_f64().unwrap() + f * (5.0 / 0.35) * pd + 2.0 * pd, 1e-6);
+    }
+
+    #[test]
+    fn duct_invalid_inputs_are_refused() {
+        let bad = |p: Value| {
+            let inp = parse_calc_params(&p).unwrap();
+            compute_calc(&inp).is_err()
+        };
+        assert!(bad(json!({ "tab": "duct", "Q": 0 })), "Q = 0");
+        assert!(bad(json!({ "tab": "duct", "Q": -5 })), "Q < 0");
+        assert!(bad(json!({ "tab": "duct", "T": -80 })), "T below -50 ℃");
+        assert!(bad(json!({ "tab": "duct", "D": 0 })), "D = 0");
+        assert!(bad(json!({ "tab": "duct", "shape": "rect", "W": 0 })), "W = 0");
+        assert!(bad(json!({ "tab": "duct", "shape": "rect", "H": -10 })), "H < 0");
+        assert!(bad(json!({ "tab": "duct", "L": 0 })), "L = 0");
+        assert!(bad(json!({ "tab": "duct", "zeta": -1 })), "negative zeta");
+        assert!(bad(json!({ "tab": "duct", "Leq": -1 })), "negative Leq");
+        assert!(bad(json!({ "tab": "duct", "vTarget": 0 })), "zero v_target");
+        assert!(bad(json!({ "tab": "duct", "Pg": -200000 })), "absolute pressure <= 0");
+        assert!(bad(json!({ "tab": "duct", "epsilon": 50.0, "D": 100 })), "ε/D > 0.05");
+        assert!(parse_calc_params(&json!({ "tab": "duct", "dust": "nope" })).is_err(), "unknown dust");
+        assert!(parse_calc_params(&json!({ "tab": "duct", "material": "nope" })).is_err(), "unknown material");
+        assert!(parse_calc_params(&json!({ "tab": "duct", "shape": "triangle" })).is_err(), "unknown shape");
+        assert!(parse_calc_params(&json!({ "tab": "duct", "flowMode": "sideways" })).is_err(), "unknown flowMode");
+        assert!(parse_calc_params(&json!({ "tab": "duct", "ref": "nope" })).is_err(), "unknown ref");
+        // Tiny flow in a huge duct is laminar: Warn (f = 64/Re), never a division by zero.
+        let lam = parse_calc_params(&json!({ "tab": "duct", "Q": 0.0001, "T": 20, "D": 1200, "dust": "vapor" })).unwrap();
+        let r = compute_calc(&lam).unwrap();
+        let re = r.values["reynolds"].as_f64().unwrap();
+        assert!(re < 2300.0, "Re = {re}");
+        close(r.values["frictionFactor"].as_f64().unwrap(), 64.0 / re, 1e-9);
+        assert!(r.verdict == Verdict::Ng || r.verdict == Verdict::Warn);
+        // Dust class lookup and nominal list sanity.
+        assert_eq!(duct_dust_class("general").map(|d| d.key), Some("general"));
+        close(duct_dust_class("general").unwrap().v_min, 17.8, 1e-9);
+        close(duct_dust_class("general").unwrap().v_max, 20.3333, 0.001);
+        assert_eq!(DUCT_NOMINAL_MM.len(), 32);
+        assert!(DUCT_NOMINAL_MM.contains(&350.0) && DUCT_NOMINAL_MM.contains(&1200.0));
+        assert_eq!(duct_ref_state("n").map(|r| r.rho), Some(1.293));
+        assert_eq!(duct_ref_state("s20").map(|r| r.rho), Some(1.204));
+        assert_eq!(duct_roughness("galvanized").map(|r| r.eps_mm), Some(0.15));
     }
 }

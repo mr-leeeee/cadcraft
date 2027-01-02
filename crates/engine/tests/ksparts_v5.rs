@@ -223,6 +223,7 @@ fn kscalc_command_inserts_a_clean_summary_table_on_the_drawing() {
             CalcTab::Gear => compute_calc_json(&json!({ "tab": "gear" })).unwrap(),
             CalcTab::Vbelt => compute_calc_json(&json!({ "tab": "vbelt" })).unwrap(),
             CalcTab::Spring => compute_calc_json(&json!({ "tab": "spring" })).unwrap(),
+            CalcTab::Duct => compute_calc_json(&json!({ "tab": "duct" })).unwrap(),
         };
         let d = calc_table_drawing(&res, 3.0).unwrap();
         assert!(d.check_finite().is_ok(), "{tab:?} table finite");
