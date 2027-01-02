@@ -2234,7 +2234,7 @@ menu	Util	实用工具
 	Draw straight duct	画直管
 	Draw elbow	画弯头
 	Draw reducer	画变径管
-	Clicks add centerline points · [Size] switches to the small size · Enter ends	单击添加中心线点 · [Size] 切换到小尺寸 · Enter 结束
+	Clicks add centerline points · [Size] type a new size (250 or 400x300) · [Undo] last point · Enter ends	单击添加中心线点 · [Size] 直接输入新尺寸(250 或 400x300) · [Undo] 撤销上一点 · Enter 结束
 	A dust collector pulls dusty air through ducts. This tab corrects the air flow for temperature and pressure, checks the dust speed in the duct and adds up the pressure loss.	除尘器通过风管吸走含尘空气。此页按温度和压力修正风量，检查风管内风速是否适合该粉尘，并累加压力损失。
 	Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.	绿色 OK：风速在范围内、尺寸标准且为湍流。橙色：过快、非标准规格、矩形过扁或过渡流。红色 NG：风速太慢——请按推荐规格的 [应用]。
 	Circular (ØD) / Rectangular (W×H)	选圆形（一个内径 D）或矩形（宽 W、高 H）。边角会多出一些摩擦。
@@ -2251,8 +2251,8 @@ menu	Util	实用工具
 	Roughness is the bump height inside the wall (mm): galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015.	粗糙度是内壁凹凸高度 (mm)：镀锌 0.15，钢板 0.045，不锈钢 0.015，PVC 0.0015。
 	Straight length L / Equivalent length Leq / Local loss Σζ	L 是直管长度 (m)，Leq 是等效的弯头、分支直管长度，Σζ 是损失系数之和：(f·(L+Leq)/De + Σζ) × 动压。
 	L is the straight duct length (m); Leq stands in for elbows and branches; Σζ sums their loss factors: (f·(L+Leq)/De + Σζ) × dynamic pressure.	L 是直管长度 (m)，Leq 是等效的弯头、分支直管长度，Σζ 是损失系数之和：(f·(L+Leq)/De + Σζ) × 动压。
-	Duct drawing buttons (centerline, section, straight, elbow, reducer)	直接使用上方尺寸。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 Size 切到小尺寸，Enter 结束。
-	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.	直接使用上方尺寸。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 Size 切到小尺寸，Enter 结束。
+	Duct drawing buttons (centerline, section, straight, elbow, reducer)	以上方尺寸开始。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 [Size] 直接输入新尺寸（圆形 250，矩形 400x300），从下一段起应用（空 Enter 切换到预设的另一尺寸）。[Undo] 撤销上一点，Enter 结束。
+	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press [Size] to type a new size (circle 250, rect 400x300) for the following segments (empty Enter toggles a preset size), [Undo] removes the last point, Enter to finish.	以上方尺寸开始。中心线模式下逐点单击即可实时看到直管、弯头和变径管；按 [Size] 直接输入新尺寸（圆形 250，矩形 400x300），从下一段起应用（空 Enter 切换到预设的另一尺寸）。[Undo] 撤销上一点，Enter 结束。
 	Default is general industrial dust (17.8~20.3 m/s); fine light dust 12.7~15.3 m/s, heavy metal 20.3~22.9 m/s, wet heavy 22.9 m/s or more (ACGIH).	默认一般工业粉尘 (17.8~20.3 m/s)；轻细粉尘 12.7~15.3，重金属 20.3~22.9，潮湿重粉尘 22.9 m/s 以上（ACGIH）。
 	Rectangular ducts use Dh = 2WH/(W+H) for Reynolds number and Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25 for friction (300×500 mm ≈ Ø420 mm).	矩形风管雷诺数用 Dh = 2WH/(W+H)，摩擦用 Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25（300×500 mm ≈ Ø420 mm）。
 	Roughness presets: galvanized 0.15 mm, steel 0.045 mm, stainless 0.015 mm, PVC 0.0015 mm — or type the maker's ε.	粗糙度预设：镀锌 0.15 mm，钢板 0.045 mm，不锈钢 0.015 mm，PVC 0.0015 mm。也可输入厂家给出的 ε。

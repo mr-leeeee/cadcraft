@@ -2429,7 +2429,7 @@ menu	Util	유틸
 	Draw straight duct	직관 그리기
 	Draw elbow	엘보 그리기
 	Draw reducer	레듀서 그리기
-	Clicks add centerline points · [Size] switches to the small size · Enter ends	클릭으로 중심선 점 추가 · [Size] 작은 크기로 전환 · Enter 종료
+	Clicks add centerline points · [Size] type a new size (250 or 400x300) · [Undo] last point · Enter ends	클릭으로 중심선 점 추가 · [Size] 새 크기 직접 입력(원형 250 / 사각 400x300) · [Undo] 직전 점 취소 · Enter 종료
 	A dust collector pulls dusty air through ducts. This tab corrects the air flow for temperature and pressure, checks the dust speed in the duct and adds up the pressure loss.	집진기는 덕트로 먼지 섞인 공기를 빨아들입니다. 이 탭은 온도·압력에 맞게 풍량을 보정하고, 덕트 안 유속이 분진에 맞는지 보며, 압력손실을 더해 줍니다.
 	Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.	초록 OK는 유속이 적정 범위 안이고 표준 호칭경이며 난류일 때입니다. 주황은 과속·비표준 호칭·너무 납작한 사각·천이역, 빨강 NG는 너무 느릴 때이니 추천 호칭경의 [적용]을 누르세요.
 	Circular (ØD) / Rectangular (W×H)	원형(안지름 D 하나) 또는 사각(가로 W, 세로 H)을 고릅니다. 모서리 때문에 마찰이 조금 더 생깁니다.
@@ -2446,8 +2446,8 @@ menu	Util	유틸
 	Roughness is the bump height inside the wall (mm): galvanized 0.15, steel 0.045, stainless 0.015, PVC 0.0015.	거칠기는 안벽 요철 높이(mm)입니다. 아연도금 0.15, 강판 0.045, 스테인리스 0.015, PVC 0.0015입니다.
 	Straight length L / Equivalent length Leq / Local loss Σζ	L은 직관 길이(m), Leq는 엘보·분기와 같은 손실을 내는 직관 길이, Σζ는 손실계수 합입니다: (f·(L+Leq)/De + Σζ) × 동압.
 	L is the straight duct length (m); Leq stands in for elbows and branches; Σζ sums their loss factors: (f·(L+Leq)/De + Σζ) × dynamic pressure.	L은 직관 길이(m), Leq는 엘보·분기와 같은 손실을 내는 직관 길이, Σζ는 손실계수 합입니다: (f·(L+Leq)/De + Σζ) × 동압.
-	Duct drawing buttons (centerline, section, straight, elbow, reducer)	위 크기를 그대로 씁니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, Size로 작은 크기로 바꾸며 Enter로 끝냅니다.
-	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.	위 크기를 그대로 씁니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, Size로 작은 크기로 바꾸며 Enter로 끝냅니다.
+	Duct drawing buttons (centerline, section, straight, elbow, reducer)	위 크기로 시작합니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, [Size]를 누르면 새 크기(원형 250, 사각 400x300)를 직접 입력해 다음 구간부터 바꿉니다(빈 Enter는 미리 정한 다른 크기로 전환). [Undo]는 직전 점을 취소하고 Enter로 끝냅니다.
+	They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press [Size] to type a new size (circle 250, rect 400x300) for the following segments (empty Enter toggles a preset size), [Undo] removes the last point, Enter to finish.	위 크기로 시작합니다. 중심선은 점을 찍을 때마다 직관·엘보·레듀서가 실시간으로 보이고, [Size]를 누르면 새 크기(원형 250, 사각 400x300)를 직접 입력해 다음 구간부터 바꿉니다(빈 Enter는 미리 정한 다른 크기로 전환). [Undo]는 직전 점을 취소하고 Enter로 끝냅니다.
 	Default is general industrial dust (17.8~20.3 m/s); fine light dust 12.7~15.3 m/s, heavy metal 20.3~22.9 m/s, wet heavy 22.9 m/s or more (ACGIH).	기본은 일반 공업 분진(17.8~20.3 m/s)입니다. 가벼운 분진 12.7~15.3, 무거운 금속 20.3~22.9, 젖은 분진 22.9 m/s 이상(ACGIH).
 	Rectangular ducts use Dh = 2WH/(W+H) for Reynolds number and Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25 for friction (300×500 mm ≈ Ø420 mm).	사각 덕트는 Reynolds 수에 Dh = 2WH/(W+H), 마찰에 Huebscher De = 1.30·(W·H)^0.625/(W+H)^0.25를 씁니다(300×500 mm ≈ Ø420 mm).
 	Roughness presets: galvanized 0.15 mm, steel 0.045 mm, stainless 0.015 mm, PVC 0.0015 mm — or type the maker's ε.	거칠기 프리셋: 아연도금 0.15 mm, 강판 0.045 mm, 스테인리스 0.015 mm, PVC 0.0015 mm. 제작사 ε이 있으면 직접 입력하세요.

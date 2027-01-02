@@ -564,6 +564,32 @@ fn secondary_size(cmd: &str, p: &Value, shape: DuctShape) -> Result<Option<DuctS
     }
 }
 
+/// 직접 입력한 덕트 크기 문자열을 읽는다.
+/// - 원형: `250`, `Ø250`, `ø250`, `d250` (숫자 하나)
+/// - 사각: `400x300`, `400×300`, `400*300`, `400,300`, `400 300` (가로·세로 두 숫자)
+/// 0보다 큰 유한한 수만 받는다.
+fn parse_duct_size_input(text: &str) -> std::result::Result<DuctSize, String> {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return Err("빈 입력".into());
+    }
+    let body = raw.strip_prefix(['Ø', 'ø', 'φ', 'Φ', 'd', 'D']).unwrap_or(raw).trim();
+    let lower = body.to_ascii_lowercase();
+    let has_sep = lower.chars().any(|c| matches!(c, 'x' | '×' | '*' | ',') || c.is_whitespace());
+    let tokens: Vec<&str> = lower.split(|c: char| matches!(c, 'x' | '×' | '*' | ',') || c.is_whitespace()).filter(|s| !s.is_empty()).collect();
+    let positive = |t: &str| -> std::result::Result<f64, String> {
+        t.parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(|| format!("덕트 크기를 읽을 수 없습니다 (입력: `{raw}`) — 원형 `250` 또는 사각 `400x300`처럼 0보다 큰 숫자로 입력하세요"))
+    };
+    match tokens.as_slice() {
+        [one] if !has_sep => Ok(DuctSize::Circle { d: positive(one)? }),
+        [w, h] => Ok(DuctSize::Rect { w: positive(w)?, h: positive(h)? }),
+        _ => Err(format!("덕트 크기를 읽을 수 없습니다 (입력: `{raw}`) — 원형 `250` 또는 사각 `400x300`처럼 입력하세요")),
+    }
+}
+
 /// 구간별 크기 목록. `s2`가 있고 `s1`과 다르면 폴리라인 길이의 중간에 가장 가까운 꼭짓점부터 `s2`.
 fn route_sizes(points: &[Vec2], s1: DuctSize, s2: Option<DuctSize>) -> Vec<DuctSize> {
     let n = points.len().saturating_sub(1);
@@ -932,14 +958,35 @@ struct DuctRouteM {
     reducer_len: f64,
     points: Vec<Vec2>,
     seg_sizes: Vec<DuctSize>,
+    /// `[Size]` 뒤 새 크기를 직접 입력받는 중 (v5.23.1).
+    awaiting_size: bool,
 }
 
 impl DuctRouteM {
     fn new(size_a: DuctSize, size_b: Option<DuctSize>, k: f64, reducer_len: f64) -> Self {
-        DuctRouteM { size_a, size_b: size_b.filter(|b| !b.same(size_a)), use_b: false, k, reducer_len, points: Vec::new(), seg_sizes: Vec::new() }
+        DuctRouteM {
+            size_a,
+            size_b: size_b.filter(|b| !b.same(size_a)),
+            use_b: false,
+            k,
+            reducer_len,
+            points: Vec::new(),
+            seg_sizes: Vec::new(),
+            awaiting_size: false,
+        }
     }
     fn next_size(&self) -> DuctSize {
         if self.use_b { self.size_b.unwrap_or(self.size_a) } else { self.size_a }
+    }
+    /// 직접 입력한 크기를 다음 구간 크기로 삼는다. 첫 크기와 같으면 원래 크기로 돌아가고, 다르면
+    /// 그 크기를 `size_b`로 두어 빈 Enter `[Size]`로 첫 크기와 오갈 수 있게 한다.
+    fn set_next_size(&mut self, size: DuctSize) {
+        if size.same(self.size_a) {
+            self.use_b = false;
+        } else {
+            self.size_b = Some(size);
+            self.use_b = true;
+        }
     }
     fn push_point(&mut self, p: Vec2) {
         if let Some(last) = self.points.last() {
@@ -950,6 +997,79 @@ impl DuctRouteM {
             self.seg_sizes.push(sz);
         }
         self.points.push(p);
+    }
+    /// 직전 점 하나(와 그 구간 크기)를 되돌린다. 되돌릴 점이 없으면 `false`.
+    fn undo_point(&mut self) -> bool {
+        if self.points.pop().is_none() {
+            return false;
+        }
+        self.seg_sizes.pop();
+        true
+    }
+    /// `[Size]` 키워드: 새 크기를 직접 입력받는 모드로 들어간다.
+    fn begin_size(&mut self, s: &mut Session) {
+        self.awaiting_size = true;
+        s.echo(format!("현재 크기 {} — 새 덕트 크기를 입력하세요 (원형 250 / 사각 400x300).", self.next_size().label()));
+    }
+    /// 점 프롬프트의 키워드(영문 키워드·짧은 별칭·한글 별칭) 처리.
+    fn keyword(&mut self, s: &mut Session, k: &str) {
+        let k = k.trim();
+        if k.eq_ignore_ascii_case("size") || k.eq_ignore_ascii_case("s") || k == "크기" {
+            self.begin_size(s);
+        } else if k.eq_ignore_ascii_case("undo") || k.eq_ignore_ascii_case("u") || k == "취소" {
+            if self.undo_point() {
+                s.echo(format!("직전 점을 취소했습니다 — 남은 점 {}개 · 다음 구간 크기 {}.", self.points.len(), self.next_size().label()));
+            } else {
+                s.echo("취소할 점이 없습니다.");
+            }
+        }
+    }
+    /// 직접 크기 입력 프롬프트. 미리 정한 다른 크기가 있으면 빈 Enter로 그 크기로 전환된다.
+    fn size_prompt(&self) -> Prompt {
+        let toggle_to = match (self.use_b, self.size_b) {
+            (true, Some(_)) => Some(self.size_a),
+            (false, Some(b)) => Some(b),
+            _ => None,
+        };
+        match toggle_to {
+            Some(alt) => {
+                let label = alt.label();
+                Prompt::new(format!("새 덕트 크기 입력 — 원형 250 / 사각 400x300 (빈 엔터: {label}로 전환)"), Accept::TEXT).default(label)
+            }
+            None => Prompt::new("새 덕트 크기 입력 — 원형 250 / 사각 400x300 (빈 엔터: 취소)", Accept::TEXT),
+        }
+    }
+    /// 직접 크기 입력 모드의 입력 처리. 잘못된 값은 에러만 남기고 크기를 유지한다.
+    fn input_size(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        match i {
+            Input::Text(t) => {
+                self.awaiting_size = false;
+                match parse_duct_size_input(&t) {
+                    Ok(size) => {
+                        self.set_next_size(size);
+                        s.echo(format!("다음 구간 크기: {}.", self.next_size().label()));
+                    }
+                    Err(msg) => s.echo(format!("{msg} — 크기 {} 그대로입니다. [Size]를 다시 눌러 입력하세요.", self.next_size().label())),
+                }
+                Ok(Step::Continue)
+            }
+            Input::Enter => {
+                self.awaiting_size = false;
+                if self.size_b.is_some() {
+                    self.use_b = !self.use_b;
+                    s.echo(format!("다음 구간 크기: {}.", self.next_size().label()));
+                } else {
+                    s.echo(format!("크기 변경을 취소했습니다 — 크기 {}.", self.next_size().label()));
+                }
+                Ok(Step::Continue)
+            }
+            Input::Cancel => {
+                self.awaiting_size = false;
+                s.echo(format!("크기 입력을 취소했습니다 — 크기 {}.", self.next_size().label()));
+                Ok(Step::Continue)
+            }
+            _ => Ok(Step::Continue),
+        }
     }
     fn plan(&self, cursor: Option<Vec2>) -> RoutePlan {
         let mut pts = self.points.clone();
@@ -990,29 +1110,35 @@ impl Interactive for DuctRouteM {
         "DUCTROUTE"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
+        if self.awaiting_size {
+            return self.size_prompt();
+        }
         let cur = self.next_size().label();
         if self.points.is_empty() {
             Prompt::new(format!("중심선 덕트 시작점 지정 · 크기 {cur} (Esc 취소)"), Accept::POINT)
-        } else if self.size_b.is_some() {
-            Prompt::new(format!("중심선 다음 점 지정 · 다음 구간 {cur} · [Size] 크기 전환 · Enter 종료"), Accept::POINT).kw(&["Size"])
         } else {
-            Prompt::new(format!("중심선 다음 점 지정 · 크기 {cur} · Enter 종료"), Accept::POINT)
+            // v5.23.1: size_b 유무와 상관없이 첫 점 뒤에는 [Size/Undo]를 항상 보여 준다.
+            Prompt::new(format!("중심선 다음 점 지정 · 다음 구간 {cur} · Enter 종료"), Accept::POINT).kw(&["Size", "Undo"])
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.awaiting_size {
+            return self.input_size(s, i);
+        }
         match i {
             Input::Point(p) => {
                 self.push_point(p);
                 Ok(Step::Continue)
             }
             Input::Keyword(k) => {
-                if k.eq_ignore_ascii_case("size") || k.eq_ignore_ascii_case("s") || k == "크기" {
-                    if self.size_b.is_some() {
-                        self.use_b = !self.use_b;
-                        s.echo(format!("다음 구간 크기: {}", self.next_size().label()));
-                    } else {
-                        s.echo("바꿀 다른 크기가 없습니다 — 계산기에서 작은 쪽 크기(D2 / W2·H2)를 입력하세요.");
-                    }
+                self.keyword(s, &k);
+                Ok(Step::Continue)
+            }
+            Input::Text(t) => {
+                // `Size`·`Undo`는 프롬프트 키워드라 Keyword로 오지만, 한글 별칭(`크기`·`취소`)은 Text로 온다.
+                let t = t.trim();
+                if t == "크기" || t == "취소" {
+                    self.keyword(s, t);
                 }
                 Ok(Step::Continue)
             }
@@ -1648,7 +1774,11 @@ mod tests {
         let pv = s.running.as_ref().map(|r| r.machine.preview(&s, cur)).unwrap_or_default();
         assert!(pv.len() >= 3, "preview entities: {}", pv.len());
         s.input(Input::Point(cur)).unwrap();
+        // v5.23.1: Size는 새 크기를 직접 입력받는 프롬프트를 연다 — 빈 Enter는 미리 정해 둔 다른 크기(Ø250)로 전환.
         s.input(Input::Keyword("Size".into())).unwrap();
+        assert!(s.prompt_text().contains("새 덕트 크기 입력"), "size prompt: {}", s.prompt_text());
+        s.input(Input::Enter).unwrap();
+        assert!(s.prompt_text().contains("Ø250"), "toggle back to the prompt with Ø250: {}", s.prompt_text());
         s.input(Input::Point(Vec2::new(2000.0, 1500.0))).unwrap();
         // Preview before Enter already includes the elbow (3 arcs) and reducer (5 lines).
         let pv2 = s.running.as_ref().map(|r| r.machine.preview(&s, Vec2::new(2000.0, 3000.0))).unwrap_or_default();
@@ -1704,6 +1834,154 @@ mod tests {
         assert!(s.start_duct_placement(&json!({ "kind": "reducer", "shape": "circle", "D": 350, "D2": 400, "length": 400 })).is_err());
         assert!(s.start_duct_placement(&json!({ "kind": "elbow", "shape": "circle", "D": 350, "k": 0.5 })).is_err());
         assert!(s.start_duct_placement(&json!({ "kind": "nope" })).is_err());
+    }
+
+    #[test]
+    fn duct_route_shows_size_always_and_accepts_a_typed_circle_size() {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        // `droute`를 계산기 없이 그대로 시작: size_b가 없어도(원형 Ø350 기본) 첫 점 뒤 [Size/Undo]가 보인다.
+        s.start("droute").unwrap();
+        assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some(CMD_ROUTE));
+        let first = s.current_prompt().unwrap();
+        assert!(first.keywords.is_empty(), "first point prompt has no size keyword yet: {first:?}");
+        s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        let shown = s.prompt_text();
+        assert!(shown.contains("[Size/Undo]"), "prompt shows [Size/Undo]: {shown}");
+        assert!(shown.contains("Ø350"), "current size in prompt: {shown}");
+        // Size → 직접 입력 프롬프트(텍스트) → "250" → 다음 구간 크기 Ø250.
+        s.input(Input::Keyword("Size".into())).unwrap();
+        let sp = s.current_prompt().unwrap();
+        assert!(sp.accept.text && !sp.accept.point, "size entry asks for text: {sp:?}");
+        assert!(sp.display().contains("새 덕트 크기"), "size entry prompt: {}", sp.display());
+        s.input(Input::Text("250".into())).unwrap();
+        assert!(s.prompt_text().contains("Ø250"), "next size is Ø250: {}", s.prompt_text());
+        s.input(Input::Point(Vec2::new(2000.0, 0.0))).unwrap();
+        // 커서 미리보기: Ø350 구간 + 엘보(호 3) + 레듀서(선 5) + Ø250 예정 직관이 모두 보인다.
+        let pv = s.running.as_ref().map(|r| r.machine.preview(&s, Vec2::new(2000.0, 1500.0))).unwrap_or_default();
+        assert!(pv.iter().filter(|k| matches!(k, EntityKind::Arc(_))).count() >= 3, "elbow arcs in preview: {}", pv.len());
+        assert!(pv.iter().filter(|k| matches!(k, EntityKind::Line(_))).count() >= 11, "runs + reducer lines in preview: {}", pv.len());
+        s.input(Input::Point(Vec2::new(2000.0, 1500.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none(), "Enter finishes the route");
+        let d = s.doc().unwrap();
+        let labels: Vec<String> = d
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Text(t) => Some(t.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.iter().any(|l| l == "Ø350→Ø250"), "reducer label Ø350→Ø250: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Ø250"), "small run labelled Ø250: {labels:?}");
+        assert!(labels.iter().any(|l| l == "Ø350"), "big run labelled Ø350: {labels:?}");
+        // 레듀서 5선 + 직관 3+3 + 엘보 3호·2마구리선 = 선 13개, 호 3개.
+        let lines = d.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+        let arcs = d.model.iter().filter(|e| matches!(e.kind, EntityKind::Arc(_))).count();
+        assert_eq!(arcs, 3, "one 90° elbow");
+        assert!(lines >= 13, "lines: runs 6 + reducer 5 + elbow caps 2 = 13 (got {lines})");
+    }
+
+    #[test]
+    fn duct_route_typed_rect_size_and_size_parser_forms() {
+        assert_eq!(parse_duct_size_input("250"), Ok(circle(250.0)));
+        assert_eq!(parse_duct_size_input(" Ø250 "), Ok(circle(250.0)));
+        assert_eq!(parse_duct_size_input("ø250"), Ok(circle(250.0)));
+        assert_eq!(parse_duct_size_input("d250"), Ok(circle(250.0)));
+        assert_eq!(parse_duct_size_input("D250"), Ok(circle(250.0)));
+        assert_eq!(parse_duct_size_input("250.5"), Ok(circle(250.5)));
+        assert_eq!(parse_duct_size_input("400x300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400X300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400×300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400*300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400,300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400 300"), Ok(rect(400.0, 300.0)));
+        assert_eq!(parse_duct_size_input("400 x 300"), Ok(rect(400.0, 300.0)));
+        for bad in ["", "0", "-250", "250x", "x300", "400x300x200", "1 2 3", "abc", "250mm", "400,,x"] {
+            assert!(parse_duct_size_input(bad).is_err(), "`{bad}` must be rejected");
+        }
+
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        // 사각 원형 크기 W 500×H 300으로 시작하고 size_b는 없다 → Size로 직접 사각 크기 입력.
+        s.start_duct_placement(&json!({ "kind": "route", "shape": "rect", "W": 500, "H": 300, "k": 1.5, "reducerLength": 300 })).unwrap();
+        s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        s.input(Input::Point(Vec2::new(2000.0, 0.0))).unwrap();
+        s.input(Input::Keyword("Size".into())).unwrap();
+        // 잘못된 입력은 에러만 남기고 크기를 바꾸지 않는다(점 프롬프트로 돌아온다).
+        let mark = s.log_mark();
+        s.input(Input::Text("abc".into())).unwrap();
+        assert!(s.log_since(mark).join(" | ").contains("덕트 크기를 읽을 수 없습니다"), "bad input echo: {:?}", s.log_since(mark));
+        assert!(s.prompt_text().contains("500×300"), "size kept after bad input: {}", s.prompt_text());
+        s.input(Input::Keyword("Size".into())).unwrap();
+        s.input(Input::Text("400x300".into())).unwrap();
+        assert!(s.prompt_text().contains("400×300"), "next size is 400×300: {}", s.prompt_text());
+        // 빈 Enter Size는 첫 크기와 오간다: 400×300 → 500×300 → 다시 400×300.
+        s.input(Input::Keyword("Size".into())).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert!(s.prompt_text().contains("500×300"), "toggle back to 500×300: {}", s.prompt_text());
+        s.input(Input::Keyword("Size".into())).unwrap();
+        s.input(Input::Text("400x300".into())).unwrap();
+        s.input(Input::Point(Vec2::new(2000.0, 1500.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none());
+        let d = s.doc().unwrap();
+        let labels: Vec<String> = d
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Text(t) => Some(t.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.iter().any(|l| l == "500×300→400×300"), "rect reducer label: {labels:?}");
+        assert!(labels.iter().any(|l| l == "400×300"), "small rect run labelled 400×300: {labels:?}");
+        // 사각 레듀서 작은 끝 마구리선은 400 폭.
+        let has_cap = d.model.iter().any(|e| match &e.kind {
+            EntityKind::Line(l) if e.common.layer == LAYER_OUTLINE => (l.a.xy().dist(l.b.xy()) - 400.0).abs() < 1e-6,
+            _ => false,
+        });
+        assert!(has_cap, "a 400 wide rect end cap (reducer small end)");
+    }
+
+    #[test]
+    fn duct_route_undo_keyword_removes_the_last_point_and_keeps_drawing() {
+        let mut s = Session::new();
+        s.execute("new", &json!({})).unwrap();
+        s.start("droute").unwrap();
+        s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        s.input(Input::Point(Vec2::new(2000.0, 0.0))).unwrap();
+        // 잘못 찍은 점을 Undo로 되돌리고 다른 점으로 다시 그린다.
+        let mark = s.log_mark();
+        s.input(Input::Keyword("Undo".into())).unwrap();
+        assert!(s.log_since(mark).join(" | ").contains("남은 점 1개"), "undo echo: {:?}", s.log_since(mark));
+        s.input(Input::Point(Vec2::new(0.0, 1500.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        let lines = d.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+        assert_eq!(lines, 3, "one Ø350 straight after undo (got {lines})");
+        assert_eq!(d.model.iter().filter(|e| matches!(e.kind, EntityKind::Arc(_))).count(), 0, "no elbow after undo");
+        let before = d.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+        // Undo로 점을 모두 지우면 시작점 프롬프트로 돌아간다.
+        s.start("droute").unwrap();
+        s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+        let mark = s.log_mark();
+        s.input(Input::Keyword("u".into())).unwrap();
+        assert!(s.log_since(mark).join(" | ").contains("남은 점 0개"), "undo echo: {:?}", s.log_since(mark));
+        assert!(s.prompt_text().contains("시작점"), "back to the start prompt: {}", s.prompt_text());
+        // 한글 별칭 `취소`도 Text로 들어와 직전 점을 되돌린다(남은 점 1개 → 다음 점 프롬프트).
+        s.input(Input::Point(Vec2::new(100.0, 100.0))).unwrap();
+        s.input(Input::Point(Vec2::new(300.0, 100.0))).unwrap();
+        let mark = s.log_mark();
+        s.input(Input::Text("취소".into())).unwrap();
+        assert!(s.log_since(mark).join(" | ").contains("남은 점 1개"), "undo echo: {:?}", s.log_since(mark));
+        assert!(s.prompt_text().contains("다음 점"), "prompt after undo: {}", s.prompt_text());
+        // 되돌린 뒤 다시 찍어 완성하면 점 2개(직관 1개)만 그려진다.
+        s.input(Input::Point(Vec2::new(100.0, 400.0))).unwrap();
+        s.input(Input::Enter).unwrap();
+        let n = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+        assert_eq!(n, before + 3, "only one Ø350 straight (3 lines) added after undo and redraw (got {n}, before {before})");
     }
 
     #[test]

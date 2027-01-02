@@ -995,7 +995,11 @@ fn draw_inputs(ui: &mut egui::Ui, st: &mut State) {
             }
             if st.picking && matches!(st.place_tool, PlaceTool::Route) {
                 ui.label(
-                    RichText::new(crate::i18n::t("Clicks add centerline points · [Size] switches to the small size · Enter ends")).weak().small(),
+                    RichText::new(crate::i18n::t(
+                        "Clicks add centerline points · [Size] type a new size (250 or 400x300) · [Undo] last point · Enter ends",
+                    ))
+                    .weak()
+                    .small(),
                 );
             }
         }
@@ -2268,7 +2272,7 @@ fn tab_help(tab: CalcTab) -> TabHelp {
                 ),
                 (
                     "Duct drawing buttons (centerline, section, straight, elbow, reducer)",
-                    "They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press Size to switch to the small size, Enter to finish.",
+                    "They use the size above. Centerline: click point after point to see runs, elbows and reducers live; press [Size] to type a new size (circle 250, rect 400x300) for the following segments (empty Enter toggles a preset size), [Undo] removes the last point, Enter to finish.",
                 ),
             ],
             result: "Green OK: speed is inside the dust range, the size is standard and flow is turbulent. Amber: too fast, non-standard size, very flat rectangle or transition flow. Red NG: too slow — press Apply on the recommended size.",
@@ -3517,6 +3521,7 @@ mod tests {
         assert_eq!(route["kind"], json!("route"));
         assert_eq!(route["k"], json!(1.5));
         assert_eq!(route["reducerLength"], json!(500.0));
+        assert_eq!(route["D"], json!(350.0));
         assert_eq!(route["D2"], json!(250.0));
         // Rect: the same tools follow W×H and W2×H2; elbow angle preset 45° is passed through.
         st.duct_shape = DuctShape::Rect;
@@ -3536,6 +3541,13 @@ mod tests {
         let el = st.duct_tool_params(PlaceTool::Elbow);
         assert_eq!(el["angle"], json!(45.0));
         assert_eq!(el["W"], json!(500.0));
+        // 중심선 도구도 사각 W·H와 다른 쪽 W2·H2를 그대로 싣는다(빈 Enter Size 전환용).
+        let route = st.duct_tool_params(PlaceTool::Route);
+        assert_eq!(route["shape"], json!("rect"));
+        assert_eq!(route["W"], json!(500.0));
+        assert_eq!(route["H"], json!(300.0));
+        assert_eq!(route["W2"], json!(400.0));
+        assert_eq!(route["H2"], json!(250.0));
         // The tool sizes are exactly what the engine's placement entry point reads.
         assert!(st.duct_tool_params(PlaceTool::Route).get("tab").is_none(), "tool params are not the calculator params");
     }
@@ -3590,6 +3602,11 @@ mod tests {
         assert!(st.picking, "duct drawing placement started");
         assert_eq!(st.place_tool, PlaceTool::Route);
         assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("ductroute"));
+        // 첫 점을 찍으면 [Size/Undo]가 항상 보인다 — Size로 직접 입력한 새 크기·Undo로 직전 점 취소.
+        app.session.input(cadcraft_engine::Input::Point(cadcraft_geom::Vec2::new(0.0, 0.0))).unwrap();
+        let prompt = app.session.prompt_text();
+        assert!(prompt.contains("[Size/Undo]"), "centerline prompt shows Size/Undo: {prompt}");
+        assert!(prompt.contains("Ø350"), "centerline starts with the calculator's D: {prompt}");
         // Clicking the same tool's button again cancels it.
         let mut st = temp::<State>(&ctx, STATE_KEY).expect("state");
         st.request_tool = Some(PlaceTool::Route);
