@@ -1108,31 +1108,31 @@ fn factory_route(_s: &Session) -> Result<Box<dyn Interactive>> {
 /// Command specifications of the duct drawing tools.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new(CMD_SECTION, "덕트 단면 그리기 (원형 ØD · 사각 W×H)", run_section)
+        CommandSpec::new(CMD_SECTION, "Duct Section", run_section)
             .alias(&["dsection"])
             .interactive(factory_section)
             .params(
                 "Duct cross-section. {at: [x, y] (center), shape?: circle|rect (default circle), D?: mm (default 350) | W?: mm, H?: mm (default 400×300)} → draws circle/rectangle on KSP_OUTLINE, center cross on KSP_CENTER and a size label (ØD or W×H) on KSP_TEXT. Returns {shape, label, widthMm, heightMm, entities, handles}.",
             ),
-        CommandSpec::new(CMD_LINE, "덕트 직관 그리기", run_line)
+        CommandSpec::new(CMD_LINE, "Duct Straight Run", run_line)
             .alias(&["dline"])
             .interactive(factory_line)
             .params(
                 "Straight duct run: two outer walls + centerline + size label. {p1: [x, y], p2: [x, y]} or {p1|at: [x, y], length: mm, angle?: deg (default 0)}, shape?: circle|rect, D? or W?/H? → {shape, label, widthMm, heightMm, lengthMm, angleDeg, entities, handles}.",
             ),
-        CommandSpec::new(CMD_ELBOW, "덕트 엘보 그리기", run_elbow)
+        CommandSpec::new(CMD_ELBOW, "Duct Elbow", run_elbow)
             .alias(&["delbow"])
             .interactive(factory_elbow)
             .params(
                 "Duct elbow: inner/outer/center arcs + two end caps + label. {at: [x, y] (corner point of the centerlines), shape?: circle|rect, D? or W?/H?, angle?: deg (default 90, 0<angle<180; turns CCW), k?: R/D (default 1.5, must be >0.5), dir?: deg (incoming direction, default 0 = +X)} → {shape, label, angleDeg, k, centerRadiusMm, innerRadiusMm, outerRadiusMm, tangentTrimMm, entities, handles}.",
             ),
-        CommandSpec::new(CMD_REDUCER, "덕트 레듀서 그리기", run_reducer)
+        CommandSpec::new(CMD_REDUCER, "Duct Reducer", run_reducer)
             .alias(&["dreducer"])
             .interactive(factory_reducer)
             .params(
                 "Duct reducer (concentric or eccentric): two taper lines + two end caps + centerline + label. {at: [x, y] (center of the big end), shape?, D1?/D? or W1?/W?, H1?/H?, D2 (small, circle) or W2 & H2 (small, rect), length: mm, angle?: deg (default 0), eccentric?: bool (default false → one side flat on −normal)} → {shape, labelFrom, labelTo, bigWidthMm, smallWidthMm, lengthMm, eccentric, entities, handles}.",
             ),
-        CommandSpec::new(CMD_ROUTE, "중심선으로 덕트 자동 그리기 (직관·엘보·레듀서)", run_route)
+        CommandSpec::new(CMD_ROUTE, "Duct Route from Centerline", run_route)
             .alias(&["droute", "ckductroute"])
             .interactive(factory_route)
             .params(
@@ -1247,10 +1247,10 @@ mod tests {
         s.execute("new", &json!({})).unwrap();
         let r = s.execute(CMD_ELBOW, &json!({ "at": [0, 0], "D": 350, "angle": 90, "k": 1.5 })).unwrap();
         // R = k·D = 525; inner 350; outer 700; T = R·tan45 = 525.
-        assert_eq!(r["centerRadiusMm"].as_f64().unwrap(), 525.0);
-        assert_eq!(r["innerRadiusMm"].as_f64().unwrap(), 350.0);
-        assert_eq!(r["outerRadiusMm"].as_f64().unwrap(), 700.0);
-        assert_eq!(r["tangentTrimMm"].as_f64().unwrap(), 525.0);
+        assert!((r["centerRadiusMm"].as_f64().unwrap() - 525.0).abs() < 1e-9);
+        assert!((r["innerRadiusMm"].as_f64().unwrap() - 350.0).abs() < 1e-9);
+        assert!((r["outerRadiusMm"].as_f64().unwrap() - 700.0).abs() < 1e-9);
+        assert!((r["tangentTrimMm"].as_f64().unwrap() - 525.0).abs() < 1e-9);
         assert_eq!(r["entities"], json!(6), "3 arcs + 2 caps + label");
         let d = s.doc().unwrap();
         let arcs: Vec<(f64, f64, f64)> = d
@@ -1299,9 +1299,9 @@ mod tests {
         assert!((r45["tangentTrimMm"].as_f64().unwrap() - t45).abs() < 1e-9);
         // Rectangular elbow: width W = 500 → R = 750, inner 500, outer 1000, label 500×300.
         let rr = s.execute(CMD_ELBOW, &json!({ "at": [4000, 0], "shape": "rect", "W": 500, "H": 300, "angle": 90 })).unwrap();
-        assert_eq!(rr["centerRadiusMm"].as_f64().unwrap(), 750.0);
-        assert_eq!(rr["innerRadiusMm"].as_f64().unwrap(), 500.0);
-        assert_eq!(rr["outerRadiusMm"].as_f64().unwrap(), 1000.0);
+        assert!((rr["centerRadiusMm"].as_f64().unwrap() - 750.0).abs() < 1e-9);
+        assert!((rr["innerRadiusMm"].as_f64().unwrap() - 500.0).abs() < 1e-9);
+        assert!((rr["outerRadiusMm"].as_f64().unwrap() - 1000.0).abs() < 1e-9);
         assert_eq!(rr["label"], json!("500×300"));
         // k ≤ 0.5 or angle out of range are refused.
         assert!(s.execute(CMD_ELBOW, &json!({ "at": [0, 0], "D": 350, "k": 0.5 })).is_err());
@@ -1552,8 +1552,10 @@ mod tests {
             .unwrap_or_else(|| panic!("taper 400→350 on the left wall: {ls:?}"));
         assert!(taper.2 == false);
         // Small end cap at (4000, 900) spans 350; big end cap at P2 spans 400.
-        assert!(ls.iter().any(|(a, b, c)| !*c && (a.dist(Vec2::new(3825.0, 900.0)) < 1e-9 && b.dist(Vec2::new(4175.0, 900.0)) < 1e-9)));
-        assert!(ls.iter().any(|(a, b, c)| !*c && (a.dist(Vec2::new(3800.0, 600.0)) < 1e-9 && b.dist(Vec2::new(4200.0, 600.0)) < 1e-9)));
+        // Cap ends may be stored in either order (bot → top), so compare both ways.
+        let joins = |x: Vec2, y: Vec2, p: Vec2, q: Vec2| (p.dist(x) < 1e-9 && q.dist(y) < 1e-9) || (p.dist(y) < 1e-9 && q.dist(x) < 1e-9);
+        assert!(ls.iter().any(|(a, b, c)| !*c && joins(Vec2::new(3825.0, 900.0), Vec2::new(4175.0, 900.0), *a, *b)));
+        assert!(ls.iter().any(|(a, b, c)| !*c && joins(Vec2::new(3800.0, 600.0), Vec2::new(4200.0, 600.0), *a, *b)));
         // Run 2 centerline starts at the reducer small end (4000, 900) and ends at (4000, 3000).
         let centers: Vec<(Vec2, Vec2)> = ls.iter().filter(|(_, _, c)| *c).map(|(a, b, _)| (*a, *b)).collect();
         assert!(centers.iter().any(|(a, b)| a.dist(Vec2::new(4000.0, 900.0)) < 1e-9 && b.dist(Vec2::new(4000.0, 3000.0)) < 1e-9), "{centers:?}");
@@ -1570,14 +1572,8 @@ mod tests {
         let ls_r = lines(&plan_r);
         // P2 = (4000, 750); reducer 300 mm → (4000, 1050); left taper (4000−250, 750) → (4000−200, 1050).
         assert!(ls_r.iter().any(|(a, b, c)| !*c && a.dist(Vec2::new(3750.0, 750.0)) < 1e-9 && b.dist(Vec2::new(3800.0, 1050.0)) < 1e-9), "{ls_r:?}");
-        assert!(
-            ls_r.iter().any(|(a, b, c)| !*c && a.dist(Vec2::new(3750.0, 750.0)) < 1e-9 && b.dist(Vec2::new(4250.0, 750.0)) < 1e-9),
-            "big end 500"
-        );
-        assert!(
-            ls_r.iter().any(|(a, b, c)| !*c && a.dist(Vec2::new(3800.0, 1050.0)) < 1e-9 && b.dist(Vec2::new(4200.0, 1050.0)) < 1e-9),
-            "small end 400"
-        );
+        assert!(ls_r.iter().any(|(a, b, c)| !*c && joins(Vec2::new(3750.0, 750.0), Vec2::new(4250.0, 750.0), *a, *b)), "big end 500");
+        assert!(ls_r.iter().any(|(a, b, c)| !*c && joins(Vec2::new(3800.0, 1050.0), Vec2::new(4200.0, 1050.0), *a, *b)), "small end 400");
         assert!(labels(&plan_r).iter().any(|t| t.as_str() == "500×300→400×250"), "{:?}", labels(&plan_r));
         // A short outgoing segment shrinks the reducer length instead of overlapping the elbow.
         let short =
